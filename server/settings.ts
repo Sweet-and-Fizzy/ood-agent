@@ -32,6 +32,7 @@ export interface Settings {
   approvals: { expire_minutes: number };
   ui: { name: string; welcome: string; starters: string[]; theme: Theme };
   prompt: { file?: string };
+  storage: { host_name?: string };
 }
 
 export type Loaded = { ok: true; settings: Settings } | { ok: false; reason: string };
@@ -55,6 +56,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   approvals: ['expire_minutes'],
   ui: ['name', 'welcome', 'starters', 'theme'],
   prompt: ['file'],
+  storage: ['host_name'],
 };
 
 const THEME_KEYS = ['accent', 'background', 'text'];
@@ -117,6 +119,14 @@ function theme(value: unknown): Theme {
   return result;
 }
 
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+function hostName(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || !NAME.test(value)) fail('storage.host_name must be a short host name');
+  return value;
+}
+
 function url(value: unknown): string {
   const raw = text(value, 'model.base_url');
   let parsed: URL;
@@ -149,6 +159,8 @@ export function interpret(raw: unknown): Loaded {
     const approvals = section(raw, 'approvals');
     const ui = section(raw, 'ui');
     const prompt = section(raw, 'prompt');
+    const storage = section(raw, 'storage');
+    const host = hostName(storage.host_name);
 
     const settings: Settings = {
       model: {
@@ -169,6 +181,7 @@ export function interpret(raw: unknown): Loaded {
         theme: theme(ui.theme),
       },
       prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
+      storage: host === undefined ? {} : { host_name: host },
     };
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {

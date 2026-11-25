@@ -1,0 +1,239 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { EventType } from '@ag-ui/core';
+import { Refusal } from '../server/agent/run.js';
+import { finished, harness, interrupts, results, text } from './helpers/harness.js';
+
+const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
+
+test('a read runs without asking and the answer streams', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, { text: 'You have two jobs.' });
+  const events = await h.say('list my jobs');
+  assert.equal(text(events), 'You have two jobs.');
+  assert.match(results(events)[0] ?? '', /job 101/);
+  assert.deepEqual(finished(events).outcome, { type: 'success' });
+  assert.ok(h.calls().includes('received list_jobs {}'));
+  assert.ok(events.some((e) => e.type === EventType.STEP_STARTED));
+  await h.close();
+});
+
+test('every kind of write gets a card and nothing runs', async () => {
+  const h = await harness({ tools: { writes: ['list_jobs'] } });
+  h.model.push({
+    toolCalls: [cancel('7'), { name: 'delete_x', arguments: '{}' }, { name: 'unannotated', arguments: '{}' }, { name: 'list_jobs', arguments: '{}' }],
+  });
+  const events = await h.say('do things');
+  const cards = interrupts(events);
+  assert.deepEqual(cards.map((c) => c.metadata.tool).sort(), ['cancel_job', 'delete_x', 'list_jobs', 'unannotated']);
+  for (const card of cards) {
+    assert.equal(card.reason, 'tool_approval');
+    assert.ok(card.id && card.toolCallId && card.expiresAt);
+    assert.deepEqual(card.responseSchema.required, ['approve']);
+  }
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('an approved write is sent once, and a second answer returns the stored outcome', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ text: 'Job 7 is cancelled.' });
+  const approved = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(text(approved), 'Job 7 is cancelled.');
+  assert.deepEqual(h.calls(), ['received cancel_job {"job_id":"7"}', 'finished cancel_job']);
+  const told = h.model.received.at(-1)!.messages.at(-1)!;
+  assert.match(String(told.content), /cancelled 7/);
+
+  const again = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(finished(again).result.answers[0].state, 'done');
+  assert.equal(h.calls().length, 2, 'nothing ran again');
+  assert.equal(h.model.received.length, 2, 'the model was not called again');
+  await h.close();
+});
+
+test('a declined write is reported, and proposing it again ends the turn', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ toolCalls: [cancel('7')] });
+  const events = await h.answer([{ interruptId: card!.id, approve: false }]);
+  assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /declined/);
+  assert.deepEqual(interrupts(events), []);
+  assert.match(text(events), /will not propose it again/);
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('answers are checked before anything runs', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('1'), cancel('2')] });
+  const cards = interrupts(await h.say('cancel 1 and 2'));
+  assert.equal(cards.length, 2);
+  await assert.rejects(h.answer([{ interruptId: cards[0]!.id, approve: true }]), (e: Refusal) => e.status === 400);
+  await assert.rejects(h.answer([{ interruptId: 'nope', approve: true }]), (e: Refusal) => e.status === 404);
+  await assert.rejects(h.say('hello'), (e: Refusal) => e.status === 400, 'a new message must answer the waiting cards');
+  await assert.rejects(h.run({ runId: 'reused', resume: [] }).then(() => h.run({ runId: 'reused', resume: [] })), (e: Refusal) => e.status === 409 || e.status === 400);
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('a second run on the same conversation gets 409', async () => {
+  const h = await harness();
+  h.model.push({ text: 'slow', delayMs: 300 });
+  const first = h.say('one');
+  await new Promise((r) => setTimeout(r, 50));
+  await assert.rejects(h.say('two'), (e: Refusal) => e.status === 409);
+  await first;
+  await h.close();
+});
+
+test('a card survives a new message and can be approved afterwards', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ text: 'It is waiting for you.' });
+  const events = await h.say('what is it waiting for?', { resume: [{ interruptId: card!.id, status: 'cancelled' }] });
+  const [again] = interrupts(events);
+  assert.equal(again?.toolCallId, card!.toolCallId);
+  assert.notEqual(again?.id, card!.id, 'raised again under a fresh id');
+  h.model.push({ text: 'Done.' });
+  await h.answer([{ interruptId: again!.id, approve: true }]);
+  assert.ok(h.calls().includes('finished cancel_job'));
+  await h.close();
+});
+
+test('a read runs first, two writes become two cards, and a duplicate joins its card', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }, cancel('1'), cancel('2'), cancel('1')] });
+  const events = await h.say('tidy up');
+  const cards = interrupts(events);
+  assert.equal(cards.length, 2);
+  assert.deepEqual(h.calls(), ['received list_jobs {}', 'finished list_jobs']);
+  h.model.push({ text: 'ok' });
+  await h.answer(cards.map((c) => ({ interruptId: c.id, approve: true })));
+  assert.deepEqual(h.calls().filter((l) => l.startsWith('received cancel')), ['received cancel_job {"job_id":"1"}', 'received cancel_job {"job_id":"2"}']);
+  await h.close();
+});
+
+test('bad calls go back to the model and show no card', async () => {
+  const h = await harness({ limits: { preview_chars: 100 } });
+  h.model.push(
+    { toolCalls: [{ name: 'no_such_tool', arguments: '{}' }, { name: 'cancel_job', arguments: '{not json' }, { name: 'cancel_job', arguments: '{"job":1}' }, cancel('x'.repeat(200))] },
+    { toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"1"}' }], finish: 'length' },
+    { text: 'giving up' },
+  );
+  const events = await h.say('go');
+  assert.deepEqual(interrupts(events), []);
+  const errors = results(events);
+  assert.equal(errors.length, 5);
+  assert.match(errors[0]!, /no tool named/);
+  assert.match(errors[1]!, /not valid JSON/);
+  assert.match(errors[2]!, /schema/);
+  assert.match(errors[3]!, /too large/);
+  assert.match(errors[4]!, /cut off/);
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('a tool switched off between card and approval is not sent', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  h.toolEnv.FAKE_TOOLS_HIDE = 'cancel_job';
+  h.model.push({ text: 'It was not sent.' });
+  await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /not sent.*no longer offered/);
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('stop aborts the model, ends the run cancelled, and the conversation stays usable', async () => {
+  const h = await harness();
+  h.model.push({ text: 'thinking', hang: true });
+  const stop = new AbortController();
+  const pending = h.say('go', {}, stop.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  const events = await pending;
+  assert.deepEqual(finished(events).outcome, { type: 'cancelled' });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal(h.model.received[0]?.aborted, true);
+  h.model.push({ text: 'hello again' });
+  assert.equal(text(await h.say('again')), 'hello again');
+  await h.close();
+});
+
+test('a write past its limit is left to finish, and its result is recorded', async () => {
+  const h = await harness({ limits: { write_seconds: 1, turn_seconds: 30 } });
+  h.model.push({ toolCalls: [cancel('7', { delay_ms: 1800 })] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  const events = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.match(text(events), /still running/);
+  assert.equal(h.store.read(h.conversation()).calls[0]?.state, 'claimed');
+  await h.runner.settled();
+  const record = h.store.read(h.conversation()).calls[0]!;
+  assert.equal(record.state, 'done');
+  assert.ok(h.calls().includes('finished cancel_job'));
+  h.model.push({ text: 'It finished.' });
+  await h.say('did it finish?');
+  assert.ok(h.model.received.at(-1)!.messages.some((m) => /The change was made/.test(String(m.content))));
+  await h.close();
+});
+
+test('a claim left by a process that is gone is reported as unknown and never sent', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout.toString();
+  const claimFile = join(h.store.root, 'conversations', h.conversation(), 'claims', `${card!.toolCallId}.json`);
+  writeFileSync(claimFile, JSON.stringify({ token: 't', at: new Date().toISOString(), pid: Number(gone), start: 'x', boot: 'x' }));
+  h.model.push({ text: 'It may have gone through.' });
+  await h.say('status?');
+  const record = h.store.read(h.conversation()).calls[0]!;
+  assert.equal(record.state, 'unknown');
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('the step limit counts across the runs of one turn', async () => {
+  const h = await harness({ limits: { steps_per_turn: 2 } });
+  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, { toolCalls: [cancel('1')] });
+  const [card] = interrupts(await h.say('go'));
+  const events = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.match(text(events), /step limit/);
+  assert.equal(h.model.received.length, 2);
+  await h.close();
+});
+
+test('an answer to an expired card runs nothing, and the model is told', async () => {
+  let clock = Date.now();
+  const h = await harness({}, () => clock);
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  clock += 31 * 60_000;
+  h.model.push({ text: 'That approval expired.' });
+  const events = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(finished(events).result.answers[0].state, 'expired');
+  assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /expired/);
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('a broken pipe during a write is unknown, not failed, and the next card says so', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7', { crash: true })] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ toolCalls: [cancel('7', { crash: true })] });
+  const events = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(h.store.read(h.conversation()).calls[0]?.state, 'unknown');
+  const [next] = interrupts(events);
+  assert.equal(next?.metadata.mayHaveRun, true);
+  assert.match(next?.message ?? '', /may have gone through/);
+  await h.close();
+});

@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import type { Conversation, ConversationSummary } from '../../shared/conversation.js';
+import { newTurn, type Conversation, type ConversationSummary } from '../../shared/conversation.js';
 import { createExclusive, randomId, writeAtomic } from './files.js';
 import { currentHolder, startTime, isAlive, isHolder, type Holder } from './holder.js';
 import { tryLock, withLock, type HeldLock } from './locks.js';
@@ -21,10 +21,14 @@ export function isConversationId(id: string): boolean {
   return ID.test(id);
 }
 
-/** The store directory: ~/.config/ondemand/ood-agent/<portal>/<host>. */
-export function defaultRoot(env = process.env, home = homedir()): string {
-  const portal = env.OOD_PORTAL && /^[A-Za-z0-9._-]+$/.test(env.OOD_PORTAL) ? env.OOD_PORTAL : 'ondemand';
-  return join(home, '.config', 'ondemand', 'ood-agent', portal, hostname());
+/**
+ * The store directory: ~/.config/ondemand/ood-agent/<portal>/<host>, where
+ * <host> is the site's storage.host_name or else the host's short name.
+ */
+export function defaultRoot(hostName?: string, env = process.env, home = homedir()): string {
+  const portal = env.OOD_PORTAL && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(env.OOD_PORTAL) ? env.OOD_PORTAL : 'ondemand';
+  const host = hostName ?? hostname().split('.')[0] ?? 'localhost';
+  return join(home, '.config', 'ondemand', 'ood-agent', portal, host);
 }
 
 function now(): string {
@@ -96,6 +100,7 @@ export class Store {
       messages: [],
       calls: [],
       runIds: [],
+      turn: newTurn(),
     };
     mkdirSync(join(this.dir(id), 'claims'), { recursive: true, mode: 0o700 });
     writeAtomic(this.file(id), JSON.stringify(conversation));

@@ -1,4 +1,5 @@
-// A stand-in for ood-api's stdio helper. It appends "received <tool> <args>"
+// A stand-in for ood-api's stdio helper. FAKE_TOOLS_HIDE=cancel_job leaves
+// that tool out, as a site that switched it off would. It appends "received <tool> <args>"
 // and "finished <tool>" lines to the file named by FAKE_TOOLS_LOG, so a test
 // can tell which calls arrived and which completed.
 import { appendFileSync } from 'node:fs';
@@ -7,6 +8,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 const log = process.env.FAKE_TOOLS_LOG;
+const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
 function record(line: string): void {
   if (log) appendFileSync(log, `${line}\n`);
@@ -17,6 +19,7 @@ function handler(name: string, answer: (args: Record<string, unknown>) => string
     record(`received ${name} ${JSON.stringify(args)}`);
     const delay = typeof args.delay_ms === 'number' ? args.delay_ms : 0;
     if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+    if (args.crash === true) process.exit(1);
     record(`finished ${name}`);
     if (args.fail === true) return { isError: true, content: [{ type: 'text' as const, text: `${name} failed` }] };
     return { content: [{ type: 'text' as const, text: answer(args) }] };
@@ -24,14 +27,14 @@ function handler(name: string, answer: (args: Record<string, unknown>) => string
 }
 
 const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
-const common = { delay_ms: z.number().optional(), fail: z.boolean().optional() };
+const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
 
 server.registerTool(
   'list_jobs',
   { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
   handler('list_jobs', () => 'job 101 running\njob 102 queued'),
 );
-server.registerTool(
+if (!hidden.includes('cancel_job')) server.registerTool(
   'cancel_job',
   { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
   handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),

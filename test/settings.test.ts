@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { interpret, loadSettings, readModelKey } from '../server/settings.js';
+import { defaultRoot } from '../server/store/conversations.js';
 
 const minimal = { enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', name: 'm' } };
 
@@ -32,6 +33,8 @@ test('anything not understood turns the app off', () => {
     { ...minimal, model: { base_url: 'file:///etc/passwd', name: 'm' } },
     { ...minimal, ood_api: { command: 'relative/path' } },
     { ...minimal, limits: { write_seconds: 600, turn_seconds: 600 } },
+    { ...minimal, storage: { host_name: '../elsewhere' } },
+    { ...minimal, storage: { path: '/tmp' } },
     'just a string',
   ];
   for (const raw of cases) {
@@ -69,4 +72,15 @@ test('a model key must be private and inside the home directory', () => {
   const outside = interpret({ ...minimal, model: { ...minimal.model, api_key_file: '/etc/hostname' } });
   assert.ok(outside.ok);
   assert.throws(() => readModelKey(outside.settings, home), /home directory/);
+});
+
+test('storage.host_name names the store directory', () => {
+  const loaded = interpret({ ...minimal, storage: { host_name: 'ondemand-1' } });
+  assert.ok(loaded.ok);
+  assert.equal(loaded.settings.storage.host_name, 'ondemand-1');
+  assert.equal(
+    defaultRoot(loaded.settings.storage.host_name, { OOD_PORTAL: 'campus' }, '/home/u'),
+    '/home/u/.config/ondemand/ood-agent/campus/ondemand-1',
+  );
+  assert.match(defaultRoot(undefined, {}, '/home/u'), /^\/home\/u\/.config\/ondemand\/ood-agent\/ondemand\/[^./]+$/);
 });

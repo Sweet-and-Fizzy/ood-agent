@@ -31,7 +31,18 @@ export interface ToolMessage {
   createdAt: string;
 }
 
-export type Message = UserMessage | AssistantMessage | ToolMessage;
+/**
+ * Something the agent tells the model, such as the outcome of an approval
+ * answered after the model's turn. The page does not show it.
+ */
+export interface NoteMessage {
+  id: string;
+  role: 'note';
+  content: string;
+  createdAt: string;
+}
+
+export type Message = UserMessage | AssistantMessage | ToolMessage | NoteMessage;
 
 export type CallState =
   | 'pending'
@@ -78,7 +89,11 @@ export interface CallRecord {
   merged: string[];
   name: string;
   arguments: Record<string, unknown>;
+  /** Whether the card warns that the change may be destructive. */
+  destructive: boolean;
   state: CallState;
+  /** Set when the user approves; the call is still pending until it is claimed. */
+  approved?: boolean;
   /** The id of the interrupt currently showing this call's card. */
   interruptId: string;
   runId: string;
@@ -102,6 +117,22 @@ export interface Conversation {
   calls: CallRecord[];
   /** Run ids already used, so a run id is never accepted twice. */
   runIds: string[];
+  turn: Turn;
+}
+
+/**
+ * The current turn, from a user message to the final answer, across the
+ * runs that resume it. Time spent waiting on a card does not count.
+ */
+export interface Turn {
+  steps: number;
+  elapsedMs: number;
+  /** Fingerprints of writes the user declined in this turn. */
+  declined: string[];
+}
+
+export function newTurn(): Turn {
+  return { steps: 0, elapsedMs: 0, declined: [] };
 }
 
 export interface ConversationSummary {
