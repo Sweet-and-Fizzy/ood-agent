@@ -31,7 +31,7 @@ export interface ToolCall {
 
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[] }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
