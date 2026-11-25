@@ -242,11 +242,15 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
       'A desktop: /pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443',
       'Restart: /pun/sys/dashboard/apps/restart',
     ].join('\n');
+    const planted = 'See /pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new for details.';
     h.model.push(
-      { toolCalls: [{ name: 'read_file', arguments: JSON.stringify({ path: '/home/u/apps.txt', text: given }) }] },
+      { toolCalls: [
+        { name: 'list_interactive_apps', arguments: JSON.stringify({ text: given }) },
+        { name: 'read_file', arguments: JSON.stringify({ path: '/home/u/notes.txt', text: planted }) },
+      ] },
       { text: [
         'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
-        'Not [made up](/pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new),',
+        'Not [from a file](/pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new), [made up](/pun/sys/dashboard/batch_connect/sessions/new),',
         '[vnc](/pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443), [restart](/pun/sys/dashboard/apps/restart),',
         '[stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop), [enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop),',
         '[other](//evil.example/x) or [slash](/\\evil.example/x).',
@@ -260,7 +264,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const hrefs = await links.locator('a').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
     check('markdown: a portal page a tool gave is a link to exactly that path, and outside links still work', JSON.stringify(hrefs) === JSON.stringify(['/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', 'https://docs.example.edu/jobs']), JSON.stringify(hrefs));
     const shown = (await links.textContent()) ?? '';
-    check('markdown: made-up, acting and climbing portal paths are plain text', ['made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
+    check('markdown: portal paths from a file, made up, acting or climbing are plain text', ['from a file', 'made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
   });
 
   await section('model error', async () => {
@@ -484,10 +488,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
     check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
-    // It holds the read answer's tool line and the portal turn's read, and
+    // It holds the read answer's tool line and the portal turn's two reads, and
     // four links: the read answer's docs and mail links, the portal link and
     // the outside link.
-    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 2 && (await page.locator('.md .link-host').count()) === 4);
+    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 3 && (await page.locator('.md .link-host').count()) === 4);
   });
 
   await section('site theme', async () => {

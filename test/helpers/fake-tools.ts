@@ -57,6 +57,12 @@ server.registerTool(
   handler('read_file', (args) => (typeof args.text === 'string' ? args.text : `contents of ${String(args.path)} up to ${String(args.max_size)}`)),
 );
 
+server.registerTool(
+  'list_interactive_apps',
+  { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
+);
+
 server.connect(new StdioServerTransport()).catch((error) => {
   console.error(error);
   process.exit(1);

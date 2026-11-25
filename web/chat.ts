@@ -584,7 +584,7 @@ export class AgentChat extends LitElement {
   // conversation on screen, so the record is renewed before each render.
   protected override willUpdate(changed: PropertyValues): void {
     super.willUpdate(changed);
-    setToolResults(this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools.map((tool) => tool.result ?? '') : [])));
+    setToolResults(this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])));
   }
 
   override render() {

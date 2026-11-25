@@ -63,8 +63,11 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Node[] = 
 }
 
 // A link on this portal opens with the user's session and is labelled as
-// the portal's own, so the model may link only to a page a tool gave in
-// this conversation, which a planted instruction cannot make up. Even then,
+// the portal's own, so the model may link only to a page that one of the
+// tools that build portal addresses gave in this conversation. A file the
+// assistant read, a search or a job's script is a tool result too, but its
+// text is whatever someone wrote, so a path in it never becomes a link.
+// Even then,
 // paths where a plain GET acts or connects elsewhere stay text: /nginx/
 // stops or restarts the user's server, /logout signs them out, the
 // Dashboard's apps/restart sends to /nginx/stop, its products pages run
@@ -89,10 +92,18 @@ function onPortal(href: string, origin: string): URL | null {
   return url;
 }
 
-/** Records the portal paths in the conversation's tool results, which links may use. */
-export function setToolResults(results: Iterable<string>, origin: string = window.location.origin): void {
+/** The tools whose answers give portal pages they built themselves. */
+export const LINK_SOURCES: readonly string[] = ['list_interactive_apps', 'list_interactive_sessions'];
+
+/**
+ * Records the portal paths in the answers of the link-source tools in the
+ * conversation, which links may use.
+ */
+export function setToolResults(results: Iterable<{ name: string; result?: string }>, origin: string = window.location.origin): void {
   const found = new Set<string>();
-  for (const text of results) {
+  for (const { name, result } of results) {
+    if (!LINK_SOURCES.includes(name) || result === undefined) continue;
+    const text = result;
     for (const match of text.matchAll(IN_TEXT)) {
       const url = onPortal(match[0].replace(/[.:;!?]+$/, ''), origin);
       if (url) found.add(`${url.pathname}${url.search}`);
