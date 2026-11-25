@@ -1,0 +1,7 @@
+---
+name: Assistant
+category: Jobs
+description: |-
+  Ask about your jobs and files. Any change it proposes, such as cancelling
+  a job or writing a file, runs only after you approve it.
+icon: fa://comments
