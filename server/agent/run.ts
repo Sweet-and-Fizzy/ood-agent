@@ -216,6 +216,11 @@ export interface RunnerOptions {
   model: Pick<ModelClient, 'reply'>;
   startChild: StartChild;
   now?: () => number;
+  /**
+   * Called at fixed points of a run, for tests that stop the process there:
+   * calls-saved, claim-file, claimed, sent, result, between-writes.
+   */
+  checkpoint?: (point: string) => Promise<void> | void;
 }
 
 export class Runner {
@@ -224,6 +229,7 @@ export class Runner {
   private readonly model: Pick<ModelClient, 'reply'>;
   private readonly startChild: StartChild;
   private readonly now: () => number;
+  private readonly checkpoint: (point: string) => Promise<void> | void;
   /** Writes still running in this process, by conversation and call id. */
   private readonly inflight = new Map<string, Promise<void>>();
 
@@ -233,6 +239,7 @@ export class Runner {
     this.model = options.model;
     this.startChild = options.startChild;
     this.now = options.now ?? Date.now;
+    this.checkpoint = options.checkpoint ?? (() => {});
   }
 
   /** Resolves once every write still running in this process has been saved. */
@@ -440,6 +447,7 @@ export class Runner {
           c.turn.steps += 1;
         });
         for (const call of calls) emitter.toolCall(call.id, call.name, call.arguments, messageId);
+        if (calls.length > 0) await this.checkpoint('calls-saved');
         if (calls.length === 0) break;
 
         // Sort the calls: problems go straight back to the model, reads run, writes wait.
@@ -700,6 +708,7 @@ export class Runner {
         const r = c.calls.find((x) => x.id === callId);
         if (!r || r.state !== 'pending' || !r.approved) return undefined;
         if (!this.store.claim(id, r.id)) return undefined;
+        void this.checkpoint('claim-file');
         advance(r, 'claimed');
         r.sentAt = iso(this.now());
         return structuredClone(c);
@@ -713,12 +722,14 @@ export class Runner {
       // Send. The write is never given the run's stop signal, and its result
       // is saved whenever it arrives, whether or not this run is still going.
       const key = `${id}/${callId}`;
+      await this.checkpoint('claimed');
       const sent = child.write(record.name, record.arguments).then(
         (result) => ({ result }),
         (error: unknown) => ({ error: error as Error }),
       );
       const saved = sent.then((outcome) => this.saveWrite(id, callId, outcome)).finally(() => this.inflight.delete(key));
       this.inflight.set(key, saved);
+      await this.checkpoint('sent');
       tools.child = undefined;
       child.close();
 
@@ -742,6 +753,7 @@ export class Runner {
         return 'detached';
       }
       replace(this.store.read(id));
+      await this.checkpoint('between-writes');
     }
     return 'done';
   }
@@ -749,6 +761,7 @@ export class Runner {
   /** Records a write's result, retrying until it is saved or the conversation is gone. */
   private async saveWrite(id: string, callId: string, outcome: { result: ToolResult } | { error: Error }): Promise<void> {
     const bytes = this.settings.limits.tool_result_bytes;
+    await this.checkpoint('result');
     for (let attempt = 0; ; attempt++) {
       try {
         await this.store.change(id, (c) => {
