@@ -2,13 +2,14 @@
 // function of its properties; what the reader does is reported upward:
 //
 //   oa-starter { text }    oa-decide { interrupt, approve }    oa-copy { item }
+//   oa-pane { PaneItem }
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Config, Interrupt } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, revealHidden, type Item, type ToolView } from './view.js';
+import { argText, revealHidden, type Item, type PaneItem, type ToolView } from './view.js';
 
 function brief(args: string): string {
   try {
@@ -53,6 +54,7 @@ export class AgentThread extends LitElement {
     changeRunning: { attribute: false },
     stopped: { attribute: false },
     copiedId: { attribute: false },
+    paneKey: { attribute: false },
   };
 
   declare items: Item[];
@@ -68,6 +70,8 @@ export class AgentThread extends LitElement {
   declare changeRunning: boolean;
   declare stopped: boolean;
   declare copiedId: string | null;
+  /** What the side pane shows, if anything. */
+  declare paneKey: string | null;
   private pinned = true;
 
   constructor() {
@@ -85,6 +89,7 @@ export class AgentThread extends LitElement {
     this.changeRunning = false;
     this.stopped = false;
     this.copiedId = null;
+    this.paneKey = null;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -103,11 +108,18 @@ export class AgentThread extends LitElement {
     this.addEventListener('click', (event) => {
       const button = (event.target as Element).closest<HTMLElement>('[data-action="copy-code"]');
       if (button) void this.copyCode(button);
+      const open = (event.target as Element).closest<HTMLElement>('[data-action="open-pane"]');
+      if (open) this.openBlock(open);
     });
   }
 
   protected override updated(): void {
     this.scrollToEnd();
+    // Buttons built by the markdown renderer are outside the template, so
+    // their open state is kept here.
+    this.querySelectorAll<HTMLElement>('.md [data-action="open-pane"]').forEach((button) => {
+      button.setAttribute('aria-expanded', String(this.paneKey !== null && button.dataset.paneKey === this.paneKey));
+    });
   }
 
   scrollToEnd(force = false): void {
@@ -130,6 +142,28 @@ export class AgentThread extends LitElement {
       button.title = t('copy_code');
       delete button.dataset.copied;
     }, 2000);
+  }
+
+  // A code block or table from an answer. Its key is its place in the
+  // message, which stays the same while the message is shown.
+  private openBlock(button: HTMLElement): void {
+    const block = button.closest<HTMLElement>('[data-block]');
+    const message = button.closest<HTMLElement>('[data-mid]');
+    if (!block || !message) return;
+    const kind = block.dataset.block;
+    const index = Array.from(message.querySelectorAll(`[data-block="${kind}"]`)).indexOf(block);
+    const key = `${kind}:${message.dataset.mid}:${index}`;
+    button.dataset.paneKey = key;
+    if (kind === 'code') this.emit('oa-pane', { key, kind, title: t('code'), text: block.querySelector('pre')?.textContent ?? '' } satisfies PaneItem);
+    else {
+      const table = block.querySelector('table');
+      if (table) this.emit('oa-pane', { key, kind: 'table', title: t('table'), table: table.cloneNode(true) as HTMLTableElement } satisfies PaneItem);
+    }
+  }
+
+  /** The control that opened the item with this key, for focus to go back to. */
+  opener(key: string): HTMLElement | null {
+    return this.querySelector<HTMLElement>(`[data-pane-key="${CSS.escape(key)}"]`);
   }
 
   /** Whether the last message already says it was cut short, so the run's own notice is not repeated. */
@@ -212,6 +246,10 @@ export class AgentThread extends LitElement {
             <span class="tool-chevron">${icon('chevron')}</span>
           </summary>
           <div class="tool-body">
+            <div class="tool-tools">
+              <button type="button" class="btn ghost open-pane" data-pane-key=${`tool:${tool.id}`} aria-expanded=${String(this.paneKey === `tool:${tool.id}`)}
+                      @click=${() => this.emit('oa-pane', { key: `tool:${tool.id}`, kind: 'tool', title: tool.name, id: tool.id } satisfies PaneItem)}>${icon('panel')}<span>${t('open_in_panel')}</span></button>
+            </div>
             ${args.length ? html`
               <div class="tool-section">
                 <p class="tool-label">${t('tool_args')}</p>

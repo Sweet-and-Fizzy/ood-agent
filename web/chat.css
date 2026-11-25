@@ -254,7 +254,7 @@ code, pre {
 .panel {
   display: grid;
   position: relative;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   height: 100%;
   overflow: hidden;
   background: var(--bg);
@@ -264,7 +264,10 @@ code, pre {
 .main {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-column: 2;
   min-width: 0;
+  overflow: clip;
+  container: main / inline-size;
   min-height: 0;
 }
 
@@ -275,6 +278,17 @@ code, pre {
   min-height: 3rem;
   padding: var(--s-2) var(--s-3) var(--s-2) var(--s-5);
   border-bottom: 1px solid var(--border);
+}
+
+.home {
+  gap: var(--s-1);
+  margin-left: calc(-1 * var(--s-2));
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.home:hover {
+  color: var(--fg);
 }
 
 .bar h1 {
@@ -306,6 +320,7 @@ code, pre {
 /* ---- Conversation list --------------------------------------------------- */
 
 .side {
+  grid-column: 1;
   display: flex;
   flex-direction: column;
   width: 17rem;
@@ -440,6 +455,10 @@ ood-agent-thread:focus-visible {
   min-height: 100%;
   margin: 0 auto;
   padding: var(--s-6) var(--s-5) var(--s-4);
+}
+
+.column > * {
+  min-width: 0;
 }
 
 .welcome {
@@ -1049,6 +1068,170 @@ ood-agent-composer {
   color: var(--warn-fg);
 }
 
+/* A narrow thread column, beside the pane, keeps its header on one line. */
+@container main (max-width: 36rem) {
+  .new-label,
+  .home-label {
+    display: none;
+  }
+
+  .new,
+  .home {
+    width: 2rem;
+    margin-left: 0;
+    padding: 0;
+  }
+}
+
+/* ---- Side pane: one item from the thread, beside it ---------------------- */
+
+.pane {
+  grid-column: 3;
+  --pane-room: calc(100cqi - 17rem - 30rem);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(26rem, var(--pane-room));
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pane[data-wide] {
+  width: min(44rem, var(--pane-room));
+}
+
+.pane:focus-visible {
+  outline-offset: -2px;
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 3rem;
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.pane-bar h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-width[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--accent-text);
+}
+
+.pane-body {
+  display: grid;
+  align-content: start;
+  gap: var(--s-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s-4);
+}
+
+.pane-code {
+  overflow-x: auto;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--sunken);
+  font-size: var(--t-sm);
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.pane-state {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.open-pane[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--accent-text);
+}
+
+.table-block {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.block-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-tools .open-pane {
+  gap: var(--s-1);
+  font-size: var(--t-sm);
+}
+
+/* With the pane open and no room for three columns, the conversation list
+   folds away and opens over the thread from the list button, as it does on
+   a narrow page. The pane never covers the thread. */
+@container oa (max-width: 72rem) {
+  .pane {
+    --pane-room: calc(100cqi - 30rem);
+  }
+
+  .oa[data-pane] .side {
+    display: none;
+  }
+
+  .oa[data-pane] .list-toggle,
+  .oa[data-pane] .side-back {
+    display: inline-flex;
+  }
+
+  /* An absolutely placed grid child is placed in its grid area, so the
+     overlay and the sheet each span the whole grid. */
+  .oa[data-pane][data-list-open] .side {
+    grid-column: 1 / -1;
+    display: flex;
+    position: absolute;
+    z-index: 3;
+    inset: 0 auto 0 0;
+    width: min(17rem, 100%);
+    box-shadow: var(--shadow-2);
+  }
+}
+
+/* Too narrow for the thread and the pane side by side: the pane becomes a
+   sheet under the header, over the thread, which leaves the tab order and
+   the accessibility tree while it is up. */
+@container oa (max-width: 56rem) {
+  .pane,
+  .pane[data-wide] {
+    grid-column: 1 / -1;
+    position: absolute;
+    z-index: 2;
+    inset: calc(3rem + 1px) 0 0;
+    width: auto;
+    border-left: 0;
+  }
+
+  .pane-width {
+    display: none;
+  }
+
+  .oa[data-pane] ood-agent-thread,
+  .oa[data-pane] ood-agent-composer {
+    visibility: hidden;
+  }
+}
+
 /* ---- Narrow: the list and the thread take turns -------------------------- */
 
 @container oa (max-width: 44rem) {
@@ -1071,6 +1254,12 @@ ood-agent-composer {
     display: none;
   }
 
+  .oa[data-pane][data-list-open] .side {
+    position: static;
+    width: auto;
+    box-shadow: none;
+  }
+
   .list-toggle,
   .side-back {
     display: inline-flex;
@@ -1085,9 +1274,17 @@ ood-agent-composer {
     padding: 0;
   }
 
-  .new-label {
+  .new-label,
+  .home-label {
     display: none;
   }
+
+  .home {
+    width: 2rem;
+    margin-left: 0;
+    padding: 0;
+  }
+
 
   .column {
     padding: var(--s-4) var(--s-4) var(--s-3);
