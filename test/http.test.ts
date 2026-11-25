@@ -133,18 +133,26 @@ test('while a run is active a second run and a delete get 409, and cancel stops 
   h.model.push({ text: 'slow', hang: true });
   const running = runStream(url, origin, thread, message('one'));
   while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
-  assert.equal((await runStream(url, origin, thread, message('two'))).status, 409);
+  const second = await post(`${url}/api/threads/${thread}/runs`, origin, { threadId: thread, runId: randomId(), ...message('two') });
+  assert.equal(second.status, 409);
+  assert.deepEqual(await second.json(), { detail: 'A run is already active on this thread' }, 'the ACCESS agent\'s body');
   assert.equal((await fetch(`${url}/api/threads/${thread}`, { method: 'DELETE', headers: { origin } })).status, 409);
   const view = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { answering: boolean };
   assert.equal(view.answering, true);
 
   const active = createdRun(server, thread);
-  assert.equal((await post(`${url}/api/threads/${thread}/runs/not-this-one/cancel`, origin, {})).status, 404);
-  assert.equal((await post(`${url}/api/threads/${thread}/runs/${active}/cancel`, origin, {})).status, 202);
+  const missing = await post(`${url}/api/threads/${thread}/runs/not-this-one/cancel`, origin, {});
+  assert.equal(missing.status, 404);
+  assert.deepEqual(await missing.json(), { detail: 'Run not found' });
+  const cancelled = await post(`${url}/api/threads/${thread}/runs/${active}/cancel`, origin, {});
+  assert.equal(cancelled.status, 200);
+  assert.deepEqual(await cancelled.json(), { status: 'cancelled' });
   const ended = await running;
   assert.equal((ended.events.at(-1) as unknown as { outcome: { type: string } }).outcome.type, 'cancelled');
   assert.equal((await fetch(`${url}/api/threads/${thread}`, { method: 'DELETE', headers: { origin } })).status, 204);
-  assert.equal((await fetch(`${url}/api/threads/${thread}`)).status, 404);
+  const gone = await fetch(`${url}/api/threads/${thread}`);
+  assert.equal(gone.status, 404);
+  assert.deepEqual(await gone.json(), { detail: 'Thread not found' });
   server.close();
   await h.close();
 });
@@ -193,7 +201,7 @@ test('Stop still ends a turn whose page has gone', async () => {
   const view = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { answering: boolean; runId?: string };
   assert.equal(view.answering, true);
   assert.equal(view.runId, createdRun(server, thread));
-  assert.equal((await post(`${url}/api/threads/${thread}/runs/${view.runId}/cancel`, origin, {})).status, 202);
+  assert.equal((await post(`${url}/api/threads/${thread}/runs/${view.runId}/cancel`, origin, {})).status, 200);
   for (let i = 0; i < 100 && !h.model.received[0]?.aborted; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(h.model.received[0]?.aborted, true);
   for (let i = 0; i < 100 && createdRunOrNull(server, thread); i++) await new Promise((r) => setTimeout(r, 20));
@@ -271,7 +279,7 @@ test('one user can have only so many turns running at once', async () => {
 
   const refused = await post(`${url}/api/threads/${second}/runs`, origin, { threadId: second, runId: randomId(), ...message('two') });
   assert.equal(refused.status, 429);
-  assert.match(((await refused.json()) as { error: string }).error, /already being written/);
+  assert.match(((await refused.json()) as { detail: string }).detail, /already being written/);
   assert.equal(h.store.read(second).messages.length, 0, 'the refused message was not saved');
 
   const app = server.listeners('request')[0] as ReturnType<typeof createApp>;

@@ -390,7 +390,7 @@ export class Runner {
     this.checkAnswers(before, input);
 
     const release = await this.store.runLock(id);
-    if (!release) throw new Refusal(409, 'this conversation is still answering');
+    if (!release) throw new Refusal(409, 'A run is already active on this thread');
     try {
       const answers: AnswerResult[] = [];
       let fresh = false;
