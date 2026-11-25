@@ -37,6 +37,8 @@ export class Refusal extends Error {
 
 class Stopped extends Error {}
 
+export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
+
 export interface RunInput {
   threadId: string;
   runId: string;
@@ -240,6 +242,24 @@ export class Runner {
     this.startChild = options.startChild;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
+  }
+
+  /**
+   * Marks the turns still running in these conversations as cut off, for a
+   * process that is about to stop. With no page watching, Passenger stops
+   * the app a few minutes after the last request, and Restart Web Server
+   * stops it at once; the user then finds this answer instead of none.
+   */
+  async cutOff(ids: Iterable<string>): Promise<void> {
+    await Promise.all(
+      [...ids].map((id) =>
+        this.store
+          .change(id, (c) => {
+            c.messages.push({ id: randomId(), role: 'assistant', content: CUT_OFF, createdAt: iso(this.now()) });
+          })
+          .catch(() => {}),
+      ),
+    );
   }
 
   /** Resolves once every write still running in this process has been saved. */

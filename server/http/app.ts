@@ -197,6 +197,8 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         ...(r.outcome ? { outcome: r.outcome } : {}),
       })),
       answering: activeRuns.has(id),
+      // So a page that did not start the run can still stop it.
+      ...(activeRuns.has(id) ? { runId: activeRuns.get(id)?.runId } : {}),
     };
   };
 

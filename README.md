@@ -61,7 +61,9 @@ model:
 
 `limits.write_seconds` must be less than `limits.turn_seconds`.
 
-A turn carries on when the page that started it is closed or left, and its answer is saved for the next page to show. Only Stop or these limits end a turn early.
+A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
+
+With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off, and the conversation says so in place of its answer.
 
 **Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 

@@ -445,6 +445,17 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.locator('.msg-assistant', { hasText: 'Written after the page went away.' }).waitFor({ timeout: 6000 });
     check('the answer appears by itself when it is done, and the status goes', (await page.locator('.status').count()) === 0 && (await page.locator('.send').isVisible()));
     check('the model request was not stopped by the reload', h.model.received.at(-1)?.aborted === false);
+
+    await page.locator('.new').click();
+    h.model.push({ text: 'Never finishes', hang: true });
+    await ask(page, 'stop me from the next page');
+    await page.reload();
+    await page.locator('.row', { hasText: 'stop me from the next page' }).locator('.row-open').click();
+    await page.locator('.status').waitFor();
+    check('the next page offers Stop for an answer it did not start', await page.locator('.stop').isVisible());
+    await page.locator('.stop').click();
+    await page.locator('.status').waitFor({ state: 'detached', timeout: 5000 });
+    check('Stop there ends the turn on the server', h.model.received.at(-1)?.aborted === true && (await page.locator('.send').isVisible()));
   });
 
   await section('conversation list', async () => {

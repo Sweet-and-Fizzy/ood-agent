@@ -45,9 +45,12 @@ const server = createServer(app);
 server.requestTimeout = 0;
 server.listen(Number(process.env.PORT ?? 3000));
 
-// On Passenger's stop, writes still running are given time to finish and be saved.
+// On Passenger's stop, turns still running are marked as cut off, and
+// writes still running are given time to finish and be saved.
 process.on('SIGTERM', () => {
   server.close();
-  const settled = appState.enabled ? appState.runner.settled() : Promise.resolve();
+  const settled = appState.enabled
+    ? appState.runner.cutOff(app.activeRuns.keys()).then(() => appState.runner.settled())
+    : Promise.resolve();
   void settled.finally(() => process.exit(0));
 });

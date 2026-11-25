@@ -60,6 +60,8 @@ export interface Thread {
   approvals: Interrupt[];
   calls: CallView[];
   answering: boolean;
+  /** The run answering, when there is one. */
+  runId?: string;
 }
 
 export interface Answer {
