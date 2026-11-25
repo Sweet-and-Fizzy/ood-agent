@@ -1,7 +1,9 @@
 // Builds the server bundle and the page's script and stylesheet, or, with
 // --tests, a per-file build of the server and tests that `node --test` runs.
+// The bundles record what they contain in build/meta/, which
+// scripts/notices.mjs reads to list the third-party code they carry.
 import { build, transform } from 'esbuild';
-import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const withTests = process.argv.includes('--tests');
@@ -16,7 +18,12 @@ function sources(dir) {
 
 rmSync('build', { recursive: true, force: true });
 
-if (!withTests) await build({
+function keepMeta(name, result) {
+  mkdirSync('build/meta', { recursive: true });
+  writeFileSync(`build/meta/${name}.json`, JSON.stringify(result.metafile));
+}
+
+if (!withTests) keepMeta('server', await build({
   entryPoints: ['server/main.ts'],
   outfile: 'build/server.cjs',
   bundle: true,
@@ -24,8 +31,9 @@ if (!withTests) await build({
   target: 'node22',
   format: 'cjs',
   sourcemap: true,
+  metafile: true,
   logLevel: 'warning',
-});
+}));
 
 // The element's stylesheet is minified and bundled as text: the element's
 // shadow root adopts it, so it needs no file of its own.
@@ -41,7 +49,7 @@ const cssText = {
 
 if (!withTests) {
   rmSync('public', { recursive: true, force: true });
-  await build({
+  keepMeta('web', await build({
     entryPoints: { app: 'web/chat.ts' },
     outdir: 'public',
     bundle: true,
@@ -50,8 +58,9 @@ if (!withTests) {
     minify: true,
     legalComments: 'none',
     plugins: [cssText],
+    metafile: true,
     logLevel: 'warning',
-  });
+  }));
   await build({
     entryPoints: { app: 'web/page.css' },
     outdir: 'public',

@@ -1,0 +1,78 @@
+# Makes a release a site can install by cloning its tag:
+#
+#   git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git \
+#     /var/www/ood/apps/sys/ood-agent
+#
+# Run it from the Actions tab on main, with the version to release. The
+# version must already be in package.json and have a section in
+# CHANGELOG.md, and CI must have passed on that commit. The tag points at a
+# commit that adds the built files to that commit; it is on no branch.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, such as 0.1.0'
+        required: true
+
+permissions:
+  contents: write
+  checks: read
+
+concurrency: release
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the version and write the notes
+        run: node scripts/release-notes.mjs "$VERSION" > "$RUNNER_TEMP/notes.md"
+
+      - name: Check the tag is new
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
+            echo "v$VERSION already exists; release a new version instead"
+            exit 1
+          fi
+
+      - name: Check CI passed on this commit
+        run: |
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | {name, conclusion}]')
+          for job in test integration web release-tree; do
+            if ! jq -e --arg job "$job" 'any(.[]; .name == $job and .conclusion == "success")' <<<"$runs" >/dev/null; then
+              echo "CI job $job has not passed on $GITHUB_SHA"
+              exit 1
+            fi
+          done
+
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/notices.mjs
+      - run: node scripts/smoke.mjs
+
+      - name: Tag a commit with the built files
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --force build/server.cjs public/app.js public/app.css THIRD_PARTY_NOTICES
+          git commit --quiet --message "release: v$VERSION"
+          git tag --annotate "v$VERSION" --message "v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+
+      - name: Publish the release
+        run: |
+          git archive --prefix=ood-agent/ --output "$RUNNER_TEMP/ood-agent-$VERSION.tar.gz" "v$VERSION"
+          gh release create "v$VERSION" "$RUNNER_TEMP/ood-agent-$VERSION.tar.gz" \
+            --verify-tag --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
