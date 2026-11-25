@@ -66,6 +66,7 @@ export class ModelClient {
     tools: ModelTool[],
     signal: AbortSignal,
     onText: (text: string) => void,
+    model = this.options.model,
   ): Promise<ModelReply> {
     const limit = AbortSignal.timeout(this.options.timeoutMs);
     const both = AbortSignal.any([signal, limit]);
@@ -95,7 +96,7 @@ export class ModelClient {
       }));
       const stream = await this.client.chat.completions.create(
         {
-          model: this.options.model,
+          model,
           messages,
           stream: true,
           ...(toolList.length > 0 ? { tools: toolList } : {}),

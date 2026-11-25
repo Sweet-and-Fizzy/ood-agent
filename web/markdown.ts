@@ -156,21 +156,31 @@ function toFragment(tokens: Token[], links: TokensList['links'], complete: boole
     if (target !== '') link.after(el('span', { class: 'link-host' }, [document.createTextNode(`(${target})`)]));
   });
 
+  // The buttons wait until a block is complete, so they are not replaced
+  // under the pointer while the block is still arriving.
+  const open = (label: string): HTMLElement =>
+    el('button', { type: 'button', class: 'btn ghost icon-btn open-pane', title: label, 'aria-label': label, 'aria-expanded': 'false', 'data-action': 'open-pane' }, [iconNode('panel')]);
+
   fragment.querySelectorAll('table').forEach((table) => {
     const wrapper = el('div', { class: 'table-wrap', tabindex: '0', role: 'group', 'aria-label': t('table') });
-    table.replaceWith(wrapper);
-    wrapper.append(table);
     table.querySelectorAll('thead th').forEach((th) => th.setAttribute('scope', 'col'));
+    if (complete) {
+      const block = el('div', { class: 'table-block', 'data-block': 'table' });
+      table.replaceWith(block);
+      wrapper.append(table);
+      block.append(wrapper, el('div', { class: 'block-tools' }, [open(t('open_table_in_panel'))]));
+    } else {
+      table.replaceWith(wrapper);
+      wrapper.append(table);
+    }
   });
 
-  // The copy button waits until the block is complete, so it is not
-  // replaced under the pointer while the code is still arriving.
   if (complete) {
     fragment.querySelectorAll('pre').forEach((pre) => {
-      const button = el('button', { type: 'button', class: 'btn ghost icon-btn copy-code', title: t('copy_code'), 'aria-label': t('copy_code'), 'data-action': 'copy-code' }, [iconNode('copy')]);
-      const wrapper = el('div', { class: 'code-block' });
+      const copy = el('button', { type: 'button', class: 'btn ghost icon-btn copy-code', title: t('copy_code'), 'aria-label': t('copy_code'), 'data-action': 'copy-code' }, [iconNode('copy')]);
+      const wrapper = el('div', { class: 'code-block', 'data-block': 'code' });
       pre.replaceWith(wrapper);
-      wrapper.append(pre, el('div', { class: 'code-tools' }, [button]));
+      wrapper.append(pre, el('div', { class: 'code-tools' }, [open(t('open_code_in_panel')), copy]));
     });
   }
   return fragment;

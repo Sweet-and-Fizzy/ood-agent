@@ -13,7 +13,7 @@ export interface ToolView {
 
 export type Item =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; tools: ToolView[] };
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' };
 
 /** A tool line's status from its result and, for a write, its call record. */
 export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {
@@ -31,7 +31,8 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
     else if (message.role === 'assistant') {
       const views = (message.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, args: c.function.arguments, status: 'done' }));
       for (const view of views) tools.set(view.id, view);
-      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views });
+      const incomplete = message.metadata?.incomplete;
+      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}) });
     } else {
       const tool = tools.get(message.toolCallId);
       if (tool) tool.result = message.content;
@@ -39,6 +40,25 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   }
   for (const tool of tools.values()) tool.status = toolStatus(tool, calls, false);
   return items;
+}
+
+const SUMMARY_LIMIT = 300;
+
+/**
+ * A read's arguments as one short text: the path first when there is one,
+ * then every other key and value. Text past the limit is cut, and the cut
+ * says how much it left out.
+ */
+export function readSummary(args: Record<string, unknown>): string {
+  const { path, ...rest } = args;
+  const parts = [
+    ...(typeof path === 'string' ? [path] : path === undefined ? [] : [`path: ${JSON.stringify(path)}`]),
+    ...Object.entries(rest).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`),
+  ];
+  const text = parts.join(', ');
+  const chars = [...text];
+  if (chars.length <= SUMMARY_LIMIT) return text;
+  return `${chars.slice(0, SUMMARY_LIMIT).join('')}… (${chars.length - SUMMARY_LIMIT} more characters)`;
 }
 
 /** One argument's value as text: strings as they are, anything else as indented JSON. */
@@ -64,3 +84,10 @@ export function revealHidden(text: string): Array<string | { code: string }> {
   if (run !== '') parts.push(run);
   return parts;
 }
+
+/** What the side pane shows: one item from the thread, named by a key so the control that opened it can be found again. */
+export type PaneItem = { key: string; title: string } & (
+  | { kind: 'code'; text: string }
+  | { kind: 'table'; table: HTMLTableElement }
+  | { kind: 'tool'; id: string }
+);
