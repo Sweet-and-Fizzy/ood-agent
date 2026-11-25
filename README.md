@@ -75,6 +75,8 @@ model:
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
+| `approvals.injection_check` | `true` | Before a change is shown for approval, check what the assistant read in that turn for instructions addressed to it, and warn on the card. One extra model call per read, only when a change is proposed |
+| `approvals.injection_model` | the chat model | A model on the same endpoint to do that check, such as a smaller or dedicated one |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
 | `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
 | `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |

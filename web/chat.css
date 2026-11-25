@@ -1118,6 +1118,29 @@ ood-agent-composer {
   white-space: pre-wrap;
 }
 
+.read-flag {
+  color: var(--warn-fg);
+  font-weight: 600;
+}
+
+.read-flag::before,
+.read-unchecked::before {
+  content: ' — ';
+  font-weight: normal;
+}
+
+.read-unchecked {
+  color: var(--muted);
+}
+
+.read-quote {
+  margin: 0.25rem 0 0;
+  padding-left: 0.5rem;
+  border-left: 2px solid var(--warn-fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .approval-decided {
   color: var(--fg);
   font-size: var(--t-sm);

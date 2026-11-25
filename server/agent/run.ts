@@ -25,6 +25,7 @@ import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
+import { InjectionCheck } from './injection.js';
 import { currentContext, systemPrompt } from './prompt.js';
 
 /** A request the server refuses before streaming, with its HTTP status. */
@@ -115,11 +116,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const CONTEXT_LIMIT = 5;
+const READ_CHECK_LIMIT = 10;
 
 export interface ReadBefore {
   tool: string;
   title: string;
   arguments: Record<string, unknown>;
+  /** The read contained instructions addressed to the assistant. */
+  instructions?: true;
+  /** A short passage of them, word for word. */
+  quote?: string;
+  /** The check for instructions could not run on this read. */
+  checkFailed?: true;
 }
 
 /**
@@ -127,16 +135,19 @@ export interface ReadBefore {
  * before it proposed it: every tool call since the user's last message that
  * reached a tool and is not itself a write, whatever the tool answered. A card
  * shows them, so a change prompted by something the assistant read, such as
- * text in a file, says where it came from. Identical reads are listed once,
- * the earliest first; past the limit the rest are counted, not listed.
+ * text in a file, says where it came from. Identical reads are listed once.
+ * Reads found to hold instructions come first, then reads that could not be
+ * checked, then the rest, each group earliest first, so a warning is never
+ * hidden past the limit, where the rest are counted, not listed.
+ * `instructions` says whether any read, listed or not, holds instructions.
  */
-export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number } {
+export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number; instructions: boolean } {
   const ids = new Set([record.id, ...record.merged]);
   let at = -1;
   c.messages.forEach((m, index) => {
     if (m.role === 'assistant' && m.toolCalls?.some((call) => ids.has(call.id))) at = index;
   });
-  if (at < 0) return { reads: [], more: 0 };
+  if (at < 0) return { reads: [], more: 0, instructions: false };
   let start = at;
   while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
   const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
@@ -158,10 +169,23 @@ export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadB
       const key = fingerprint(call.name, args);
       if (seen.has(key)) continue;
       seen.add(key);
-      reads.push({ tool: call.name, title: displayName(call.name), arguments: args });
+      const check = answer.check;
+      reads.push({
+        tool: call.name,
+        title: displayName(call.name),
+        arguments: args,
+        ...(check && 'instructions' in check && check.instructions ? { instructions: true as const, ...(check.quote ? { quote: check.quote } : {}) } : {}),
+        ...(check && 'failed' in check ? { checkFailed: true as const } : {}),
+      });
     }
   }
-  return { reads: reads.slice(0, CONTEXT_LIMIT), more: Math.max(0, reads.length - CONTEXT_LIMIT) };
+  const rank = (read: ReadBefore): number => (read.instructions ? 0 : read.checkFailed ? 1 : 2);
+  const ordered = reads.map((read, index) => ({ read, index })).sort((a, b) => rank(a.read) - rank(b.read) || a.index - b.index).map(({ read }) => read);
+  return {
+    reads: ordered.slice(0, CONTEXT_LIMIT),
+    more: Math.max(0, reads.length - CONTEXT_LIMIT),
+    instructions: reads.some((read) => read.instructions === true),
+  };
 }
 
 /** The AG-UI interrupt that shows a waiting call's card. */
@@ -169,7 +193,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
-  const { reads: after, more: afterMore } = readsBefore(c, record);
+  const { reads: after, more: afterMore, instructions } = readsBefore(c, record);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -188,6 +212,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
       declinedBefore,
       after,
       afterMore,
+      instructions,
     },
   };
 }
@@ -370,6 +395,7 @@ export class Runner {
   private readonly startChild: StartChild;
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
+  private readonly injection: InjectionCheck | undefined;
   /** Writes still running in this process, by conversation and call id. */
   private readonly inflight = new Map<string, Promise<void>>();
 
@@ -380,6 +406,9 @@ export class Runner {
     this.startChild = options.startChild;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
+    this.injection = this.settings.approvals.injection_check
+      ? new InjectionCheck(this.model, this.settings.approvals.injection_model)
+      : undefined;
   }
 
   /**
@@ -699,6 +728,7 @@ export class Runner {
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
+        await this.checkReads(emitter, signal, () => conversation, save);
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
@@ -792,6 +822,63 @@ export class Runner {
     } finally {
       emitter.stepFinished(step);
     }
+  }
+
+  /**
+   * Checks the reads of this turn that have not been checked yet for
+   * instructions addressed to the assistant, before a change they may have
+   * prompted is shown. Identical results are checked once; at most
+   * READ_CHECK_LIMIT reads, the earliest first, as the card lists them.
+   */
+  private async checkReads(
+    emitter: Emitter,
+    signal: AbortSignal,
+    current: () => Conversation,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+  ): Promise<void> {
+    const injection = this.injection;
+    if (!injection) return;
+    const c = current();
+    let start = c.messages.length;
+    while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
+    const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
+    const pending = new Map<string, string[]>();
+    // Reads past the limit are not checked, and are marked so, never left
+    // looking clean.
+    const skipped: string[] = [];
+    for (const message of c.messages.slice(start)) {
+      if (message.role !== 'tool' || message.notRun || message.check || writes.has(message.toolCallId)) continue;
+      if (!pending.has(message.content) && pending.size >= READ_CHECK_LIMIT) {
+        skipped.push(message.id);
+        continue;
+      }
+      pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
+    }
+    if (skipped.length > 0) {
+      const note = { failed: `not checked: only the first ${READ_CHECK_LIMIT} reads of a turn are checked` };
+      await save((conversation) => {
+        for (const message of conversation.messages) {
+          if (message.role === 'tool' && skipped.includes(message.id)) message.check = note;
+        }
+      });
+    }
+    if (pending.size === 0) return;
+    const step = `check:${randomId(6)}`;
+    emitter.stepStarted(step, 'Checking what was read');
+    try {
+      const results = await Promise.all([...pending.keys()].map((text) => injection.check(text, signal)));
+      const byMessage = new Map<string, (typeof results)[number]>();
+      [...pending.values()].forEach((ids, i) => ids.forEach((id) => byMessage.set(id, results[i]!)));
+      await save((conversation) => {
+        for (const message of conversation.messages) {
+          const result = message.role === 'tool' ? byMessage.get(message.id) : undefined;
+          if (result && message.role === 'tool') message.check = result;
+        }
+      });
+    } finally {
+      emitter.stepFinished(step);
+    }
+    if (signal.aborted) throw new Stopped();
   }
 
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */

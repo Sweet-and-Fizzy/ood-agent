@@ -36,6 +36,13 @@ export interface AssistantMessage {
   rating?: Rating;
 }
 
+/**
+ * Whether a read contained instructions addressed to the assistant, with a
+ * short quote of them taken word for word from the read; or why the check
+ * could not run.
+ */
+export type ReadCheck = { instructions: boolean; quote?: string } | { failed: string };
+
 export interface ToolMessage {
   id: string;
   role: 'tool';
@@ -43,6 +50,8 @@ export interface ToolMessage {
   content: string;
   /** The call never reached a tool: unknown, malformed, cut off, or refused by the agent. */
   notRun?: true;
+  /** The result of checking this read for instructions addressed to the assistant. */
+  check?: ReadCheck;
   createdAt: string;
 }
 
