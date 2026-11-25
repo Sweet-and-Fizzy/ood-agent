@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
@@ -304,5 +304,15 @@ test('stop before any text arrives saves no empty answer', async () => {
   stop.abort();
   await pending;
   assert.equal(h.store.read(h.conversation()).messages.at(-1)?.role, 'user');
+  await h.close();
+});
+
+test('each run starts its tool helper in the user\'s time zone', async () => {
+  const h = await harness();
+  const envLog = join(h.store.root, 'tool-env.log');
+  h.toolEnv.FAKE_TOOLS_ENV_LOG = envLog;
+  h.model.push({ text: 'Hello.' });
+  await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
+  assert.match(readFileSync(envLog, 'utf8'), /^TZ=America\/New_York$/m);
   await h.close();
 });
