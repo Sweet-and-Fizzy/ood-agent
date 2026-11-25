@@ -31,7 +31,7 @@ export interface ToolCall {
 
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[] }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
@@ -172,7 +172,7 @@ export const api = {
       runId,
       messages: input.message ? [{ id: input.message.id, role: 'user', content: input.message.content }] : [],
       tools: [],
-      context: [],
+      context: timeZoneContext(),
       ...(input.resume ? { resume: input.resume } : {}),
     };
     const response = await fetch(`api/threads/${threadId}/runs`, {
@@ -185,3 +185,15 @@ export const api = {
     await readEvents(response.body, onEvent);
   },
 };
+
+/** The browser's time zone, so the assistant can give times in it. */
+function timeZoneContext(): { description: string; value: string }[] {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return zone ? [{ description: TIME_ZONE_CONTEXT, value: zone }] : [];
+  } catch {
+    return [];
+  }
+}
+
+export const TIME_ZONE_CONTEXT = 'user time zone';

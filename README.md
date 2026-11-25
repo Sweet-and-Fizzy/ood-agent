@@ -13,7 +13,13 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat.
 ## Install
 
 1. Install ood-api and, in its settings (`/etc/ood/config/apps/ood-api/config.yml`), set `local: true`. Add `jobs` and `files_write` to its `capabilities` for each kind of change the assistant should be able to offer; with the default `[read]` it can only look.
-2. Put ood-agent in `/var/www/ood/apps/sys/ood-agent`. A release archive already holds the built files. From a source checkout, run `npm ci && npm run build` on a machine with Node 22 and copy the result, including `build/` and `public/`.
+2. Clone a release into place. Each release tag holds the built files, so nothing is built on the portal host:
+
+   ```sh
+   git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
+   ```
+
+   Each release also has an archive of the same files on its GitHub release page. To upgrade, run `git fetch --tags && git checkout v0.2.0` in that directory. A branch such as `main` holds no built files and will not run.
 3. Write `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. See [Settings](#settings).
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
@@ -80,6 +86,13 @@ ood-agent runs as the user, so any key it can read, the user can read too. The a
 2. **The user's own key** in `~/.config/ondemand/ood-agent/key`, readable only by them. ood-api's file tools cannot read anything under `~/.config/ondemand`, so the model cannot read the key through them.
 
 A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host. That is not part of this app.
+
+## Releasing
+
+1. In a pull request, set the new version in `package.json` and move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD` section.
+2. Once it is merged and CI has passed on `main`, run the Release workflow from the Actions tab with that version.
+
+The workflow builds the app, writes `THIRD_PARTY_NOTICES` for the code the bundles contain, starts the result with no `node_modules` to check it, and tags a commit that adds those files. A tag is never moved: a bad release is fixed by a new version.
 
 ## Development
 

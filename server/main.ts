@@ -22,7 +22,8 @@ function state(): AppState {
   }
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
-  const startChild = (): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, process.env, settings.limits.read_seconds * 1000);
+  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> =>
+    ToolChild.start(settings.ood_api.command, { ...process.env, ...env }, settings.limits.read_seconds * 1000);
   const runner = new Runner({
     settings,
     store,
