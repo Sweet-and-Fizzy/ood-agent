@@ -482,6 +482,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await ask(page, 'my typed question');
     await page.locator('.error[role="status"]').waitFor();
     check('409: the conversation is said to be still answering', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('still answering'));
+    // The notice shows a moment before the page puts the text back, so wait for it.
+    for (let i = 0; i < 100 && (await page.locator('textarea').inputValue()) !== 'my typed question'; i++) await page.waitForTimeout(20);
     check('409: the typed text is kept in the box', (await page.locator('textarea').inputValue()) === 'my typed question');
     check('409: the refused message is not shown as sent', (await page.locator('.msg-user', { hasText: 'my typed question' }).count()) === 0);
     await page.evaluate(async (run) => {
