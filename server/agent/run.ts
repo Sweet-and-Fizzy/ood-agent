@@ -37,6 +37,11 @@ export class Refusal extends Error {
 
 class Stopped extends Error {}
 
+export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
+
+/** The reason a turn is stopped with when the app itself is stopping. */
+export const SHUTDOWN = 'ood-agent is stopping';
+
 export interface RunInput {
   threadId: string;
   runId: string;
@@ -261,6 +266,30 @@ export class Runner {
     this.checkpoint = options.checkpoint ?? (() => {});
   }
 
+  /**
+   * Marks the turns still running in these conversations as cut off, for a
+   * process that is about to stop. With no page watching, Passenger stops
+   * the app a few minutes after the last request, and Restart Web Server
+   * stops it at once; the user then finds this answer instead of none.
+   */
+  async cutOff(ids: Iterable<string>): Promise<void> {
+    await Promise.all(
+      [...ids].map((id) =>
+        this.store
+          .change(id, (c) => {
+            // Only a turn that ends in an answer needs no note: a finished one,
+            // or one that saved what it had written, marked interrupted. A turn
+            // stopped mid-tool ends on a tool call or its result, and gets one.
+            const question = c.messages.map((m) => m.role).lastIndexOf('user');
+            const last = c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool').at(-1);
+            if (last?.role === 'assistant' && last.content.trim() !== '' && (!last.toolCalls?.length || last.incomplete)) return;
+            c.messages.push({ id: randomId(), role: 'assistant', content: CUT_OFF, createdAt: iso(this.now()) });
+          })
+          .catch(() => {}),
+      ),
+    );
+  }
+
   /** Resolves once every write still running in this process has been saved. */
   async settled(): Promise<void> {
     while (this.inflight.size > 0) await Promise.all([...this.inflight.values()]);
@@ -463,7 +492,7 @@ export class Runner {
         } catch (error) {
           // What the user already saw is kept, marked as cut short.
           if (streamed.trim() !== '') {
-            const incomplete = signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+            const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
             await save((c) => {
               c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
               c.turn.steps += 1;

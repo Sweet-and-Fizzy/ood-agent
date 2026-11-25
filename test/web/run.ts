@@ -510,6 +510,35 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('polling shows the outcome once the write finishes', (await page.locator('.tool .tool-state', { hasText: 'Done' }).count()) >= 1 && h.calls().includes('finished cancel_job'));
   });
 
+  await section('an answer that outlives its page', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'Written after the page went away.', delayMs: 1500 });
+    await ask(page, 'left mid-answer');
+    await page.reload();
+    await page.locator('.row', { hasText: 'left mid-answer' }).locator('.row-open').click();
+    await page.locator('.msg-user', { hasText: 'left mid-answer' }).waitFor();
+    check('the reloaded page says the answer is still being written', ((await page.locator('.status').textContent()) ?? '').startsWith('Still writing an answer'));
+    await page.locator('.msg-assistant', { hasText: 'Written after the page went away.' }).waitFor({ timeout: 6000 });
+    check('the answer appears by itself when it is done, and the status goes', (await page.locator('.status').count()) === 0 && (await page.locator('.send').isVisible()));
+    check('the model request was not stopped by the reload', h.model.received.at(-1)?.aborted === false);
+
+    await page.locator('.new').click();
+    h.model.push({ text: 'Never finishes', hang: true });
+    await ask(page, 'stop me from the next page');
+    // The answer is under way at the model before the page goes.
+    const asked = () => h.model.received.filter((r) => r.messages.some((m) => m.content === 'stop me from the next page'));
+    for (let i = 0; i < 250 && asked().length === 0; i++) await page.waitForTimeout(20);
+    await page.reload();
+    await page.locator('.row', { hasText: 'stop me from the next page' }).locator('.row-open').click();
+    await page.locator('.status').waitFor();
+    check('the next page offers Stop for an answer it did not start', await page.locator('.stop').isVisible());
+    await page.locator('.stop').click();
+    await page.locator('.status').waitFor({ state: 'detached', timeout: 5000 });
+    for (let i = 0; i < 150 && !asked().some((r) => r.aborted); i++) await page.waitForTimeout(20);
+    check('Stop there ends the turn on the server', asked().some((r) => r.aborted) && (await page.locator('.send').isVisible()),
+      `requests for it: ${asked().length}, aborted: ${asked().map((r) => r.aborted).join(',')}, send visible: ${await page.locator('.send').isVisible()}`);
+  });
+
   await section('conversation list', async () => {
     check('list: a Today heading over the rows', (await page.locator('.group h3').allTextContents()).includes('Today'));
     await page.locator('.search').fill('cancel');

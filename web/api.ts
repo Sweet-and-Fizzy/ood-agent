@@ -31,7 +31,7 @@ export interface ToolCall {
 
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' } }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
@@ -60,6 +60,8 @@ export interface Thread {
   approvals: Interrupt[];
   calls: CallView[];
   answering: boolean;
+  /** The run answering, when there is one. */
+  runId?: string;
 }
 
 export interface Answer {

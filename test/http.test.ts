@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
+import { CUT_OFF, SHUTDOWN } from '../server/agent/run.js';
 import { CSP, createApp } from '../server/http/app.js';
 import { randomId } from '../server/store/files.js';
 import { harness, type Harness } from './helpers/harness.js';
@@ -153,21 +154,58 @@ function createdRun(server: Server, thread: string): string {
   return app.activeRuns.get(thread)!.runId;
 }
 
-test('closing the connection aborts the model request', async () => {
+test('closing the connection leaves the turn running, and its answer is saved', async () => {
+  const h = await harness();
+  const { url, origin, server } = await serve(h);
+  const thread = h.conversation();
+  h.model.push({ text: 'Finished after the page went away.', delayMs: 400 });
+  const gone = new AbortController();
+  const response = await post(`${url}/api/threads/${thread}/runs`, origin, { threadId: thread, runId: randomId(), ...message('go') }, {}, gone.signal);
+  assert.equal(response.status, 200);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  gone.abort();
+  await new Promise((r) => setTimeout(r, 50));
+  const during = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { answering: boolean };
+  assert.equal(during.answering, true, 'still answering after the connection closed');
+  assert.equal(h.model.received[0]?.aborted, false, 'the model request was not aborted');
+  let after = during as { answering: boolean; messages?: Array<{ role: string; content?: string }> };
+  for (let i = 0; i < 100 && after.answering; i++) {
+    await new Promise((r) => setTimeout(r, 20));
+    after = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as typeof after;
+  }
+  assert.equal(after.answering, false);
+  assert.equal(after.messages?.at(-1)?.content, 'Finished after the page went away.');
+  server.close();
+  await h.close();
+});
+
+test('Stop still ends a turn whose page has gone', async () => {
   const h = await harness();
   const { url, origin, server } = await serve(h);
   const thread = h.conversation();
   h.model.push({ text: 'slow', hang: true });
-  const stop = new AbortController();
-  const response = await post(`${url}/api/threads/${thread}/runs`, origin, { threadId: thread, runId: randomId(), ...message('go') }, {}, stop.signal);
-  assert.equal(response.status, 200);
+  const gone = new AbortController();
+  await post(`${url}/api/threads/${thread}/runs`, origin, { threadId: thread, runId: randomId(), ...message('go') }, {}, gone.signal);
   while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
-  stop.abort();
+  gone.abort();
+  await new Promise((r) => setTimeout(r, 50));
+  // The page that comes back has only the conversation to go on.
+  const view = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { answering: boolean; runId?: string };
+  assert.equal(view.answering, true);
+  assert.equal(view.runId, createdRun(server, thread));
+  assert.equal((await post(`${url}/api/threads/${thread}/runs/${view.runId}/cancel`, origin, {})).status, 202);
   for (let i = 0; i < 100 && !h.model.received[0]?.aborted; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(h.model.received[0]?.aborted, true);
+  for (let i = 0; i < 100 && createdRunOrNull(server, thread); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.equal(createdRunOrNull(server, thread), null);
   server.close();
   await h.close();
 });
+
+function createdRunOrNull(server: Server, thread: string): string | null {
+  const app = server.listeners('request')[0] as ReturnType<typeof createApp>;
+  return app.activeRuns.get(thread)?.runId ?? null;
+}
 
 test('a silent model does not leave the stream silent', async () => {
   const h = await harness();
@@ -175,6 +213,73 @@ test('a silent model does not leave the stream silent', async () => {
   h.model.push({ text: 'late', delayMs: 300 });
   const { raw } = await runStream(url, origin, h.conversation(), message('go'));
   assert.match(raw, /^: keepalive$/m);
+  server.close();
+  await h.close();
+});
+
+test('when the app stops, a turn keeps what it had written, marked interrupted, and one that had written nothing gets a note', async () => {
+  const h = await harness();
+  const { url, origin, server } = await serve(h);
+  const app = server.listeners('request')[0] as ReturnType<typeof createApp>;
+  const writing = h.conversation();
+  const silent = h.store.create().id;
+  const start = async (id: string, text: string): Promise<void> => {
+    const before = h.model.received.length;
+    h.model.push({ text, hang: true });
+    const gone = new AbortController();
+    await post(`${url}/api/threads/${id}/runs`, origin, { threadId: id, runId: randomId(), ...message('go') }, {}, gone.signal);
+    while (h.model.received.length === before) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50));
+    gone.abort();
+  };
+  await start(writing, 'Three paragraphs so far');
+  await start(silent, '');
+  // A turn that said something, then went to a tool, and is stopped during it.
+  const reading = h.store.create().id;
+  h.model.push({ text: 'Let me check the queue.', toolCalls: [{ name: 'list_jobs', arguments: '{"delay_ms":5000}' }] });
+  const before = h.model.received.length;
+  const away = new AbortController();
+  await post(`${url}/api/threads/${reading}/runs`, origin, { threadId: reading, runId: randomId(), ...message('go') }, {}, away.signal);
+  while (h.model.received.length === before) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 200));
+  away.abort();
+
+  // What SIGTERM does in server/main.ts.
+  await h.runner.cutOff(await app.stopTurns(SHUTDOWN, 800));
+
+  const kept = h.store.read(writing).messages.at(-1)!;
+  assert.equal(kept.content, 'Three paragraphs so far');
+  assert.equal(kept.role === 'assistant' && kept.incomplete, 'interrupted');
+  assert.ok(!h.store.read(writing).messages.some((m) => m.content === CUT_OFF), 'no second note under the kept text');
+  assert.equal(h.store.read(silent).messages.at(-1)?.content, CUT_OFF);
+  assert.equal(h.store.read(reading).messages.at(-1)?.content, CUT_OFF, 'a turn stopped during a tool gets the note despite its earlier text');
+  assert.equal(app.activeRuns.size, 0);
+  server.close();
+  await h.close();
+});
+
+test('one user can have only so many turns running at once', async () => {
+  const h = await harness({ limits: { turns_running: 1 } });
+  const { url, origin, server } = await serve(h);
+  const first = h.conversation();
+  const second = h.store.create().id;
+  h.model.push({ text: 'slow', hang: true });
+  const gone = new AbortController();
+  await post(`${url}/api/threads/${first}/runs`, origin, { threadId: first, runId: randomId(), ...message('one') }, {}, gone.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  gone.abort();
+
+  const refused = await post(`${url}/api/threads/${second}/runs`, origin, { threadId: second, runId: randomId(), ...message('two') });
+  assert.equal(refused.status, 429);
+  assert.match(((await refused.json()) as { error: string }).error, /already being written/);
+  assert.equal(h.store.read(second).messages.length, 0, 'the refused message was not saved');
+
+  const app = server.listeners('request')[0] as ReturnType<typeof createApp>;
+  await post(`${url}/api/threads/${first}/runs/${app.activeRuns.get(first)!.runId}/cancel`, origin, {});
+  for (let i = 0; i < 100 && app.activeRuns.size > 0; i++) await new Promise((r) => setTimeout(r, 20));
+  h.model.push({ text: 'Now it runs.' });
+  const allowed = await runStream(url, origin, second, message('two'));
+  assert.equal(allowed.status, 200);
   server.close();
   await h.close();
 });
