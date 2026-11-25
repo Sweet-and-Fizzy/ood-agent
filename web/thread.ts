@@ -166,6 +166,12 @@ export class AgentThread extends LitElement {
     return this.querySelector<HTMLElement>(`[data-pane-key="${CSS.escape(key)}"]`);
   }
 
+  /** Whether the last message already says it was cut short, so the run's own notice is not repeated. */
+  private lastIsIncomplete(): boolean {
+    const last = this.items.at(-1);
+    return last?.kind === 'assistant' && last.incomplete !== undefined;
+  }
+
   /** The Reject button of the first card still waiting for a decision. */
   firstReject(): HTMLButtonElement | null {
     const open = this.approvals.find((a) => !this.decisions.has(a.id));
@@ -178,7 +184,7 @@ export class AgentThread extends LitElement {
       <div class="column">
         ${empty ? this.welcome() : nothing}
         ${repeat(this.items, (item) => item.id, (item) => (item.kind === 'user' ? this.user(item) : this.assistant(item)))}
-        ${this.stopped ? html`<p class="stopped">${icon('stop')}${t('stopped')}</p>` : nothing}
+        ${this.stopped && !this.lastIsIncomplete() ? html`<p class="stopped">${icon('stop')}${t('stopped')}</p>` : nothing}
         ${this.approvals.map((interrupt) => this.approval(interrupt))}
         ${this.changeRunning ? html`<p class="running">${icon('clock')}<span>${t('change_running')}</span></p>` : nothing}
         ${this.busy && this.status ? html`<p class="status"><span class="pulse" aria-hidden="true"></span>${this.status}</p>` : nothing}
@@ -218,6 +224,7 @@ export class AgentThread extends LitElement {
         <h2 class="vh">${this.config?.name || t('title')}</h2>
         ${item.text !== '' ? html`<ood-agent-markdown class="md" .content=${{ text: item.text, streaming }}></ood-agent-markdown>` : nothing}
         ${item.tools.map((tool) => this.tool(tool))}
+        ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : 'cut_off')}</p>` : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;
   }

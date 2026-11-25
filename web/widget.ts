@@ -1,5 +1,5 @@
 // The assistant as a button and panel on another page of the portal, such
-// as the Dashboard's. A site loads this through the loader in dashboard/.
+// as the Dashboard's. A site loads this through the loader in contrib/.
 // It loads the page's own script, which defines the element, and adds one
 // element in widget mode to the page.
 await import(new URL('app.js', import.meta.url).href);

@@ -129,13 +129,13 @@ async function serve(h: Harness): Promise<{ server: Server; url: string }> {
   // A stand-in for Dashboard pages on the same origin, with the Dashboard's
   // CSP, Bootstrap's variables and the site's loader from dashboard/.
   const host = (path: string): { type: string; body: string } | null => {
-    if (path === '/dashboard/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'dashboard', 'ood-agent.js'), 'utf8') };
+    if (path === '/contrib/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'contrib', 'ood-agent.js'), 'utf8') };
     if (path === '/dashboard/host.css') return { type: 'text/css', body: ':root { --bs-primary: #6f42c1; --bs-body-font-family: Georgia, serif; } body { font-family: var(--bs-body-font-family); }' };
     const page = /^\/dashboard\/(one|two)$/.exec(path)?.[1];
     if (!page) return null;
     return {
       type: 'text/html; charset=utf-8',
-      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/dashboard/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
+      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/contrib/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
     };
   };
   const server = createServer((req, res) => {
@@ -344,6 +344,13 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('stop: the thread says the answer was stopped and Send returns', (await page.locator('.stopped').count()) === 1 && (await page.locator('.send').isVisible()));
     check('stop: focus moved from Stop to the input', (await focused(page))?.tag === 'textarea');
     check('stop: no error shown', (await page.locator('.error[role="alert"]').count()) === 0);
+    const partial = page.locator('.msg-assistant', { hasText: 'Thinking about it at some length' });
+    check('stop: the text already streamed stays', (await partial.count()) === 1);
+
+    await page.reload();
+    await page.locator('.row-open').first().click();
+    await partial.waitFor();
+    check('stop: after a reload the stopped text is still there, with its notice', (await partial.locator('.stopped').count()) === 1);
   });
 
   await section('composer', async () => {
@@ -492,6 +499,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await ask(page, 'my typed question');
     await page.locator('.error[role="status"]').waitFor();
     check('409: the conversation is said to be still answering', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('still answering'));
+    // The notice shows a moment before the page puts the text back, so wait for it.
+    for (let i = 0; i < 100 && (await page.locator('textarea').inputValue()) !== 'my typed question'; i++) await page.waitForTimeout(20);
     check('409: the typed text is kept in the box', (await page.locator('textarea').inputValue()) === 'my typed question');
     check('409: the refused message is not shown as sent', (await page.locator('.msg-user', { hasText: 'my typed question' }).count()) === 0);
     await page.evaluate(async (run) => {
@@ -516,6 +525,35 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('a write past its limit shows "still running" while the page polls', await page.locator('.running').isVisible() && (await page.locator('.tool[data-call] .tool-state', { hasText: 'Still running' }).count()) === 1);
     await page.locator('.running').waitFor({ state: 'detached', timeout: 10_000 });
     check('polling shows the outcome once the write finishes', (await page.locator('.tool .tool-state', { hasText: 'Done' }).count()) >= 1 && h.calls().includes('finished cancel_job'));
+  });
+
+  await section('an answer that outlives its page', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'Written after the page went away.', delayMs: 1500 });
+    await ask(page, 'left mid-answer');
+    await page.reload();
+    await page.locator('.row', { hasText: 'left mid-answer' }).locator('.row-open').click();
+    await page.locator('.msg-user', { hasText: 'left mid-answer' }).waitFor();
+    check('the reloaded page says the answer is still being written', ((await page.locator('.status').textContent()) ?? '').startsWith('Still writing an answer'));
+    await page.locator('.msg-assistant', { hasText: 'Written after the page went away.' }).waitFor({ timeout: 6000 });
+    check('the answer appears by itself when it is done, and the status goes', (await page.locator('.status').count()) === 0 && (await page.locator('.send').isVisible()));
+    check('the model request was not stopped by the reload', h.model.received.at(-1)?.aborted === false);
+
+    await page.locator('.new').click();
+    h.model.push({ text: 'Never finishes', hang: true });
+    await ask(page, 'stop me from the next page');
+    // The answer is under way at the model before the page goes.
+    const asked = () => h.model.received.filter((r) => r.messages.some((m) => m.content === 'stop me from the next page'));
+    for (let i = 0; i < 250 && asked().length === 0; i++) await page.waitForTimeout(20);
+    await page.reload();
+    await page.locator('.row', { hasText: 'stop me from the next page' }).locator('.row-open').click();
+    await page.locator('.status').waitFor();
+    check('the next page offers Stop for an answer it did not start', await page.locator('.stop').isVisible());
+    await page.locator('.stop').click();
+    await page.locator('.status').waitFor({ state: 'detached', timeout: 5000 });
+    for (let i = 0; i < 150 && !asked().some((r) => r.aborted); i++) await page.waitForTimeout(20);
+    check('Stop there ends the turn on the server', asked().some((r) => r.aborted) && (await page.locator('.send').isVisible()),
+      `requests for it: ${asked().length}, aborted: ${asked().map((r) => r.aborted).join(',')}, send visible: ${await page.locator('.send').isVisible()}`);
   });
 
   await section('conversation list', async () => {
@@ -709,7 +747,7 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
     check('widget: the full-page link opens that conversation', (await page.locator('.bar-title').textContent()) === 'from the widget' && (await page.locator('.msg-assistant', { hasText: 'Widget answer' }).count()) === 1);
   });
 
-  await section('widget: an answer cut off by leaving the page', async () => {
+  await section('widget: an answer still being written when the user follows a link', async () => {
     await page.goto(`${origin}/dashboard/one`);
     await page.locator('.panel').waitFor();
     h.model.push({ text: 'Still writing this', hang: true });
@@ -719,7 +757,11 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
     await page.waitForURL(/\/dashboard\/two$/);
     await page.locator('.msg-user', { hasText: 'slow one' }).waitFor();
     await page.waitForTimeout(500);
-    check('widget: after leaving mid-answer the question is kept and a new message can be sent', (await page.locator('.send').isVisible()) && !(await page.locator('.send').isDisabled()));
+    await page.locator('.status').waitFor();
+    check('widget: on the next page the answer is still being written there, with Stop', ((await page.locator('.status').textContent()) ?? '').startsWith('Still writing an answer') && (await page.locator('.stop').isVisible()));
+    await page.locator('.stop').click();
+    await page.locator('.send').waitFor({ timeout: 5000 });
+    check('widget: Stop there ends it and the message box is ready again', !(await page.locator('.send').isDisabled()));
   });
 
   await section('widget: phone', async () => {

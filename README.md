@@ -13,7 +13,13 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can als
 ## Install
 
 1. Install ood-api and, in its settings (`/etc/ood/config/apps/ood-api/config.yml`), set `local: true`. Add `jobs` and `files_write` to its `capabilities` for each kind of change the assistant should be able to offer; with the default `[read]` it can only look.
-2. Put ood-agent in `/var/www/ood/apps/sys/ood-agent`. A release archive already holds the built files. From a source checkout, run `npm ci && npm run build` on a machine with Node 22 and copy the result, including `build/` and `public/`.
+2. Clone a release into place. Each release tag holds the built files, so nothing is built on the portal host:
+
+   ```sh
+   git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
+   ```
+
+   Each release also has an archive of the same files on its GitHub release page. To upgrade, run `git fetch --tags && git checkout v0.2.0` in that directory. A branch such as `main` holds no built files and will not run.
 3. Write `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. See [Settings](#settings).
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
@@ -23,7 +29,7 @@ The app reads its settings when a user's app starts. After a change, users get i
 
 The assistant can sit in the corner of each Dashboard page as a button that opens a small panel. The panel holds the same conversations as the full page, and a link in it opens the full page at the same conversation. Whether the panel is open and which conversation it shows carry over as the user moves between Dashboard pages in the same tab.
 
-1. Copy `dashboard/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
+1. Copy `contrib/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
 2. Add it to a file in `/etc/ood/config/ondemand.d/`:
 
    ```yaml
@@ -65,6 +71,7 @@ model:
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
 | `limits.turn_seconds` | `600` | One turn, from the user's message to the answer; time spent waiting on a card does not count |
 | `limits.steps_per_turn` | `8` | Model responses in one turn |
+| `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; another question waits until one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
@@ -74,6 +81,12 @@ model:
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
 `limits.write_seconds` must be less than `limits.turn_seconds`.
+
+A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
+
+With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off: it keeps what it had written, marked as cut off, and a turn that had written nothing says so in place of its answer.
+
+Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
 
 **Conversations** can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. They are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
@@ -87,6 +100,13 @@ ood-agent runs as the user, so any key it can read, the user can read too. The a
 2. **The user's own key** in `~/.config/ondemand/ood-agent/key`, readable only by them. ood-api's file tools cannot read anything under `~/.config/ondemand`, so the model cannot read the key through them.
 
 A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host. That is not part of this app.
+
+## Releasing
+
+1. In a pull request, set the new version in `package.json` and move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD` section.
+2. Once it is merged and CI has passed on `main`, run the Release workflow from the Actions tab with that version.
+
+The workflow builds the app, writes `THIRD_PARTY_NOTICES` for the code the bundles contain, starts the result with no `node_modules` to check it, and tags a commit that adds those files. A tag is never moved: a bad release is fixed by a new version.
 
 ## Development
 

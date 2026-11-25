@@ -164,10 +164,14 @@ const ASSET_TYPES: Record<string, string> = {
   'app.css': 'text/css; charset=utf-8',
 };
 
-export function createApp(options: AppOptions): RequestListener & { activeRuns: Map<string, { runId: string; stop: AbortController }> } {
+export function createApp(options: AppOptions): RequestListener & {
+  activeRuns: Map<string, { runId: string; stop: AbortController }>;
+  stopTurns(reason: string, waitMs: number): Promise<string[]>;
+} {
   const base = options.base.replace(/\/+$/, '');
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const activeRuns = new Map<string, { runId: string; stop: AbortController }>();
+  let admitting = 0;
   let probe: { at: number; result: Promise<boolean> } | undefined;
 
   const toolsAvailable = (): Promise<boolean> => {
@@ -223,12 +227,28 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         ...(r.outcome ? { outcome: r.outcome } : {}),
       })),
       answering: activeRuns.has(id),
+      // So a page that did not start the run can still stop it.
+      ...(activeRuns.has(id) ? { runId: activeRuns.get(id)?.runId } : {}),
     };
   };
 
   const run = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const input = readRunInput(await readJson(req));
-    const admitted = await state.runner.admit(id, input);
+    // Turns go on after their page closes, so one user could leave many
+    // running. The check comes before admission, which saves the message
+    // and any approval answers, and a place is held while admission runs,
+    // so two requests at once cannot both slip under the limit.
+    const most = state.settings.limits.turns_running;
+    if (activeRuns.size + admitting >= most) {
+      throw new HttpError(429, `${most === 1 ? 'An answer is' : `${most} answers are`} already being written in other conversations. Wait for one to finish, or open it and stop it, then send this again.`);
+    }
+    admitting++;
+    let admitted: Awaited<ReturnType<typeof state.runner.admit>>;
+    try {
+      admitted = await state.runner.admit(id, input);
+    } finally {
+      admitting--;
+    }
     const stop = new AbortController();
     activeRuns.set(id, { runId: input.runId, stop });
     res.writeHead(200, {
@@ -237,20 +257,19 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       'x-accel-buffering': 'no',
     });
     res.flushHeaders();
+    // The turn belongs to the conversation, not to this connection. When the
+    // page goes away, such as when the user follows a link from the Dashboard
+    // widget, the turn goes on and is saved as usual; the next page finds the
+    // conversation answering and reads it again. Only Stop, through the
+    // cancel endpoint, or the turn's own limits end it early.
     const write = (chunk: string): void => {
-      if (res.destroyed || res.writableEnded) {
-        stop.abort();
-        return;
-      }
-      res.write(chunk, (error) => {
-        if (error) stop.abort();
+      if (res.destroyed || res.writableEnded) return;
+      res.write(chunk, () => {
+        // A failed write means the page has gone; the turn carries on.
       });
     };
     const heartbeat = setInterval(() => write(': keepalive\n\n'), heartbeatMs);
-    // A closed connection is treated as Stop.
-    res.on('close', () => {
-      if (!res.writableFinished) stop.abort();
-    });
+    res.on('close', () => clearInterval(heartbeat));
     const emitter = new Emitter((event: BaseEvent) => write(`data: ${JSON.stringify(event)}\n\n`), id, input.runId);
     try {
       await state.runner.execute(admitted, emitter, stop.signal);
@@ -378,5 +397,13 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       }
     })();
   };
-  return Object.assign(listener, { activeRuns });
+  /** Stops every running turn with this reason and waits, at most waitMs, for them to end. Returns their conversations. */
+  const stopTurns = async (reason: string, waitMs: number): Promise<string[]> => {
+    const running = [...activeRuns.entries()];
+    for (const [, active] of running) active.stop.abort(reason);
+    for (let waited = 0; waited < waitMs && running.some(([id]) => activeRuns.has(id)); waited += 50) await new Promise((r) => setTimeout(r, 50));
+    return running.map(([id]) => id);
+  };
+
+  return Object.assign(listener, { activeRuns, stopTurns });
 }
