@@ -425,6 +425,7 @@ export class AgentChat extends LitElement {
       if (error instanceof ApiError) {
         accepted = false;
         if (error.status === 409) this.notice = t('still_answering');
+        else if (error.status === 429) this.notice = error.message;
         else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
         else this.error = error.message;
       } else if ((error as Error).name !== 'AbortError' && this.run === run) {

@@ -14,6 +14,7 @@ export interface Limits {
   write_seconds: number;
   turn_seconds: number;
   steps_per_turn: number;
+  turns_running: number;
   tool_result_bytes: number;
   preview_chars: number;
 }
@@ -43,6 +44,7 @@ const DEFAULT_LIMITS: Limits = {
   write_seconds: 300,
   turn_seconds: 600,
   steps_per_turn: 8,
+  turns_running: 3,
   tool_result_bytes: 32768,
   preview_chars: 8000,
 };

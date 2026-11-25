@@ -51,6 +51,7 @@ model:
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
 | `limits.turn_seconds` | `600` | One turn, from the user's message to the answer; time spent waiting on a card does not count |
 | `limits.steps_per_turn` | `8` | Model responses in one turn |
+| `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; another question waits until one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
@@ -64,6 +65,8 @@ model:
 A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
 
 With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off, and the conversation says so in place of its answer.
+
+Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
 
 **Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 

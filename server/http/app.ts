@@ -142,6 +142,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
   const base = options.base.replace(/\/+$/, '');
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const activeRuns = new Map<string, { runId: string; stop: AbortController }>();
+  let admitting = 0;
   let probe: { at: number; result: Promise<boolean> } | undefined;
 
   const toolsAvailable = (): Promise<boolean> => {
@@ -204,7 +205,21 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
 
   const run = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const input = readRunInput(await readJson(req));
-    const admitted = await state.runner.admit(id, input);
+    // Turns go on after their page closes, so one user could leave many
+    // running. The check comes before admission, which saves the message
+    // and any approval answers, and a place is held while admission runs,
+    // so two requests at once cannot both slip under the limit.
+    const most = state.settings.limits.turns_running;
+    if (activeRuns.size + admitting >= most) {
+      throw new HttpError(429, `${most === 1 ? 'An answer is' : `${most} answers are`} already being written in other conversations. Wait for one to finish, or open it and stop it, then send this again.`);
+    }
+    admitting++;
+    let admitted: Awaited<ReturnType<typeof state.runner.admit>>;
+    try {
+      admitted = await state.runner.admit(id, input);
+    } finally {
+      admitting--;
+    }
     const stop = new AbortController();
     activeRuns.set(id, { runId: input.runId, stop });
     res.writeHead(200, {

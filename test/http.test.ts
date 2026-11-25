@@ -237,3 +237,29 @@ test('a turn cut off by the app stopping says so in place of its answer', async 
   server.close();
   await h.close();
 });
+
+test('one user can have only so many turns running at once', async () => {
+  const h = await harness({ limits: { turns_running: 1 } });
+  const { url, origin, server } = await serve(h);
+  const first = h.conversation();
+  const second = h.store.create().id;
+  h.model.push({ text: 'slow', hang: true });
+  const gone = new AbortController();
+  await post(`${url}/api/threads/${first}/runs`, origin, { threadId: first, runId: randomId(), ...message('one') }, {}, gone.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  gone.abort();
+
+  const refused = await post(`${url}/api/threads/${second}/runs`, origin, { threadId: second, runId: randomId(), ...message('two') });
+  assert.equal(refused.status, 429);
+  assert.match(((await refused.json()) as { error: string }).error, /already being written/);
+  assert.equal(h.store.read(second).messages.length, 0, 'the refused message was not saved');
+
+  const app = server.listeners('request')[0] as ReturnType<typeof createApp>;
+  await post(`${url}/api/threads/${first}/runs/${app.activeRuns.get(first)!.runId}/cancel`, origin, {});
+  for (let i = 0; i < 100 && app.activeRuns.size > 0; i++) await new Promise((r) => setTimeout(r, 20));
+  h.model.push({ text: 'Now it runs.' });
+  const allowed = await runStream(url, origin, second, message('two'));
+  assert.equal(allowed.status, 200);
+  server.close();
+  await h.close();
+});
