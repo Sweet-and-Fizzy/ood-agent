@@ -260,6 +260,13 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('stop: the thread says the answer was stopped and Send returns', (await page.locator('.stopped').count()) === 1 && (await page.locator('.send').isVisible()));
     check('stop: focus moved from Stop to the input', (await focused(page))?.tag === 'textarea');
     check('stop: no error shown', (await page.locator('.error[role="alert"]').count()) === 0);
+    const partial = page.locator('.msg-assistant', { hasText: 'Thinking about it at some length' });
+    check('stop: the text already streamed stays', (await partial.count()) === 1);
+
+    await page.reload();
+    await page.locator('.row-open').first().click();
+    await partial.waitFor();
+    check('stop: after a reload the stopped text is still there, with its notice', (await partial.locator('.stopped').count()) === 1);
   });
 
   await section('composer', async () => {

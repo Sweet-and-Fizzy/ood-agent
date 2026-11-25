@@ -453,7 +453,24 @@ export class Runner {
         const modelTools = tools.available
           ? tools.tools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> }))
           : [];
-        const reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => emitter.text(piece, messageId));
+        let streamed = '';
+        let reply: Awaited<ReturnType<ModelClient['reply']>>;
+        try {
+          reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => {
+            streamed += piece;
+            emitter.text(piece, messageId);
+          });
+        } catch (error) {
+          // What the user already saw is kept, marked as cut short.
+          if (streamed.trim() !== '') {
+            const incomplete = signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+            await save((c) => {
+              c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
+              c.turn.steps += 1;
+            }).catch(() => {});
+          }
+          throw error;
+        }
         emitter.endText();
         const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
         const assistant: AssistantMessage = {

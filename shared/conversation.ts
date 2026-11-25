@@ -20,6 +20,12 @@ export interface AssistantMessage {
   role: 'assistant';
   content: string;
   toolCalls?: ToolCall[];
+  /**
+   * Set when the answer ended before the model finished it: 'stopped' by
+   * Stop or a closed connection, 'failed' by a model error or time limit.
+   * The content is what had arrived by then.
+   */
+  incomplete?: 'stopped' | 'failed';
   createdAt: string;
 }
 
