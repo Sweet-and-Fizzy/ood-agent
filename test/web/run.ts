@@ -176,6 +176,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
 
   await section('config', async () => {
     check('config: name in the heading and the welcome', (await page.locator('#oa-title').textContent())?.trim() === 'Cluster Assistant' && (await page.locator('.welcome h2').textContent()) === 'Cluster Assistant');
+    check('config: the disclaimer under the message box, in the ACCESS wording', (await page.locator('.disclaimer').textContent())?.trim() === "AI can make mistakes. Don't share passwords or secrets.");
     check('config: welcome text and 3 starters on the empty thread', (await page.locator('.welcome p').first().textContent())?.startsWith('Ask about your jobs') === true && (await page.locator('.starter').count()) === 3);
     await page.waitForTimeout(200);
     check('theme: accent from api/config on the send button', (await style(page, '.send', 'backgroundColor')) === 'rgb(11, 110, 79)');
@@ -378,8 +379,9 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('card: a labelled group', (await card.getAttribute('role')) === 'group' && (await shadow<string>(page, '(r) => { const c = r.querySelector(".approval"); return r.getElementById(c.getAttribute("aria-labelledby")).textContent; }')) === 'Cancel a job');
     const f = await focused(page);
     check('card: initial focus on Reject', f?.answer === 'reject', JSON.stringify(f));
-    check('composer while waiting: still open, and the hint says the card will wait', !(await page.locator('.send').isDisabled()) && ((await page.locator('#composer-hint').textContent()) ?? '').includes('approval waiting'));
-    check('live region announces the approval', ((await page.locator('.live').textContent()) ?? '').startsWith('Approval needed: Cancel a job'));
+    check('card: ACCESS wording, Confirm and Decline, and nothing changes until you confirm', (await card.locator('[data-answer="approve"]').textContent())?.trim() === 'Confirm' && (await card.locator('[data-answer="reject"]').textContent())?.trim() === 'Decline' && ((await card.textContent()) ?? '').includes('Nothing changes until you confirm.'));
+    check('composer while waiting: still open, and the hint says the card will wait', !(await page.locator('.send').isDisabled()) && ((await page.locator('#composer-hint').textContent()) ?? '').includes('change waiting'));
+    check('live region announces the approval', ((await page.locator('.live').textContent()) ?? '').startsWith('Confirmation needed: Cancel a job'));
     check('nothing ran before approval', !h.calls().some((l) => l.startsWith('received cancel_job')));
     await axe(page, 'with an approval card');
 
@@ -462,7 +464,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     }, oldId);
     await card.locator('[data-answer="approve"]').click();
     await page.locator('.error[role="status"]').waitFor();
-    check('an answer to a card whose id changed reloads the conversation and says so', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('approval requests changed') && (await card.count()) === 1 && (await card.getAttribute('data-interrupt')) !== oldId);
+    check('an answer to a card whose id changed reloads the conversation and says so', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('waiting for confirmation have changed') && (await card.count()) === 1 && (await card.getAttribute('data-interrupt')) !== oldId);
     check('nothing ran for the stale answer', !h.calls().includes('received cancel_job {"job_id":"21"}'));
     await card.locator('[data-answer="reject"]').click();
     await idle(page);
@@ -661,6 +663,22 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
 
     await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
     await page.locator('.msg-assistant .md table').waitFor();
+  });
+
+  await section('disclaimer links', async () => {
+    const set = (extra: Record<string, unknown>) => page.evaluate((more) => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, ...more };
+    }, extra);
+    await set({ supportUrl: 'https://help.example.edu/', privacyUrl: '/public/privacy.html' });
+    const links = page.locator('.disclaimer a');
+    await links.first().waitFor();
+    const attrs = await links.evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')].join('|')));
+    check('disclaimer: Support and Privacy links open safely in a new tab', attrs.join(' ; ') === 'Support|https://help.example.edu/|_blank|noopener noreferrer ; Privacy|/public/privacy.html|_blank|noopener noreferrer', attrs.join(' ; '));
+    await set({ disclaimer: '', supportUrl: undefined, privacyUrl: undefined });
+    await page.waitForTimeout(100);
+    check('disclaimer: an empty disclaimer with no links shows no line', (await page.locator('.disclaimer').count()) === 0);
+    await set({ disclaimer: "AI can make mistakes. Don't share passwords or secrets." });
   });
 
   await section('site theme', async () => {

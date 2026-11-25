@@ -55,6 +55,9 @@ function writeWidgetState(state: WidgetState): void {
   }
 }
 
+// The server's words, as in the ACCESS agent, for a conversation already answering.
+const RUN_ACTIVE = 'A run is already active on this thread';
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Run {
@@ -532,7 +535,7 @@ export class AgentChat extends LitElement {
       if (error instanceof ApiError) {
         accepted = false;
         // A refused try-again says why in the server's words, such as an answer that asked for a change.
-        if (error.status === 409) this.notice = input.regenerate ? error.message : t('still_answering');
+        if (error.status === 409) this.notice = input.regenerate && error.message !== RUN_ACTIVE ? error.message : t('still_answering');
         else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
         else this.error = error.message;
       } else if ((error as Error).name !== 'AbortError' && this.run === run) {
@@ -877,7 +880,7 @@ export class AgentChat extends LitElement {
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
-              <ood-agent-composer .busy=${this.busy} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
+              <ood-agent-composer .busy=${this.busy} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''} .config=${this.config}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
     // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.

@@ -69,6 +69,8 @@ model:
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
+| `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
+| `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |

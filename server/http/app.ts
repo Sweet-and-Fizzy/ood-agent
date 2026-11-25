@@ -101,6 +101,10 @@ function checkSite(req: IncomingMessage, changes: boolean): void {
   if (!hosts.includes(origin)) throw new HttpError(403, 'requests from other sites are refused');
 }
 
+// The ACCESS agent's words for these, which its clients look for.
+const THREAD_NOT_FOUND = 'Thread not found';
+export const RUN_ACTIVE = 'A run is already active on this thread';
+
 const TITLE_MAX = 120;
 
 /** A conversation's ratings by answer id, so a reload shows what was chosen. */
@@ -206,6 +210,9 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       welcome: ui.welcome,
       starters: ui.starters,
       theme: ui.theme,
+      disclaimer: ui.disclaimer,
+      ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
+      ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
@@ -277,7 +284,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
     const parts = path.split('/');
-    if (parts[0] !== 'threads') throw new HttpError(404, 'not found');
+    if (parts[0] !== 'threads') throw new HttpError(404, 'Not Found');
 
     if (parts.length === 1) {
       if (method === 'GET') return send(res, 200, state.store.list());
@@ -289,7 +296,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     }
 
     const id = parts[1] ?? '';
-    if (!isConversationId(id)) throw new HttpError(404, 'not found');
+    if (!isConversationId(id)) throw new HttpError(404, THREAD_NOT_FOUND);
     if (parts.length === 2) {
       if (method === 'GET') return send(res, 200, thread(state, id));
       if (method === 'PATCH') {
@@ -311,7 +318,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       }
       if (method === 'DELETE') {
         const release = await state.store.runLock(id);
-        if (!release) throw new HttpError(409, 'this conversation is still answering');
+        if (!release) throw new HttpError(409, 'An answer is still being written. Try again when it finishes.');
         try {
           const reason = await state.store.delete(id, (c) => state.runner.deleteRefusal(c));
           if (reason) throw new HttpError(409, reason);
@@ -363,11 +370,11 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     if (parts[2] === 'runs' && parts.length === 3 && method === 'POST') return run(state, id, req, res);
     if (parts[2] === 'runs' && parts.length === 5 && parts[4] === 'cancel' && method === 'POST') {
       const active = activeRuns.get(id);
-      if (!active || active.runId !== parts[3]) throw new HttpError(404, 'that run is not active');
+      if (!active || active.runId !== parts[3]) throw new HttpError(404, 'Run not found');
       active.stop.abort();
-      return send(res, 202, { stopping: true });
+      return send(res, 200, { status: 'cancelled' });
     }
-    throw new HttpError(404, 'not found');
+    throw new HttpError(404, 'Not Found');
   };
 
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
@@ -379,7 +386,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     void (async () => {
       try {
         if (pathname === base) return send(res, 301, undefined, { location: `${base}/` });
-        if (!pathname.startsWith(`${base}/`)) throw new HttpError(404, 'not found');
+        if (!pathname.startsWith(`${base}/`)) throw new HttpError(404, 'Not Found');
         const path = pathname.slice(base.length + 1);
         if (path === '' && (req.method === 'GET' || req.method === 'HEAD')) {
           const name = options.state.enabled ? options.state.settings.ui.name : 'Assistant';
@@ -389,28 +396,30 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         if (path.startsWith('assets/') && req.method === 'GET') {
           const file = path.slice('assets/'.length);
           const type = ASSET_TYPES[file];
-          if (!type) throw new HttpError(404, 'not found');
+          if (!type) throw new HttpError(404, 'Not Found');
           let body: Buffer;
           try {
             body = readFileSync(join(options.publicDir, file));
           } catch {
-            throw new HttpError(404, 'not found');
+            throw new HttpError(404, 'Not Found');
           }
           res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
           return void res.end(body);
         }
         if (path.startsWith('api/')) return await api(path.slice('api/'.length), req, res);
-        throw new HttpError(404, 'not found');
+        throw new HttpError(404, 'Not Found');
       } catch (error) {
         if (res.headersSent) {
           if (!res.writableEnded) res.end();
           return;
         }
-        if (error instanceof HttpError || error instanceof Refusal) return send(res, error.status, { error: error.message });
-        if (error instanceof NotFound) return send(res, 404, { error: error.message });
-        if (error instanceof LockTimeout) return send(res, 503, { error: 'the conversation is busy; try again' });
+        // Error bodies follow the ACCESS agent's: { detail }, with the same
+        // words for the cases its clients look for.
+        if (error instanceof HttpError || error instanceof Refusal) return send(res, error.status, { detail: error.message });
+        if (error instanceof NotFound) return send(res, 404, { detail: THREAD_NOT_FOUND });
+        if (error instanceof LockTimeout) return send(res, 503, { detail: 'The conversation is busy. Try again.' });
         process.stderr.write(`ood-agent: request failed: ${(error as Error).stack ?? String(error)}\n`);
-        return send(res, 500, { error: 'internal error' });
+        return send(res, 500, { detail: 'Internal error' });
       }
     })();
   };

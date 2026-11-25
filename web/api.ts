@@ -23,6 +23,10 @@ export interface Config {
   theme: Theme;
   notice?: string;
   toolsAvailable: boolean;
+  /** Shown under the message box; empty for none. */
+  disclaimer?: string;
+  supportUrl?: string;
+  privacyUrl?: string;
 }
 
 export interface Summary {
@@ -121,8 +125,8 @@ export class ApiError extends Error {
 async function failure(response: Response): Promise<ApiError> {
   let message = `The request failed (${response.status}).`;
   try {
-    const body = (await response.json()) as { error?: string };
-    if (body.error) message = body.error;
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === 'string') message = body.detail;
   } catch {
     // Not JSON: the generic message stands.
   }

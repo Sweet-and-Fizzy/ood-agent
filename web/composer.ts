@@ -2,6 +2,7 @@
 // approvals wait; only a running answer holds it.
 import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { icon } from './icons.js';
+import type { Config } from './api.js';
 import { t } from './strings.js';
 
 export class AgentComposer extends LitElement {
@@ -9,11 +10,14 @@ export class AgentComposer extends LitElement {
     busy: { attribute: false },
     waiting: { attribute: false },
     notice: { attribute: false },
+    config: { attribute: false },
   };
 
   declare busy: boolean;
   declare waiting: boolean;
   declare notice: string;
+  /** The site's disclaimer and links, from its settings. */
+  declare config: Pick<Config, 'disclaimer' | 'supportUrl' | 'privacyUrl'> | null;
   private refocus = false;
 
   constructor() {
@@ -21,6 +25,7 @@ export class AgentComposer extends LitElement {
     this.busy = false;
     this.waiting = false;
     this.notice = '';
+    this.config = null;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -80,6 +85,16 @@ export class AgentComposer extends LitElement {
     if (this.refocus) this.focusInput();
   }
 
+  private footer() {
+    const config = this.config;
+    const links = [
+      config?.supportUrl ? html`<a href=${config.supportUrl} target="_blank" rel="noopener noreferrer">${t('support')}</a>` : null,
+      config?.privacyUrl ? html`<a href=${config.privacyUrl} target="_blank" rel="noopener noreferrer">${t('privacy')}</a>` : null,
+    ].filter((link) => link !== null);
+    if (!config?.disclaimer && links.length === 0) return nothing;
+    return html`<p class="disclaimer">${config?.disclaimer ?? ''}${links.map((link, i) => html`${i === 0 && config?.disclaimer ? ' ' : i > 0 ? html`<span aria-hidden="true"> · </span>` : ''}${link}`)}</p>`;
+  }
+
   override render() {
     const hint = this.busy ? t('input_running') : this.waiting ? t('input_waiting') : t('input_hint');
     return html`
@@ -95,6 +110,7 @@ export class AgentComposer extends LitElement {
           <p id="composer-notice" class="notice">${this.notice ? html`${icon('info')}<span>${this.notice}</span>` : nothing}</p>
           <p id="composer-hint" class="hint" ?data-explains=${this.waiting || this.busy}>${hint}</p>
         </div>
+        ${this.footer()}
       </form>`;
   }
 }
