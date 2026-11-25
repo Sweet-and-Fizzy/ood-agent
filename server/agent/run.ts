@@ -11,7 +11,10 @@ import {
   type AssistantMessage,
   type CallRecord,
   type Conversation,
-  type ToolCall, titleFrom } from '../../shared/conversation.js';
+  type Message,
+  type ToolCall,
+  titleFrom,
+} from '../../shared/conversation.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings } from '../settings.js';
@@ -46,6 +49,8 @@ export interface RunInput {
   runId: string;
   message?: { id: string; content: string };
   resume: { interruptId: string; status: 'resolved' | 'cancelled'; approve: boolean }[];
+  /** Answer the last question again, in place of its answer. */
+  regenerate?: boolean;
   /** The user's IANA time zone, as their browser reports it. */
   timeZone?: string;
 }
@@ -140,7 +145,7 @@ function validTimeZone(zone: unknown): zone is string {
 /** Reads the parts of an AG-UI RunAgentInput the server uses, refusing anything malformed. */
 export function readRunInput(body: unknown): RunInput {
   if (!isRecord(body)) throw new Refusal(400, 'the request must be a JSON object');
-  const { threadId, runId, messages, resume, context } = body;
+  const { threadId, runId, messages, resume, forwardedProps, context } = body;
   if (typeof threadId !== 'string') throw new Refusal(400, 'threadId is required');
   if (typeof runId !== 'string' || !RUN_ID.test(runId)) throw new Refusal(400, 'runId is missing or malformed');
   if (!Array.isArray(messages)) throw new Refusal(400, 'messages must be a list');
@@ -165,7 +170,52 @@ export function readRunInput(body: unknown): RunInput {
   const timeZone = Array.isArray(context)
     ? context.find((entry): entry is { description: string; value: string } => isRecord(entry) && entry.description === 'user time zone')?.value
     : undefined;
-  return { threadId, runId, ...(message ? { message } : {}), resume: answers, ...(validTimeZone(timeZone) ? { timeZone } : {}) };
+  const regenerate = isRecord(forwardedProps) && forwardedProps.regenerate === true;
+  if (regenerate && (message || answers.length > 0)) throw new Refusal(400, 'trying again takes no new message or answers');
+  return { threadId, runId, ...(message ? { message } : {}), resume: answers, ...(validTimeZone(timeZone) ? { timeZone } : {}), ...(regenerate ? { regenerate } : {}) };
+}
+
+const REPLACED_KEPT = 10;
+
+/**
+ * A try-again that ended with no answer at all, such as on a model error or
+ * Stop, gives the question its earlier answer back, so the user is not left
+ * with nothing and no way to try again.
+ */
+function restoreIfUnanswered(c: Conversation): void {
+  const last = lastExchange(c);
+  const earlier = c.replaced?.at(-1);
+  if (!last || last.answer.some((m) => m.role === 'assistant') || earlier?.after !== c.messages[last.question]!.id) return;
+  c.replaced = c.replaced!.slice(0, -1);
+  const kept = new Set(last.answer);
+  c.messages = [...c.messages.filter((m) => !kept.has(m)), ...earlier.messages];
+}
+
+/** The last question and everything answered since, if any. */
+function lastExchange(c: Conversation): { question: number; answer: Message[] } | undefined {
+  const question = c.messages.map((m) => m.role).lastIndexOf('user');
+  if (question < 0) return undefined;
+  return { question, answer: c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool') };
+}
+
+/**
+ * Why the last answer cannot be tried again, or undefined if it can. An
+ * answer that asked for a change is never tried again: the change was
+ * offered once, and asking again could offer it twice.
+ */
+export function regenerateRefusal(c: Conversation): string | undefined {
+  const last = lastExchange(c);
+  if (!last || !last.answer.some((m) => m.role === 'assistant')) return 'there is no answer to try again';
+  const asked = new Set(last.answer.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((t) => t.id) : [])));
+  if (c.calls.some((r) => asked.has(r.id) || r.merged.some((id) => asked.has(id)))) return 'This answer asked for a change, so it cannot be tried again. Ask again instead.';
+  // A change asked for earlier but answered or finished since this question
+  // has its outcome in this answer, which trying again would hide.
+  const since = c.messages[last.question]!.createdAt;
+  if (c.calls.some((r) => [r.answeredAt, r.finishedAt].some((at) => at !== undefined && at >= since))) {
+    return 'This answer reports on a change, so it cannot be tried again. Ask again instead.';
+  }
+  if (c.calls.some((r) => r.state === 'pending')) return 'An approval is waiting in this conversation. Answer it first.';
+  return undefined;
 }
 
 /** The tools of one run, and the helper process that serves them. */
@@ -375,6 +425,18 @@ export class Runner {
           result.state = record.approved ? 'approved' : record.state;
           if (record.outcome) result.outcome = record.outcome;
         }
+        if (input.regenerate) {
+          const refusal = regenerateRefusal(c);
+          if (refusal) throw new Refusal(409, refusal);
+          const last = lastExchange(c)!;
+          const replaced = new Set(last.answer);
+          // Kept for the record and the export; the last few are enough.
+          c.replaced = [...(c.replaced ?? []), { after: c.messages[last.question]!.id, at: iso(this.now()), messages: last.answer }].slice(-REPLACED_KEPT);
+          c.messages = c.messages.filter((m) => !replaced.has(m));
+          // A fresh turn, but the changes the user declined in it stay declined.
+          c.turn = { ...newTurn(), declined: c.turn.declined };
+          fresh = true;
+        }
         const message = input.message;
         if (message && !c.messages.some((m) => m.id === message.id)) {
           c.messages.push({ id: message.id, role: 'user', content: message.content, createdAt: iso(this.now()) });
@@ -582,6 +644,7 @@ export class Runner {
       await this.store
         .change(id, (c) => {
           c.turn.elapsedMs += elapsed;
+          if (input.regenerate) restoreIfUnanswered(c);
         })
         .catch(() => {});
       admitted.release();

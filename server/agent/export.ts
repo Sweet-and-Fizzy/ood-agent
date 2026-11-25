@@ -63,7 +63,14 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
 
   const out: string[] = [`# ${conversation.title.replace(/\s+/g, ' ').replace(/^#+\s*/, '')}`, '', `Exported ${now.toISOString()} from ${assistantName}.`];
   for (const message of conversation.messages) {
-    if (message.role === 'user') out.push('', '## You', '', body(message.content));
+    if (message.role === 'user') {
+      out.push('', '## You', '', body(message.content));
+      for (const earlier of conversation.replaced ?? []) {
+        if (earlier.after !== message.id) continue;
+        const text = earlier.messages.flatMap((m) => (m.role === 'assistant' && m.content.trim() !== '' ? [m.content] : [])).join('\n\n');
+        out.push('', `### Earlier answer, tried again ${earlier.at}`, '', text === '' ? '(No text.)' : body(text));
+      }
+    }
     if (message.role !== 'assistant') continue;
     if (message.content.trim() !== '') out.push('', `## ${assistantName}`, '', body(message.content));
     for (const call of message.toolCalls ?? []) {

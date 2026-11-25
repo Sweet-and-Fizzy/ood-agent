@@ -79,7 +79,14 @@ export interface Thread {
   answering: boolean;
   /** The run answering, when there is one. */
   runId?: string;
+  /** Whether the last answer can be tried again. */
+  retry?: boolean;
+  /** The user's ratings, by message id. */
+  ratings?: Record<string, Rating>;
 }
+
+/** As in the ACCESS agent's rating contract. */
+export type Rating = 'helpful' | 'not_helpful';
 
 export interface Answer {
   interruptId: string;
@@ -173,6 +180,7 @@ export const api = {
   remove: (id: string) => request<void>('DELETE', `api/threads/${id}`),
   file: (id: string, filing: Filing) => request<Summary>('PATCH', `api/threads/${id}`, filing),
   exportUrl: (id: string) => at(`api/threads/${id}/export`),
+  rate: (id: string, messageId: string, rating: Rating) => request<{ message_id: string; rating: Rating }>('PUT', `api/threads/${id}/messages/${messageId}/rating`, { rating }),
   cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
 
   /**
@@ -182,7 +190,7 @@ export const api = {
   async run(
     threadId: string,
     runId: string,
-    input: { message?: { id: string; content: string }; resume?: Answer[] },
+    input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean },
     signal: AbortSignal,
     onEvent: (event: AgEvent) => void,
   ): Promise<void> {
@@ -193,6 +201,7 @@ export const api = {
       tools: [],
       context: timeZoneContext(),
       ...(input.resume ? { resume: input.resume } : {}),
+      ...(input.regenerate ? { forwardedProps: { regenerate: true } } : {}),
     };
     const response = await fetch(at(`api/threads/${threadId}/runs`), {
       method: 'POST',

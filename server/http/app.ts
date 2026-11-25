@@ -7,14 +7,14 @@ import { join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
-import { Refusal, readRunInput, type Runner } from '../agent/run.js';
+import { Refusal, readRunInput, regenerateRefusal, type Runner } from '../agent/run.js';
 import type { Settings } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
 import { displayName } from '../tools/names.js';
 import { exportFileName, exportMarkdown } from '../agent/export.js';
-import { HIDDEN_IN_TITLE, summaryOf } from '../../shared/conversation.js';
+import { HIDDEN_IN_TITLE, summaryOf, turnAnswerIds, type Conversation } from '../../shared/conversation.js';
 
 export const CSP = [
   "default-src 'none'",
@@ -102,6 +102,11 @@ function checkSite(req: IncomingMessage, changes: boolean): void {
 }
 
 const TITLE_MAX = 120;
+
+/** A conversation's ratings by answer id, so a reload shows what was chosen. */
+function ratingsOf(c: Conversation): Record<string, string> {
+  return Object.fromEntries(c.messages.flatMap((m) => (m.role === 'assistant' && m.rating ? [[m.id, m.rating]] : [])));
+}
 
 /** A change to how a conversation is filed: its name, its pin, whether it is archived. */
 function readFiling(body: unknown): { title?: string; pinned?: boolean; archived?: boolean } {
@@ -229,6 +234,9 @@ export function createApp(options: AppOptions): RequestListener & {
       answering: activeRuns.has(id),
       // So a page that did not start the run can still stop it.
       ...(activeRuns.has(id) ? { runId: activeRuns.get(id)?.runId } : {}),
+      // Whether the last answer can be tried again, so the page shows the button only then.
+      retry: !activeRuns.has(id) && regenerateRefusal(c) === undefined,
+      ratings: ratingsOf(c),
     };
   };
 
@@ -332,6 +340,34 @@ export function createApp(options: AppOptions): RequestListener & {
         return send(res, 204);
       }
       throw new HttpError(405, 'method not allowed');
+    }
+    // Ratings follow the ACCESS agent's contract: PUT .../messages/:id/rating
+    // with { rating: "helpful" | "not_helpful", feedback? }, answered with
+    // { message_id, rating }, a later rating replacing an earlier one.
+    if (parts[2] === 'messages' && parts.length === 5 && parts[4] === 'rating' && method === 'PUT') {
+      const body = (await readJson(req)) as { rating?: unknown; feedback?: unknown } | null;
+      const rating = body?.rating;
+      if (!body || typeof body !== 'object' || (rating !== 'helpful' && rating !== 'not_helpful')) throw new HttpError(400, 'rating must be "helpful" or "not_helpful"');
+      if (body.feedback !== undefined && body.feedback !== null && (typeof body.feedback !== 'string' || body.feedback.length > 2000)) throw new HttpError(400, 'feedback must be text of at most 2000 characters');
+      // Feedback text belongs with the site's team. Until the app has a way
+      // to send it there, it is neither kept nor logged.
+      const messageId = parts[3] ?? '';
+      await state.store.change(
+        id,
+        (c) => {
+          const message = c.messages.find((m) => m.id === messageId);
+          if (message?.role !== 'assistant' || !turnAnswerIds(c).has(messageId)) throw new NotFound();
+          message.rating = rating;
+        },
+        false,
+      );
+      // For the site: the per-user server log is where an admin can count
+      // ratings. No text from the conversation is ever written here.
+      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${state.settings.model.name}\n`);
+      return send(res, 200, { message_id: messageId, rating });
+    }
+    if (parts[2] === 'ratings' && parts.length === 3 && method === 'GET') {
+      return send(res, 200, { ratings: ratingsOf(state.store.read(id)) });
     }
     if (parts[2] === 'export' && parts.length === 3 && method === 'GET') {
       const conversation = state.store.read(id);

@@ -3,7 +3,7 @@ import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
 
 export type IconName =
   | 'plus' | 'close' | 'list' | 'back' | 'search' | 'send' | 'stop' | 'copy' | 'check'
-  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'edit';
+  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'edit' | 'thumbUp' | 'thumbDown' | 'retry';
 
 // 16px line icons, drawn here so no icon font or sprite is needed. All are
 // decorative: whatever an icon means is also said in text or a label.
@@ -27,6 +27,9 @@ const PATHS: Record<IconName, string> = {
   clock: '<circle cx="8" cy="8" r="5.75"/><path d="M8 4.8V8l2.2 1.4"/>',
   home: '<path d="M2.5 7.2L8 2.8l5.5 4.4M4 6.2v6.8h3v-3.5h2V13h3V6.2"/>',
   panel: '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M9.5 3v10"/>',
+  thumbUp: '<path d="M5 7.2V13.5H2.8V7.2zM5 7.2l2.6-4.7c.9 0 1.6.8 1.4 1.7L8.6 6.4h3.6a1.3 1.3 0 0 1 1.3 1.5l-.8 4.4a1.4 1.4 0 0 1-1.4 1.2H5"/>',
+  thumbDown: '<path d="M5 8.8V2.5H2.8v6.3zM5 8.8l2.6 4.7c.9 0 1.6-.8 1.4-1.7l-.4-2.2h3.6a1.3 1.3 0 0 0 1.3-1.5l-.8-4.4a1.4 1.4 0 0 0-1.4-1.2H5"/>',
+  retry: '<path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.8v2.6h-2.6"/>',
   more: `<circle cx="3.5" cy="8" r="1.1" ${F}/><circle cx="8" cy="8" r="1.1" ${F}/><circle cx="12.5" cy="8" r="1.1" ${F}/>`,
   pin: '<path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/>',
   archive: '<rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>',

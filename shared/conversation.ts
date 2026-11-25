@@ -28,6 +28,12 @@ export interface AssistantMessage {
    */
   incomplete?: 'stopped' | 'failed' | 'interrupted';
   createdAt: string;
+  /**
+   * The user's rating of this answer, for the site's support team. Values
+   * and meaning follow the ACCESS agent's rating contract. The model never
+   * sees it.
+   */
+  rating?: Rating;
 }
 
 export interface ToolMessage {
@@ -131,6 +137,31 @@ export interface Conversation {
   archived?: boolean;
   /** The user named it, so its first message no longer does. */
   renamed?: boolean;
+  /** Answers the user asked to have tried again, kept for the record but no longer shown or sent to the model. */
+  replaced?: ReplacedAnswer[];
+}
+
+export type Rating = 'helpful' | 'not_helpful';
+
+/** The ids of the answers a user can rate: the last message with text in each exchange, as in ACCESS. */
+export function turnAnswerIds(c: Conversation): Set<string> {
+  const ids = new Set<string>();
+  let last: string | undefined;
+  for (const m of c.messages) {
+    if (m.role === 'user') {
+      if (last) ids.add(last);
+      last = undefined;
+    } else if (m.role === 'assistant' && m.content.trim() !== '') last = m.id;
+  }
+  if (last) ids.add(last);
+  return ids;
+}
+
+export interface ReplacedAnswer {
+  /** The id of the question it answered. */
+  after: string;
+  at: string;
+  messages: Message[];
 }
 
 /**

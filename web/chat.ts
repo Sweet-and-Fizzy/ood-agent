@@ -3,7 +3,7 @@
 // root, so ids, focus and the stylesheet live in a single scope.
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
 import styles from './chat.css';
-import { APP_URL, ApiError, api, newId, type Filing, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
+import { APP_URL, ApiError, api, newId, type Filing, type Rating, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
 import type { AgentComposer } from './composer.js';
 import './composer.js';
 import type { AgentConversations } from './conversations.js';
@@ -79,6 +79,8 @@ export class AgentChat extends LitElement {
     decisions: { state: true },
     calls: { state: true },
     answering: { state: true },
+    ratings: { state: true },
+    canRetry: { state: true },
     loading: { state: true },
     busy: { state: true },
     streamingId: { state: true },
@@ -105,6 +107,8 @@ export class AgentChat extends LitElement {
   declare approvals: Interrupt[];
   declare decisions: Map<string, boolean>;
   declare calls: CallView[];
+  declare ratings: Record<string, Rating>;
+  declare canRetry: boolean;
   declare loading: boolean;
   declare busy: boolean;
   declare streamingId: string | null;
@@ -143,6 +147,8 @@ export class AgentChat extends LitElement {
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
+    this.ratings = {};
+    this.canRetry = false;
     this.loading = false;
     this.busy = false;
     this.streamingId = null;
@@ -325,6 +331,8 @@ export class AgentChat extends LitElement {
     this.calls = view.calls;
     this.items = itemsFrom(view.messages, view.calls);
     this.approvals = view.approvals;
+    this.ratings = view.ratings ?? {};
+    this.canRetry = view.retry === true;
     const ids = new Set(view.approvals.map((a) => a.id));
     this.decisions = new Map([...this.decisions].filter(([id]) => ids.has(id)));
     this.answering = view.answering;
@@ -367,6 +375,8 @@ export class AgentChat extends LitElement {
     this.currentId = id;
     this.pane = null;
     this.items = [];
+    this.ratings = {};
+    this.canRetry = false;
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
@@ -503,7 +513,7 @@ export class AgentChat extends LitElement {
   }
 
   /** Runs one event stream into the thread. Resolves to whether the server accepted it. */
-  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[] }): Promise<boolean> {
+  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean }): Promise<boolean> {
     const threadId = this.currentId;
     if (threadId === null) return false;
     this.stopPolling();
@@ -529,7 +539,8 @@ export class AgentChat extends LitElement {
     } catch (error) {
       if (error instanceof ApiError) {
         accepted = false;
-        if (error.status === 409) this.notice = t('still_answering');
+        // A refused try-again says why in the server's words, such as an answer that asked for a change.
+        if (error.status === 409) this.notice = input.regenerate ? error.message : t('still_answering');
         else if (error.status === 429) this.notice = error.message;
         else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
         else this.error = error.message;
@@ -691,6 +702,39 @@ export class AgentChat extends LitElement {
     this.status = '';
     this.streamingId = null;
     void api.cancel(run.threadId, run.runId).catch(() => {}).then(() => run.controller.abort());
+  }
+
+  /** Rates an answer at once, and puts the rating back if the server refuses it. */
+  private async rate(item: Item, rating: Rating): Promise<void> {
+    const id = this.currentId;
+    if (id === null) return;
+    const before = this.ratings;
+    this.ratings = { ...before, [item.id]: rating };
+    try {
+      await api.rate(id, item.id, rating);
+      this.say(t('rated', { label: t(rating === 'helpful' ? 'rate_helpful' : 'rate_not_helpful').toLowerCase() }));
+    } catch (error) {
+      if (this.currentId === id) this.ratings = before;
+      this.error = (error as Error).message;
+    }
+  }
+
+  /** Answers the last question again, in place of its answer. */
+  private async retry(): Promise<void> {
+    if (this.run !== null || !this.canRetry) return;
+    this.error = '';
+    this.notice = '';
+    const question = this.items.map((i) => i.kind).lastIndexOf('user');
+    const before = this.items;
+    this.items = this.items.slice(0, question + 1);
+    this.canRetry = false;
+    // The button goes with the answer, so focus goes to the message box.
+    void this.focusComposer();
+    const accepted = await this.stream({ regenerate: true });
+    if (!accepted) {
+      this.items = before;
+      await this.reload();
+    }
   }
 
   private async copyItem(item: Item): Promise<void> {
@@ -861,6 +905,9 @@ export class AgentChat extends LitElement {
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
+              .ratings=${this.ratings} .canRetry=${this.canRetry}
+              @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
+              @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
               <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
