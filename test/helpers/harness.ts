@@ -36,7 +36,8 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const model = await startFakeModel();
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
-  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides });
+  const approvals = { injection_check: false, ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
+  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides, approvals });
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };

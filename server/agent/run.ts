@@ -23,6 +23,7 @@ import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
+import { InjectionCheck } from './injection.js';
 import { systemPrompt } from './prompt.js';
 
 /** A request the server refuses before streaming, with its HTTP status. */
@@ -103,11 +104,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const CONTEXT_LIMIT = 5;
+const READ_CHECK_LIMIT = 10;
 
 export interface ReadBefore {
   tool: string;
   title: string;
   arguments: Record<string, unknown>;
+  /** The read contained instructions addressed to the assistant. */
+  instructions?: true;
+  /** A short passage of them, word for word. */
+  quote?: string;
+  /** The check for instructions could not run on this read. */
+  checkFailed?: true;
 }
 
 /**
@@ -146,7 +154,14 @@ export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadB
       const key = fingerprint(call.name, args);
       if (seen.has(key)) continue;
       seen.add(key);
-      reads.push({ tool: call.name, title: displayName(call.name), arguments: args });
+      const check = answer.check;
+      reads.push({
+        tool: call.name,
+        title: displayName(call.name),
+        arguments: args,
+        ...(check && 'instructions' in check && check.instructions ? { instructions: true as const, ...(check.quote ? { quote: check.quote } : {}) } : {}),
+        ...(check && 'failed' in check ? { checkFailed: true as const } : {}),
+      });
     }
   }
   return { reads: reads.slice(0, CONTEXT_LIMIT), more: Math.max(0, reads.length - CONTEXT_LIMIT) };
@@ -291,6 +306,7 @@ export class Runner {
   private readonly startChild: StartChild;
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
+  private readonly injection: InjectionCheck | undefined;
   /** Writes still running in this process, by conversation and call id. */
   private readonly inflight = new Map<string, Promise<void>>();
 
@@ -301,6 +317,9 @@ export class Runner {
     this.startChild = options.startChild;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
+    this.injection = this.settings.approvals.injection_check
+      ? new InjectionCheck(this.model, this.settings.approvals.injection_model)
+      : undefined;
   }
 
   /** Resolves once every write still running in this process has been saved. */
@@ -565,6 +584,7 @@ export class Runner {
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
+        await this.checkReads(emitter, signal, () => conversation, save);
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
@@ -657,6 +677,49 @@ export class Runner {
     } finally {
       emitter.stepFinished(step);
     }
+  }
+
+  /**
+   * Checks the reads of this turn that have not been checked yet for
+   * instructions addressed to the assistant, before a change they may have
+   * prompted is shown. Identical results are checked once; at most
+   * READ_CHECK_LIMIT reads, the earliest first, as the card lists them.
+   */
+  private async checkReads(
+    emitter: Emitter,
+    signal: AbortSignal,
+    current: () => Conversation,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+  ): Promise<void> {
+    const injection = this.injection;
+    if (!injection) return;
+    const c = current();
+    let start = c.messages.length;
+    while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
+    const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
+    const pending = new Map<string, string[]>();
+    for (const message of c.messages.slice(start)) {
+      if (message.role !== 'tool' || message.notRun || message.check || writes.has(message.toolCallId)) continue;
+      if (!pending.has(message.content) && pending.size >= READ_CHECK_LIMIT) continue;
+      pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
+    }
+    if (pending.size === 0) return;
+    const step = `check:${randomId(6)}`;
+    emitter.stepStarted(step, 'Checking what was read');
+    try {
+      const results = await Promise.all([...pending.keys()].map((text) => injection.check(text, signal)));
+      const byMessage = new Map<string, (typeof results)[number]>();
+      [...pending.values()].forEach((ids, i) => ids.forEach((id) => byMessage.set(id, results[i]!)));
+      await save((conversation) => {
+        for (const message of conversation.messages) {
+          const result = message.role === 'tool' ? byMessage.get(message.id) : undefined;
+          if (result && message.role === 'tool') message.check = result;
+        }
+      });
+    } finally {
+      emitter.stepFinished(step);
+    }
+    if (signal.aborted) throw new Stopped();
   }
 
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */

@@ -54,6 +54,8 @@ model:
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
+| `approvals.injection_check` | `true` | Before a change is shown for approval, check what the assistant read in that turn for instructions addressed to it, and warn on the card. One extra model call per read, only when a change is proposed |
+| `approvals.injection_model` | the chat model | A model on the same endpoint to do that check, such as a smaller or dedicated one |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |

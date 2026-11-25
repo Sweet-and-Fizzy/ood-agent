@@ -29,7 +29,13 @@ export interface Settings {
   ood_api: { command: string };
   tools: { writes: string[] };
   limits: Limits;
-  approvals: { expire_minutes: number };
+  approvals: {
+    expire_minutes: number;
+    /** Whether reads that came before a proposed change are checked for instructions addressed to the assistant. */
+    injection_check: boolean;
+    /** The model that checks them, on the same endpoint; the chat model when unset. */
+    injection_model?: string;
+  };
   ui: { name: string; welcome: string; starters: string[]; theme: Theme };
   prompt: { file?: string };
   storage: { host_name?: string };
@@ -53,7 +59,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   ood_api: ['command'],
   tools: ['writes'],
   limits: Object.keys(DEFAULT_LIMITS),
-  approvals: ['expire_minutes'],
+  approvals: ['expire_minutes', 'injection_check', 'injection_model'],
   ui: ['name', 'welcome', 'starters', 'theme'],
   prompt: ['file'],
   storage: ['host_name'],
@@ -94,6 +100,12 @@ function positive(value: unknown, name: string, fallback: number): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
     fail(`${name} must be a positive whole number`);
   }
+  return value;
+}
+
+function flag(value: unknown, name: string, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') fail(`${name} must be true or false`);
   return value;
 }
 
@@ -173,7 +185,11 @@ export function interpret(raw: unknown): Loaded {
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
       ) as unknown as Limits,
-      approvals: { expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30) },
+      approvals: {
+        expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
+        injection_check: flag(approvals.injection_check, 'approvals.injection_check', true),
+        ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
+      },
       ui: {
         name: text(ui.name, 'ui.name', 'Assistant'),
         welcome: text(ui.welcome, 'ui.welcome', 'Ask about your jobs and files.'),
