@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
@@ -260,5 +260,15 @@ test('a changed write replaces its waiting card, and the history stays valid', a
   const events = await h.answer([{ interruptId: second!.id, approve: false }]);
   assert.equal(text(events), 'Left it alone.');
   assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('each run starts its tool helper in the user\'s time zone', async () => {
+  const h = await harness();
+  const envLog = join(h.store.root, 'tool-env.log');
+  h.toolEnv.FAKE_TOOLS_ENV_LOG = envLog;
+  h.model.push({ text: 'Hello.' });
+  await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
+  assert.match(readFileSync(envLog, 'utf8'), /^TZ=America\/New_York$/m);
   await h.close();
 });
