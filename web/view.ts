@@ -64,3 +64,10 @@ export function revealHidden(text: string): Array<string | { code: string }> {
   if (run !== '') parts.push(run);
   return parts;
 }
+
+/** What the side pane shows: one item from the thread, named by a key so the control that opened it can be found again. */
+export type PaneItem = { key: string; title: string } & (
+  | { kind: 'code'; text: string }
+  | { kind: 'table'; table: HTMLTableElement }
+  | { kind: 'tool'; id: string }
+);

@@ -226,6 +226,73 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await axe(page, 'after a read turn');
   });
 
+  await section('dashboard link', async () => {
+    const home = page.locator('.home');
+    check('dashboard: a link back to the Dashboard in the header', (await home.getAttribute('href')) === '/pun/sys/dashboard/' && (await home.textContent())?.trim() === 'Dashboard');
+  });
+
+  await section('side pane', async () => {
+    const box = async (selector: string) => page.locator(selector).evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return { left: r.left, right: r.right, width: r.width };
+    });
+    await page.locator('.code-block .open-pane').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.pane').waitFor();
+    check('pane: code opens beside the thread with focus in the pane', (await page.locator('.pane-code').textContent())?.trim() === 'squeue --me --long' && (await focused(page))?.cls === 'pane');
+    const [main, pane] = [await box('.main'), await box('.pane')];
+    check('pane: wide page keeps list, thread and pane side by side', (await page.locator('.side').isVisible()) && main.right <= pane.left + 1, `${main.right} vs ${pane.left}`);
+    check('pane: announced', ((await page.locator('.live').textContent()) ?? '').includes('open in the panel'));
+    check('pane: the code button says it is open', (await page.locator('.code-block .open-pane').getAttribute('aria-expanded')) === 'true' && (await page.locator('.table-block .open-pane').getAttribute('aria-expanded')) === 'false');
+    await page.locator('textarea').focus();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('pane: Escape while typing leaves the pane and focus alone', (await page.locator('.pane').count()) === 1 && (await focused(page))?.tag === 'textarea');
+    await page.locator('.pane').focus();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('pane: Escape closes it and focus goes back to its button', (await page.locator('.pane').count()) === 0 && (await focused(page))?.label === 'Open code in panel');
+
+    await page.locator('.table-block .open-pane').click();
+    await page.locator('.pane table').waitFor();
+    check('pane: a table opens as a copy, the answer keeps its own', (await page.locator('.pane tbody tr').count()) === 2 && (await page.locator('.md table').count()) === 1);
+    await page.locator('.pane-width').click();
+    const wide = await box('.pane');
+    check('pane: the width button widens it and says so', wide.width > pane.width && (await page.locator('.pane-width').getAttribute('aria-pressed')) === 'true', `${pane.width} -> ${wide.width}`);
+
+    await page.locator('.tool summary').click();
+    await page.locator('.tool .open-pane').click();
+    await page.locator('.pane-bar h2', { hasText: 'list_jobs' }).waitFor();
+    const header = await shadow<{ main: number; scroll: number; bar: number; barScroll: number }>(page, `(r) => { const m = r.querySelector('.main'); const b = r.querySelector('.bar'); return { main: m.scrollLeft, scroll: m.scrollWidth - m.clientWidth, bar: b.clientWidth, barScroll: b.scrollWidth }; }`);
+    check('pane: beside a wide pane the thread column neither scrolls sideways nor overflows its header', header.main === 0 && header.barScroll <= header.bar, JSON.stringify(header));
+    check('pane: a tool call replaces what was shown, with its result', ((await page.locator('.pane-body').textContent()) ?? '').includes('job 101') && (await page.locator('.tool .open-pane').getAttribute('aria-expanded')) === 'true');
+    await axe(page, 'side pane open');
+    await page.locator('.tool .open-pane').click();
+    check('pane: its button again closes it', (await page.locator('.pane').count()) === 0 && (await page.locator('.tool .open-pane').getAttribute('aria-expanded')) === 'false');
+    await page.locator('.tool summary').click();
+  });
+
+  await section('pane as a sheet when an approval arrives', async () => {
+    await page.setViewportSize({ width: 800, height: 820 });
+    await page.locator('.new').click();
+    h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{"delay_ms":1500}' }] }, { toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"9"}' }] }, { text: 'Left job 9 running.' });
+    await ask(page, 'look, then cancel job 9');
+    await page.locator('.tool[data-status="running"] summary').click();
+    await page.locator('.tool .open-pane').click();
+    await page.locator('.pane').waitFor();
+    check('sheet band: between the two narrow widths the pane is a sheet under the header', !(await page.locator('ood-agent-thread').isVisible()) && (await page.locator('#oa-title').isVisible()) && !(await page.locator('.side').isVisible()));
+    check('sheet band: arguments still arriving or not, no empty field name', (await page.locator('.pane dt:empty').count()) === 0);
+    await page.locator('.approval').waitFor({ state: 'visible' });
+    await page.waitForTimeout(100);
+    check('sheet band: a new approval card closes the sheet and takes focus', (await page.locator('.pane').count()) === 0 && (await focused(page))?.answer === 'reject', JSON.stringify(await focused(page)));
+    await page.locator('.approval [data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Left job 9 running.' }).waitFor();
+    await idle(page);
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
+  });
+
   await section('sanitising', async () => {
     h.model.push({ text: 'Raw <b>bold</b> and <img src=x onerror="window.__pwned=1"> <script>window.__pwned=2</script>\n\n![pic](https://evil.example/p.png) [click](javascript:window.__pwned=3)' });
     await ask(page, 'echo html');
@@ -509,6 +576,27 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await context.close().catch(() => {});
   });
 
+  await section('medium width', async () => {
+    const { context, page, state } = await open(browser, url, { viewport: { width: 1000, height: 800 } });
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
+    check('medium: list shown beside the thread with no pane', await page.locator('.side').isVisible());
+    await page.locator('.code-block .open-pane').click();
+    await page.locator('.pane').waitFor();
+    const [main, pane] = await Promise.all(['.main', '.pane'].map((s) => page.locator(s).evaluate((el) => el.getBoundingClientRect())));
+    check('medium: with the pane open the list folds away and the pane sits beside the thread, not over it', !(await page.locator('.side').isVisible()) && (main?.right ?? 0) <= (pane?.left ?? 0) + 1 && (main?.width ?? 0) >= 480 && (pane?.right ?? 2000) <= 1000, `main ${main?.left}-${main?.right}, pane ${pane?.left}-${pane?.right}`);
+    await page.locator('.list-toggle').click();
+    await page.waitForTimeout(100);
+    const side = await page.locator('.side').evaluate((el) => el.getBoundingClientRect().width);
+    check('medium: the list button opens the list over the thread, full width, with focus on a row', side >= 270 && (await page.locator('.side').isVisible()) && (await page.locator('.main').isVisible()) && (await focused(page))?.cls === 'row-open');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('medium: Escape folds the list again and keeps the pane', !(await page.locator('.side').isVisible()) && (await page.locator('.pane').count()) === 1);
+    await axe(page, 'medium, pane open');
+    check('medium: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+  });
+
   await section('narrow', async () => {
     const { context, page, state } = await open(browser, url, { viewport: { width: 420, height: 800 } });
     await page.locator('.welcome').waitFor();
@@ -525,6 +613,15 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
     await page.locator('.md table').waitFor();
     check('narrow: opening a conversation closes the list and focuses the thread', (await page.locator('.main').isVisible()) && (await focused(page))?.tag === 'ood-agent-thread');
+    await page.locator('.code-block .open-pane').click();
+    await page.locator('.pane').waitFor();
+    const sheet = await page.locator('.pane').evaluate((el) => el.getBoundingClientRect().width);
+    check('narrow: the pane is a sheet over the thread, which is hidden, under the header', sheet >= 419 && !(await page.locator('ood-agent-thread').isVisible()) && (await page.locator('#oa-title').isVisible()), `${sheet}px`);
+    check('narrow: no width button on the sheet', !(await page.locator('.pane-width').isVisible()));
+    await axe(page, 'narrow, pane open');
+    await page.locator('.pane-close').click();
+    check('narrow: closing the sheet brings back the thread', (await page.locator('ood-agent-thread').isVisible()) && (await focused(page))?.label === 'Open code in panel');
+    check('narrow: the Dashboard link is an icon with a name', (await page.locator('.home').getAttribute('aria-label')) === 'Back to the Dashboard' && !(await page.locator('.home-label').isVisible()));
     await axe(page, 'narrow');
     check('narrow: no console errors', state.errors.length === 0, state.errors.join(' | '));
     await context.close().catch(() => {});
