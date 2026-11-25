@@ -1,0 +1,111 @@
+// The stored shape of a conversation. Tool-call ids are the server's own;
+// a model's ids are used only to pair calls inside one model response.
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** The arguments as the model sent them, as JSON text. */
+  arguments: string;
+}
+
+export interface UserMessage {
+  id: string;
+  role: 'user';
+  content: string;
+  createdAt: string;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'assistant';
+  content: string;
+  toolCalls?: ToolCall[];
+  createdAt: string;
+}
+
+export interface ToolMessage {
+  id: string;
+  role: 'tool';
+  toolCallId: string;
+  content: string;
+  createdAt: string;
+}
+
+export type Message = UserMessage | AssistantMessage | ToolMessage;
+
+export type CallState =
+  | 'pending'
+  | 'claimed'
+  | 'unknown'
+  | 'done'
+  | 'failed'
+  | 'declined'
+  | 'expired'
+  | 'superseded'
+  | 'stopped';
+
+export const FINAL_STATES: readonly CallState[] = ['done', 'failed', 'declined', 'expired', 'superseded', 'stopped'];
+
+const NEXT: Record<CallState, readonly CallState[]> = {
+  pending: ['claimed', 'failed', 'declined', 'expired', 'superseded', 'stopped'],
+  claimed: ['done', 'failed', 'unknown'],
+  unknown: ['done', 'failed'],
+  done: [],
+  failed: [],
+  declined: [],
+  expired: [],
+  superseded: [],
+  stopped: [],
+};
+
+export class IllegalTransition extends Error {
+  constructor(from: CallState, to: CallState) {
+    super(`a call cannot move from ${from} to ${to}`);
+  }
+}
+
+/** Moves a call to a later state; states never move backwards. */
+export function advance(call: CallRecord, to: CallState): void {
+  if (!NEXT[call.state].includes(to)) throw new IllegalTransition(call.state, to);
+  call.state = to;
+}
+
+/** A write the model asked for, from its card to its outcome. */
+export interface CallRecord {
+  /** The server's tool-call id; also the claim file's name. */
+  id: string;
+  /** Further tool-call ids of identical writes merged into this one. */
+  merged: string[];
+  name: string;
+  arguments: Record<string, unknown>;
+  state: CallState;
+  /** The id of the interrupt currently showing this call's card. */
+  interruptId: string;
+  runId: string;
+  createdAt: string;
+  expiresAt: string;
+  answeredAt?: string;
+  sentAt?: string;
+  finishedAt?: string;
+  /** The tool's answer, or the reason it did not run, as text for the model. */
+  outcome?: string;
+  /** Whether the outcome has been told to the model yet. */
+  reported: boolean;
+}
+
+export interface Conversation {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: Message[];
+  calls: CallRecord[];
+  /** Run ids already used, so a run id is never accepted twice. */
+  runIds: string[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  updatedAt: string;
+}

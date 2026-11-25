@@ -1,0 +1,28 @@
+{
+  "name": "ood-agent",
+  "version": "0.0.0",
+  "private": true,
+  "description": "An assistant that runs inside Open OnDemand as the signed-in user and works through ood-api's tools",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/build.mjs --tests && node --test --test-reporter=spec \"build/test/**/*.test.js\""
+  },
+  "dependencies": {
+    "@ag-ui/core": "1.0.5",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "dompurify": "3.4.17",
+    "lit": "3.3.3",
+    "marked": "18.2.0",
+    "openai": "7.54.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@ag-ui/client": "1.0.5",
+    "@types/node": "22.20.5",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

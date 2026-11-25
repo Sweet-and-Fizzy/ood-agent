@@ -1,0 +1,235 @@
+// Site settings. Anything the loader does not understand leaves the app off,
+// with a reason the page and the log can show.
+import { readFileSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { parse } from 'yaml';
+
+export const DEFAULT_SETTINGS_PATH = '/etc/ood/config/apps/ood-agent/config.yml';
+export const DEFAULT_HELPER = '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio';
+
+export interface Limits {
+  model_seconds: number;
+  read_seconds: number;
+  write_seconds: number;
+  turn_seconds: number;
+  steps_per_turn: number;
+  tool_result_bytes: number;
+  preview_chars: number;
+}
+
+export interface Theme {
+  accent?: string;
+  background?: string;
+  text?: string;
+}
+
+export interface Settings {
+  model: { base_url: string; name: string; api_key_file?: string };
+  ood_api: { command: string };
+  tools: { writes: string[] };
+  limits: Limits;
+  approvals: { expire_minutes: number };
+  ui: { name: string; welcome: string; starters: string[]; theme: Theme };
+  prompt: { file?: string };
+}
+
+export type Loaded = { ok: true; settings: Settings } | { ok: false; reason: string };
+
+const DEFAULT_LIMITS: Limits = {
+  model_seconds: 120,
+  read_seconds: 60,
+  write_seconds: 300,
+  turn_seconds: 600,
+  steps_per_turn: 8,
+  tool_result_bytes: 32768,
+  preview_chars: 8000,
+};
+
+const KNOWN: Record<string, readonly string[] | null> = {
+  enabled: null,
+  model: ['base_url', 'name', 'api_key_file'],
+  ood_api: ['command'],
+  tools: ['writes'],
+  limits: Object.keys(DEFAULT_LIMITS),
+  approvals: ['expire_minutes'],
+  ui: ['name', 'welcome', 'starters', 'theme'],
+  prompt: ['file'],
+};
+
+const THEME_KEYS = ['accent', 'background', 'text'];
+const CSS_COLOUR = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30}|(rgb|hsl)a?\([0-9.,%\s/]+\))$/;
+
+class Invalid extends Error {}
+
+function fail(message: string): never {
+  throw new Invalid(message);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function section(raw: Record<string, unknown>, name: string): Record<string, unknown> {
+  const value = raw[name];
+  if (value === undefined) return {};
+  if (!isRecord(value)) fail(`${name} must be a mapping`);
+  const known = KNOWN[name] ?? [];
+  for (const key of Object.keys(value)) {
+    if (!known.includes(key)) fail(`unknown setting ${name}.${key}`);
+  }
+  return value;
+}
+
+function text(value: unknown, name: string, fallback?: string): string {
+  if (value === undefined && fallback !== undefined) return fallback;
+  if (typeof value !== 'string' || value.trim() === '') fail(`${name} must be a non-empty string`);
+  return value;
+}
+
+function positive(value: unknown, name: string, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    fail(`${name} must be a positive whole number`);
+  }
+  return value;
+}
+
+function strings(value: unknown, name: string): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((v) => typeof v === 'string' && v !== '')) {
+    fail(`${name} must be a list of strings`);
+  }
+  return value;
+}
+
+function theme(value: unknown): Theme {
+  if (value === undefined) return {};
+  if (!isRecord(value)) fail('ui.theme must be a mapping');
+  const result: Theme = {};
+  for (const [key, colour] of Object.entries(value)) {
+    if (!THEME_KEYS.includes(key)) fail(`unknown setting ui.theme.${key}`);
+    if (typeof colour !== 'string' || !CSS_COLOUR.test(colour)) {
+      fail(`ui.theme.${key} must be a CSS colour`);
+    }
+    result[key as keyof Theme] = colour;
+  }
+  return result;
+}
+
+function url(value: unknown): string {
+  const raw = text(value, 'model.base_url');
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    fail('model.base_url must be a URL');
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    fail('model.base_url must be http or https');
+  }
+  return raw.replace(/\/+$/, '');
+}
+
+/** Checks a parsed settings document and returns the settings it describes. */
+export function interpret(raw: unknown): Loaded {
+  try {
+    if (!isRecord(raw)) fail('settings must be a mapping');
+    for (const key of Object.keys(raw)) {
+      if (!(key in KNOWN)) fail(`unknown setting ${key}`);
+    }
+    if (raw.enabled !== true) {
+      return { ok: false, reason: raw.enabled === undefined ? 'enabled is not set' : 'enabled is not true' };
+    }
+
+    const model = section(raw, 'model');
+    const oodApi = section(raw, 'ood_api');
+    const tools = section(raw, 'tools');
+    const limits = section(raw, 'limits');
+    const approvals = section(raw, 'approvals');
+    const ui = section(raw, 'ui');
+    const prompt = section(raw, 'prompt');
+
+    const settings: Settings = {
+      model: {
+        base_url: url(model.base_url),
+        name: text(model.name, 'model.name'),
+        ...(model.api_key_file === undefined ? {} : { api_key_file: text(model.api_key_file, 'model.api_key_file') }),
+      },
+      ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
+      tools: { writes: strings(tools.writes, 'tools.writes') },
+      limits: Object.fromEntries(
+        Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
+      ) as unknown as Limits,
+      approvals: { expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30) },
+      ui: {
+        name: text(ui.name, 'ui.name', 'Assistant'),
+        welcome: text(ui.welcome, 'ui.welcome', 'Ask about your jobs and files.'),
+        starters: strings(ui.starters, 'ui.starters'),
+        theme: theme(ui.theme),
+      },
+      prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
+    };
+    if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
+    if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
+      fail('limits.write_seconds must be less than limits.turn_seconds');
+    }
+    return { ok: true, settings };
+  } catch (error) {
+    if (error instanceof Invalid) return { ok: false, reason: error.message };
+    throw error;
+  }
+}
+
+/**
+ * Reads the settings file. Outside development it must be owned by root and
+ * writable by nobody else, since it decides what the agent may do.
+ */
+export function loadSettings(
+  path = process.env.OOD_AGENT_CONFIG ?? DEFAULT_SETTINGS_PATH,
+  requireRootOwned = process.env.OOD_AGENT_ENV !== 'development' && process.env.OOD_AGENT_ENV !== 'test',
+): Loaded {
+  let body: string;
+  try {
+    const info = statSync(path);
+    if (requireRootOwned && (info.uid !== 0 || (info.mode & 0o022) !== 0)) {
+      return { ok: false, reason: `${path} must be owned by root and writable only by root` };
+    }
+    body = readFileSync(path, 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, reason: code === 'ENOENT' ? `${path} does not exist` : `${path} cannot be read (${code})` };
+  }
+  let raw: unknown;
+  try {
+    raw = parse(body);
+  } catch {
+    return { ok: false, reason: `${path} is not valid YAML` };
+  }
+  return interpret(raw);
+}
+
+/** Expands a leading ~ against the user's home directory. */
+export function expandHome(path: string, home = homedir()): string {
+  if (path === '~') return home;
+  if (path.startsWith('~/')) return join(home, path.slice(2));
+  return path;
+}
+
+/**
+ * Reads the model key, refusing one outside the user's home or readable by
+ * anyone else. Returns undefined when no key file is configured.
+ */
+export function readModelKey(settings: Settings, home = homedir()): string | undefined {
+  const configured = settings.model.api_key_file;
+  if (configured === undefined) return undefined;
+  const path = resolve(expandHome(configured, home));
+  const inside = relative(home, path);
+  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('the model key must be in your home directory');
+  const info = statSync(path);
+  if ((info.mode & 0o077) !== 0) throw new Error('the model key file must be readable only by you');
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+    throw new Error('the model key file must be owned by you');
+  }
+  return readFileSync(path, 'utf8').trim();
+}

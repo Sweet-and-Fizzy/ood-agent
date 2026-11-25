@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict';
+import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { interpret, loadSettings, readModelKey } from '../server/settings.js';
+
+const minimal = { enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', name: 'm' } };
+
+test('minimal settings fill in defaults', () => {
+  const loaded = interpret(minimal);
+  assert.ok(loaded.ok);
+  assert.equal(loaded.settings.limits.steps_per_turn, 8);
+  assert.equal(loaded.settings.ood_api.command, '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio');
+  assert.equal(loaded.settings.approvals.expire_minutes, 30);
+});
+
+test('the app is off unless enabled is true', () => {
+  assert.deepEqual(interpret({ model: minimal.model }), { ok: false, reason: 'enabled is not set' });
+  assert.deepEqual(interpret({ ...minimal, enabled: 'yes' }), { ok: false, reason: 'enabled is not true' });
+});
+
+test('anything not understood turns the app off', () => {
+  const cases: unknown[] = [
+    { ...minimal, extra: 1 },
+    { ...minimal, model: { ...minimal.model, temperature: 0 } },
+    { ...minimal, limits: { read_seconds: -1 } },
+    { ...minimal, limits: { read_seconds: 1.5 } },
+    { ...minimal, ui: { theme: { accent: 'url(x)' } } },
+    { ...minimal, ui: { theme: { border: '#fff' } } },
+    { ...minimal, tools: { writes: 'submit_job' } },
+    { ...minimal, model: { base_url: 'file:///etc/passwd', name: 'm' } },
+    { ...minimal, ood_api: { command: 'relative/path' } },
+    { ...minimal, limits: { write_seconds: 600, turn_seconds: 600 } },
+    'just a string',
+  ];
+  for (const raw of cases) {
+    const loaded = interpret(raw);
+    assert.equal(loaded.ok, false, JSON.stringify(raw));
+  }
+});
+
+test('theme colours are accepted', () => {
+  const loaded = interpret({ ...minimal, ui: { theme: { accent: '#1f6feb', background: 'white', text: 'rgb(0, 0, 0)' } } });
+  assert.ok(loaded.ok);
+  assert.equal(loaded.settings.ui.theme.accent, '#1f6feb');
+});
+
+test('a settings file not owned by root is refused outside development', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ood-agent-settings-'));
+  const path = join(dir, 'config.yml');
+  writeFileSync(path, 'enabled: true\nmodel: {base_url: "http://x/v1", name: m}\n');
+  const strict = loadSettings(path, true);
+  assert.equal(strict.ok, false);
+  assert.ok(loadSettings(path, false).ok);
+  assert.deepEqual(loadSettings(join(dir, 'missing.yml'), false), { ok: false, reason: `${join(dir, 'missing.yml')} does not exist` });
+});
+
+test('a model key must be private and inside the home directory', () => {
+  const home = mkdtempSync(join(tmpdir(), 'ood-agent-home-'));
+  const key = join(home, 'key');
+  writeFileSync(key, 'secret\n');
+  const loaded = interpret({ ...minimal, model: { ...minimal.model, api_key_file: '~/key' } });
+  assert.ok(loaded.ok);
+  chmodSync(key, 0o644);
+  assert.throws(() => readModelKey(loaded.settings, home), /readable only by you/);
+  chmodSync(key, 0o600);
+  assert.equal(readModelKey(loaded.settings, home), 'secret');
+  const outside = interpret({ ...minimal, model: { ...minimal.model, api_key_file: '/etc/hostname' } });
+  assert.ok(outside.ok);
+  assert.throws(() => readModelKey(outside.settings, home), /home directory/);
+});
