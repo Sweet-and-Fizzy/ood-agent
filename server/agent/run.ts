@@ -102,10 +102,46 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const CONTEXT_LIMIT = 5;
+
+/**
+ * The reads the assistant ran in the same turn before it proposed this call:
+ * every successful tool call since the user's last message that is not itself
+ * a write. A card shows them, so a change prompted by something the
+ * assistant read, such as text in a file, says where it came from.
+ */
+export function readsBefore(c: Conversation, record: CallRecord): { tool: string; title: string; arguments: Record<string, unknown> }[] {
+  const at = c.messages.findIndex((m) => m.role === 'assistant' && m.toolCalls?.some((call) => call.id === record.id));
+  if (at < 0) return [];
+  let start = at;
+  while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
+  const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
+  const results = new Map(c.messages.flatMap((m) => (m.role === 'tool' ? [[m.toolCallId, m.content] as const] : [])));
+  const reads: { tool: string; title: string; arguments: Record<string, unknown> }[] = [];
+  for (const message of c.messages.slice(start, at + 1)) {
+    if (message.role !== 'assistant') continue;
+    for (const call of message.toolCalls ?? []) {
+      const result = results.get(call.id);
+      if (writes.has(call.id) || result === undefined || result.startsWith('Error:')) continue;
+      let args: unknown;
+      try {
+        args = JSON.parse(call.arguments || '{}');
+      } catch {
+        continue;
+      }
+      if (!isRecord(args)) continue;
+      reads.push({ tool: call.name, title: displayName(call.name), arguments: args });
+    }
+  }
+  return reads.slice(-CONTEXT_LIMIT);
+}
+
 /** The AG-UI interrupt that shows a waiting call's card. */
 export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
+  const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
+  const after = readsBefore(c, record);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -115,7 +151,15 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
       : `${displayName(record.name)}: approve this change?`,
     responseSchema: RESPONSE_SCHEMA,
     expiresAt: record.expiresAt,
-    metadata: { tool: record.name, title: displayName(record.name), arguments: record.arguments, destructive: record.destructive, mayHaveRun },
+    metadata: {
+      tool: record.name,
+      title: displayName(record.name),
+      arguments: record.arguments,
+      destructive: record.destructive,
+      mayHaveRun,
+      declinedBefore,
+      after,
+    },
   };
 }
 

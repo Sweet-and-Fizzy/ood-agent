@@ -40,7 +40,17 @@ export interface Interrupt {
   toolCallId?: string;
   message?: string;
   expiresAt?: string;
-  metadata?: { tool?: string; title?: string; arguments?: Record<string, unknown>; destructive?: boolean; mayHaveRun?: boolean };
+  metadata?: {
+    tool?: string;
+    title?: string;
+    arguments?: Record<string, unknown>;
+    destructive?: boolean;
+    mayHaveRun?: boolean;
+    /** An identical change was declined earlier in this conversation. */
+    declinedBefore?: boolean;
+    /** The reads the assistant ran in the same turn before it proposed this change. */
+    after?: { tool: string; title: string; arguments: Record<string, unknown> }[];
+  };
 }
 
 export interface CallView {

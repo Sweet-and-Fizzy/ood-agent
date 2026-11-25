@@ -41,6 +41,14 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   return items;
 }
 
+/** A read's arguments on one line: its path when it has one, otherwise each key and value. */
+export function readSummary(args: Record<string, unknown>): string {
+  if (typeof args.path === 'string') return args.path;
+  return Object.entries(args)
+    .map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
+    .join(', ');
+}
+
 /** One argument's value as text: strings as they are, anything else as indented JSON. */
 export function argText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);

@@ -282,6 +282,35 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('idle hint explains the keys', ((await page.locator('#composer-hint').textContent()) ?? '').includes('Shift+Enter'));
   });
 
+  await section('card context', async () => {
+    h.model.push(
+      { toolCalls: [{ name: 'read_file', arguments: JSON.stringify({ path: '/home/u/re\u202Eport.txt' }) }] },
+      { toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: '55' }) }] },
+    );
+    await ask(page, 'read my report');
+    const card = page.locator('.approval');
+    await card.waitFor();
+    await idle(page);
+    const context = card.locator('.approval-context');
+    check('card context: names the read that came before the change', ((await context.textContent()) ?? '').includes('Read a file'));
+    check('card context: a hidden character in what was read is shown by name', (await context.locator('.ctl').textContent()) === 'U+202E');
+    check('card context: no declined-before warning the first time', (await card.locator('[data-warning="declined-before"]').count()) === 0);
+    h.model.push({ text: 'Left it alone.' });
+    await card.locator('[data-answer="reject"]').click();
+    await idle(page);
+
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: '55' }) }] });
+    await ask(page, 'cancel job 55');
+    await card.waitFor();
+    await idle(page);
+    check('card context: warns that the same change was declined earlier', (await card.locator('[data-warning="declined-before"]').count()) === 1);
+    check('card context: no reads listed when none came before', (await card.locator('.approval-context').count()) === 0);
+    h.model.push({ text: 'Left it alone again.' });
+    await card.locator('[data-answer="reject"]').click();
+    await idle(page);
+    await page.locator('.new').click();
+  });
+
   await section('approval', async () => {
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: 'line one\nline two‮end' }) }] });
     await ask(page, 'cancel the odd job');

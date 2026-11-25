@@ -262,3 +262,29 @@ test('a changed write replaces its waiting card, and the history stays valid', a
   assert.deepEqual(h.calls(), []);
   await h.close();
 });
+
+test('a card names the reads the assistant ran in its turn before proposing the change', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }] });
+  h.model.push({ text: 'Two jobs.' });
+  await h.say('what is running?');
+  h.model.push({ toolCalls: [{ name: 'read_file', arguments: '{"path":"/home/u/notes.txt"}' }, { name: 'read_file', arguments: '{"path":"/x","fail":true}' }] });
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('summarise my notes'));
+  assert.deepEqual(card!.metadata.after, [{ tool: 'read_file', title: 'Read a file', arguments: { path: '/home/u/notes.txt' } }]);
+  assert.equal(card!.metadata.declinedBefore, false);
+  await h.close();
+});
+
+test('a card says when the same change was declined earlier in the conversation', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [first] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ text: 'Left it.' });
+  await h.answer([{ interruptId: first!.id, approve: false }]);
+  h.model.push({ toolCalls: [cancel('7'), cancel('8')] });
+  const cards = interrupts(await h.say('tidy up my jobs'));
+  const byJob = Object.fromEntries(cards.map((c) => [c.metadata.arguments.job_id, c.metadata.declinedBefore]));
+  assert.deepEqual(byJob, { 7: true, 8: false });
+  await h.close();
+});
