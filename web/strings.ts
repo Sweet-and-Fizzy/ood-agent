@@ -29,6 +29,7 @@ const STRINGS = {
   stopped: 'Stopped before the answer finished.',
   stopped_announce: 'Stopped.',
   thinking: 'Working on an answer',
+  answering_elsewhere: 'Still writing an answer. It will appear here when it is done.',
   answer_complete: 'Answer: %{text}',
   starters: 'Suggested questions',
   tools_unavailable: 'Tools are unavailable at this site, so the assistant cannot see your jobs or files.',

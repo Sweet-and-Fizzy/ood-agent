@@ -211,20 +211,19 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       'x-accel-buffering': 'no',
     });
     res.flushHeaders();
+    // The turn belongs to the conversation, not to this connection. When the
+    // page goes away, such as when the user follows a link from the Dashboard
+    // widget, the turn goes on and is saved as usual; the next page finds the
+    // conversation answering and reads it again. Only Stop, through the
+    // cancel endpoint, or the turn's own limits end it early.
     const write = (chunk: string): void => {
-      if (res.destroyed || res.writableEnded) {
-        stop.abort();
-        return;
-      }
-      res.write(chunk, (error) => {
-        if (error) stop.abort();
+      if (res.destroyed || res.writableEnded) return;
+      res.write(chunk, () => {
+        // A failed write means the page has gone; the turn carries on.
       });
     };
     const heartbeat = setInterval(() => write(': keepalive\n\n'), heartbeatMs);
-    // A closed connection is treated as Stop.
-    res.on('close', () => {
-      if (!res.writableFinished) stop.abort();
-    });
+    res.on('close', () => clearInterval(heartbeat));
     const emitter = new Emitter((event: BaseEvent) => write(`data: ${JSON.stringify(event)}\n\n`), id, input.runId);
     try {
       await state.runner.execute(admitted, emitter, stop.signal);

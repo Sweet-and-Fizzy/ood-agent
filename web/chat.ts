@@ -37,6 +37,7 @@ export class AgentChat extends LitElement {
     approvals: { state: true },
     decisions: { state: true },
     calls: { state: true },
+    answering: { state: true },
     loading: { state: true },
     busy: { state: true },
     streamingId: { state: true },
@@ -71,10 +72,13 @@ export class AgentChat extends LitElement {
   /** The last run was stopped before its answer finished. */
   declare stopped: boolean;
 
-  /** How often the conversation is read again while a change runs or another tab is answering. */
+  /** How often the conversation is read again while a change runs. */
   pollMs = 10_000;
+  /** How often it is read while an answer is being written somewhere else, such as on the page just left. */
+  answerPollMs = 2_000;
   private run: Run | null = null;
-  private answering = false;
+  /** The conversation is answering in a run this page did not start. */
+  declare answering: boolean;
   private poll: ReturnType<typeof setTimeout> | null = null;
   private schemeQuery = matchMedia('(prefers-color-scheme: dark)');
   private readonly retheme = (): void => this.applyTheme();
@@ -99,6 +103,7 @@ export class AgentChat extends LitElement {
     this.copiedId = null;
     this.listOpen = false;
     this.stopped = false;
+    this.answering = false;
   }
 
   override connectedCallback(): void {
@@ -254,7 +259,7 @@ export class AgentChat extends LitElement {
     this.poll = setTimeout(() => {
       this.poll = null;
       if (this.currentId === id && this.run === null) void this.reload();
-    }, this.pollMs);
+    }, this.answering ? this.answerPollMs : this.pollMs);
   }
 
   private async reload(): Promise<void> {
@@ -583,6 +588,8 @@ export class AgentChat extends LitElement {
     const name = this.config?.name || t('title');
     const current = this.conversations.find((c) => c.id === this.currentId);
     const enabled = this.config?.enabled !== false;
+    // An answer started on a page since left, or in another tab.
+    const elsewhere = this.answering && !this.busy;
     return html`
       <div class="oa" data-mode="page" ?data-list-open=${this.listOpen} @keydown=${this.onKeydown}>
         <span class="probe" hidden></span>
@@ -605,7 +612,7 @@ export class AgentChat extends LitElement {
             </div>
             <ood-agent-thread
               .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
-              .loading=${this.loading} .busy=${this.busy} .streamingId=${this.streamingId} .status=${this.status}
+              .loading=${this.loading} .busy=${this.busy || elsewhere} .streamingId=${this.streamingId} .status=${elsewhere ? t('answering_elsewhere') : this.status}
               .error=${this.error} .notice=${this.notice} .changeRunning=${this.calls.some((c) => c.running)}
               .stopped=${this.stopped} .copiedId=${this.copiedId}
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}

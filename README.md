@@ -61,6 +61,8 @@ model:
 
 `limits.write_seconds` must be less than `limits.turn_seconds`.
 
+A turn carries on when the page that started it is closed or left, and its answer is saved for the next page to show. Only Stop or these limits end a turn early.
+
 **Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.

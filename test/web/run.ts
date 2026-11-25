@@ -434,6 +434,19 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('polling shows the outcome once the write finishes', (await page.locator('.tool .tool-state', { hasText: 'Done' }).count()) >= 1 && h.calls().includes('finished cancel_job'));
   });
 
+  await section('an answer that outlives its page', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'Written after the page went away.', delayMs: 1500 });
+    await ask(page, 'left mid-answer');
+    await page.reload();
+    await page.locator('.row', { hasText: 'left mid-answer' }).locator('.row-open').click();
+    await page.locator('.msg-user', { hasText: 'left mid-answer' }).waitFor();
+    check('the reloaded page says the answer is still being written', ((await page.locator('.status').textContent()) ?? '').startsWith('Still writing an answer'));
+    await page.locator('.msg-assistant', { hasText: 'Written after the page went away.' }).waitFor({ timeout: 6000 });
+    check('the answer appears by itself when it is done, and the status goes', (await page.locator('.status').count()) === 0 && (await page.locator('.send').isVisible()));
+    check('the model request was not stopped by the reload', h.model.received.at(-1)?.aborted === false);
+  });
+
   await section('conversation list', async () => {
     check('list: a Today heading over the rows', (await page.locator('.group h3').allTextContents()).includes('Today'));
     await page.locator('.search').fill('cancel');
