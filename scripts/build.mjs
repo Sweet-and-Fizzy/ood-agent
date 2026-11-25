@@ -30,7 +30,9 @@ if (!withTests) keepMeta('server', await build({
   platform: 'node',
   target: 'node22',
   format: 'cjs',
-  sourcemap: true,
+  // The map is written beside the bundle with no reference from it, since
+  // a release ships the bundle alone.
+  sourcemap: 'external',
   metafile: true,
   logLevel: 'warning',
 }));
@@ -61,13 +63,14 @@ if (!withTests) {
     metafile: true,
     logLevel: 'warning',
   }));
-  await build({
+  keepMeta('page-css', await build({
     entryPoints: { app: 'web/page.css' },
     outdir: 'public',
     bundle: true,
     minify: true,
+    metafile: true,
     logLevel: 'warning',
-  });
+  }));
 }
 
 if (withTests) {

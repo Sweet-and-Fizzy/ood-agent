@@ -20,7 +20,12 @@ const heading = new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\] - \\d{4}-
 const start = changelog.search(heading);
 if (start < 0) fail(`CHANGELOG.md has no "## [${version}] - YYYY-MM-DD" section`);
 const body = changelog.slice(start).split('\n').slice(1).join('\n');
-const end = body.search(/^## \[/m);
-const notes = (end < 0 ? body : body.slice(0, end)).replace(/^\[[^\]]+\]: .*$/gm, '').trim();
+// The section ends at the next second-level heading, or at the block of
+// link definitions that closes the file.
+const end = body.search(/^(## |\[[^\]]+\]: )/m);
+const notes = (end < 0 ? body : body.slice(0, end)).trim();
 if (notes === '') fail(`the CHANGELOG.md section for ${version} is empty`);
-process.stdout.write(`${notes}\n`);
+// Link definitions live at the end of the file; the ones the notes use go with them.
+const definitions = [...changelog.matchAll(/^\[([^\]]+)\]: .*$/gm)].filter(([, label]) => notes.includes(`[${label}]`));
+const links = definitions.map(([line]) => line).join('\n');
+process.stdout.write(`${notes}${links ? `\n\n${links}` : ''}\n`);

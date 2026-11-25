@@ -1,21 +1,30 @@
-// Starts the release tree the way a portal host would, with no node_modules:
-// the committed files from `git archive HEAD` plus the built files and the
-// notices, in a fresh directory. Then loads the page, its script and the
-// config endpoint. Run after `npm run build` and scripts/notices.mjs.
+// Starts a release tree the way a portal host would, with no node_modules,
+// in a fresh directory, then loads the page, its assets and the config
+// endpoint.
+//
+//   node scripts/smoke.mjs          the committed files of HEAD plus the
+//                                   built files (after `npm run build` and
+//                                   scripts/notices.mjs)
+//   node scripts/smoke.mjs v0.1.0   a release commit exactly as tagged
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const RELEASE_FILES = ['build/server.cjs', 'public/app.js', 'public/app.css', 'THIRD_PARTY_NOTICES'];
+const RELEASE_FILES = JSON.parse(readFileSync(new URL('release-files.json', import.meta.url), 'utf8'));
+const ref = process.argv[2];
 
 const base = '/pun/sys/ood-agent';
 const work = mkdtempSync(join(tmpdir(), 'ood-agent-smoke-'));
 const tree = join(work, 'ood-agent');
 mkdirSync(tree);
-execFileSync('sh', ['-c', `git archive HEAD | tar -x -C "${tree}"`]);
+execFileSync('sh', ['-c', 'git archive "$0" | tar -x -C "$1"', ref ?? 'HEAD', tree]);
 for (const file of RELEASE_FILES) {
+  if (ref) {
+    if (!existsSync(join(tree, file))) throw new Error(`${ref} does not hold ${file}`);
+    continue;
+  }
   if (!existsSync(file)) throw new Error(`${file} is missing; run the build and scripts/notices.mjs first`);
   mkdirSync(join(tree, file, '..'), { recursive: true });
   cpSync(file, join(tree, file));

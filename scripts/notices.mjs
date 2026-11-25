@@ -1,37 +1,56 @@
-// Writes THIRD_PARTY_NOTICES: the licence of every package whose code the
-// built bundles contain, as esbuild recorded it in build/meta/. Run after
-// `npm run build`. A bundled package with no licence text fails the run,
-// so a release never ships code without its notice.
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+// Writes THIRD_PARTY_NOTICES: the licence, and any NOTICE file, of every
+// package whose code the built bundles contain, as esbuild recorded it in
+// build/meta/. Run after `npm run build`. The run fails when a bundled
+// package has no licence text, or when a bundle holds code that is neither
+// this app's own source nor an installed package.
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const LICENCE_FILE = /^(licen[cs]e|copying)(\.(md|txt))?$/i;
+const META = ['server', 'web', 'page-css'];
+const OWN_SOURCE = /^(server|shared|web)\//;
+const LICENCE_FILE = /^(licen[cs]e|copying)([.-].*)?$/i;
+const NOTICE_FILE = /^notice(\.(md|txt))?$/i;
 
-function packagesIn(metaFile) {
-  const { inputs } = JSON.parse(readFileSync(metaFile, 'utf8'));
-  const found = new Map();
+const unexpected = [];
+const packages = new Map();
+for (const name of META) {
+  const file = join('build', 'meta', `${name}.json`);
+  if (!existsSync(file)) throw new Error(`${file} is missing; run \`npm run build\` first`);
+  const { inputs } = JSON.parse(readFileSync(file, 'utf8'));
   for (const input of Object.keys(inputs)) {
     const at = input.lastIndexOf('node_modules/');
-    if (at < 0) continue;
+    if (at < 0) {
+      if (!OWN_SOURCE.test(input)) unexpected.push(input);
+      continue;
+    }
     const parts = input.slice(at + 'node_modules/'.length).split('/');
-    const name = parts[0].startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0];
-    found.set(name, join(input.slice(0, at), 'node_modules', name));
+    const packageName = parts[0].startsWith('@') ? `${parts[0]}/${parts[1]}` : parts[0];
+    const dir = join(input.slice(0, at), 'node_modules', packageName);
+    const { version } = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+    packages.set(`${packageName}@${version}`, dir);
   }
-  return found;
 }
 
-const packages = new Map([...packagesIn('build/meta/server.json'), ...packagesIn('build/meta/web.json')]);
+if (unexpected.length > 0) {
+  console.error(`Bundled code from outside the app's source and node_modules: ${unexpected.join(', ')}`);
+  process.exit(1);
+}
+
 const missing = [];
 const sections = [];
-for (const [name, dir] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
+for (const [id, dir] of [...packages].sort(([a], [b]) => a.localeCompare(b))) {
   const manifest = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-  const file = readdirSync(dir).find((entry) => LICENCE_FILE.test(entry));
-  if (!file) {
-    missing.push(`${name}@${manifest.version}`);
+  const entries = readdirSync(dir);
+  const licences = entries.filter((entry) => LICENCE_FILE.test(entry)).sort();
+  if (licences.length === 0) {
+    missing.push(id);
     continue;
   }
-  const text = readFileSync(join(dir, file), 'utf8').trim();
-  sections.push(`${name} ${manifest.version}\nLicence: ${manifest.license}\n\n${text}`);
+  const texts = [...licences, ...entries.filter((entry) => NOTICE_FILE.test(entry)).sort()].map((entry) =>
+    readFileSync(join(dir, entry), 'utf8').trim(),
+  );
+  const declared = typeof manifest.license === 'string' ? manifest.license : 'see the text below';
+  sections.push(`${manifest.name} ${manifest.version}\nLicence: ${declared}\n\n${texts.join('\n\n')}`);
 }
 
 if (missing.length > 0) {
@@ -40,6 +59,6 @@ if (missing.length > 0) {
 }
 
 const rule = `\n\n${'-'.repeat(72)}\n\n`;
-const header = `ood-agent's built files (build/server.cjs and public/app.js) contain code from the packages below, each under its own licence.`;
+const header = `ood-agent's built files (build/server.cjs, public/app.js and public/app.css) contain code from the packages below, each under its own licence.`;
 writeFileSync('THIRD_PARTY_NOTICES', `${header}${rule}${sections.join(rule)}\n`);
 console.log(`THIRD_PARTY_NOTICES: ${sections.length} packages`);
