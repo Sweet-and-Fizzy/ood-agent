@@ -3,6 +3,8 @@ const STRINGS = {
   title: 'Assistant',
   dashboard: 'Dashboard',
   dashboard_back: 'Back to the Dashboard',
+  open_full_page: 'Open the full page',
+  close_assistant: 'Close the assistant',
   conversations: 'Conversations',
   show_list: 'Show conversations',
   hide_list: 'Back to the conversation',

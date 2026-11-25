@@ -1,5 +1,13 @@
-// The server's API, at paths relative to the page. Runs stream AG-UI events
-// as server-sent events, parsed here.
+// The server's API. Runs stream AG-UI events as server-sent events, parsed here.
+
+/**
+ * The app's own address, such as /pun/sys/ood-agent/. Paths are resolved
+ * against the script's address, not the page's, so the same script works on
+ * the app's own page and as the widget on a Dashboard page.
+ */
+export const APP_URL = new URL('../', import.meta.url).href;
+
+const at = (path: string): string => new URL(path, APP_URL).href;
 
 export interface Theme {
   accent?: string;
@@ -108,7 +116,7 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(at(path), {
     method,
     headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
     ...(body === undefined ? (method === 'GET' ? {} : { body: '{}' }) : { body: JSON.stringify(body) }),
@@ -175,7 +183,7 @@ export const api = {
       context: timeZoneContext(),
       ...(input.resume ? { resume: input.resume } : {}),
     };
-    const response = await fetch(`api/threads/${threadId}/runs`, {
+    const response = await fetch(at(`api/threads/${threadId}/runs`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(body),
