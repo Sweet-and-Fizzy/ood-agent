@@ -123,16 +123,19 @@ export interface ReadBefore {
  * before it proposed it: every tool call since the user's last message that
  * reached a tool and is not itself a write, whatever the tool answered. A card
  * shows them, so a change prompted by something the assistant read, such as
- * text in a file, says where it came from. Identical reads are listed once,
- * the earliest first; past the limit the rest are counted, not listed.
+ * text in a file, says where it came from. Identical reads are listed once.
+ * Reads found to hold instructions come first, then reads that could not be
+ * checked, then the rest, each group earliest first, so a warning is never
+ * hidden past the limit, where the rest are counted, not listed.
+ * `instructions` says whether any read, listed or not, holds instructions.
  */
-export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number } {
+export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number; instructions: boolean } {
   const ids = new Set([record.id, ...record.merged]);
   let at = -1;
   c.messages.forEach((m, index) => {
     if (m.role === 'assistant' && m.toolCalls?.some((call) => ids.has(call.id))) at = index;
   });
-  if (at < 0) return { reads: [], more: 0 };
+  if (at < 0) return { reads: [], more: 0, instructions: false };
   let start = at;
   while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
   const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
@@ -164,7 +167,13 @@ export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadB
       });
     }
   }
-  return { reads: reads.slice(0, CONTEXT_LIMIT), more: Math.max(0, reads.length - CONTEXT_LIMIT) };
+  const rank = (read: ReadBefore): number => (read.instructions ? 0 : read.checkFailed ? 1 : 2);
+  const ordered = reads.map((read, index) => ({ read, index })).sort((a, b) => rank(a.read) - rank(b.read) || a.index - b.index).map(({ read }) => read);
+  return {
+    reads: ordered.slice(0, CONTEXT_LIMIT),
+    more: Math.max(0, reads.length - CONTEXT_LIMIT),
+    instructions: reads.some((read) => read.instructions === true),
+  };
 }
 
 /** The AG-UI interrupt that shows a waiting call's card. */
@@ -172,7 +181,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
-  const { reads: after, more: afterMore } = readsBefore(c, record);
+  const { reads: after, more: afterMore, instructions } = readsBefore(c, record);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -191,6 +200,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
       declinedBefore,
       after,
       afterMore,
+      instructions,
     },
   };
 }
@@ -698,10 +708,24 @@ export class Runner {
     while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
     const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
     const pending = new Map<string, string[]>();
+    // Reads past the limit are not checked, and are marked so, never left
+    // looking clean.
+    const skipped: string[] = [];
     for (const message of c.messages.slice(start)) {
       if (message.role !== 'tool' || message.notRun || message.check || writes.has(message.toolCallId)) continue;
-      if (!pending.has(message.content) && pending.size >= READ_CHECK_LIMIT) continue;
+      if (!pending.has(message.content) && pending.size >= READ_CHECK_LIMIT) {
+        skipped.push(message.id);
+        continue;
+      }
       pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
+    }
+    if (skipped.length > 0) {
+      const note = { failed: `not checked: only the first ${READ_CHECK_LIMIT} reads of a turn are checked` };
+      await save((conversation) => {
+        for (const message of conversation.messages) {
+          if (message.role === 'tool' && skipped.includes(message.id)) message.check = note;
+        }
+      });
     }
     if (pending.size === 0) return;
     const step = `check:${randomId(6)}`;

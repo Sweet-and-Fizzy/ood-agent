@@ -240,7 +240,7 @@ export class AgentThread extends LitElement {
           ${meta.destructive !== false ? html`<p class="approval-warning" data-warning="destructive">${icon('alert')}<span>${t('approval_destructive')}</span></p>` : nothing}
           ${meta.mayHaveRun ? html`<p class="approval-warning" data-warning="may-have-run">${icon('alert')}<span>${t('approval_may_have_run')}</span></p>` : nothing}
           ${meta.declinedBefore ? html`<p class="approval-warning" data-warning="declined-before">${icon('alert')}<span>${t('approval_declined_before')}</span></p>` : nothing}
-          ${meta.after?.some((read) => read.instructions) ? html`<p class="approval-warning" data-warning="instructions">${icon('alert')}<span>${t('approval_instructions')}</span></p>` : nothing}
+          ${meta.instructions || meta.after?.some((read) => read.instructions) ? html`<p class="approval-warning" data-warning="instructions">${icon('alert')}<span>${t('approval_instructions')}</span></p>` : nothing}
           ${meta.after?.length ? html`
             <div class="approval-context">
               <p>${t('approval_after')}</p>

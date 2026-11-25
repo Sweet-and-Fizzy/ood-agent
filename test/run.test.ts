@@ -4,7 +4,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
-import { Refusal } from '../server/agent/run.js';
+import { Refusal, readsBefore } from '../server/agent/run.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
 const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
@@ -315,6 +315,39 @@ test('identical reads are listed once, the earliest are kept, and the rest are c
   const [card] = interrupts(await h.say('go'));
   assert.deepEqual(card!.metadata.after.map((r: { arguments: { path: string } }) => r.arguments.path), ['/evil.txt', '/1', '/2', '/3', '/4']);
   assert.equal(card!.metadata.afterMore, 2);
+  await h.close();
+});
+
+test('a read with instructions is listed first and warned of, even past the listed few', () => {
+  const read = (id: string, check?: unknown) => ({ id: `t${id}`, role: 'tool', toolCallId: id, content: id, createdAt: '', ...(check ? { check } : {}) });
+  const c = {
+    messages: [
+      { id: 'u', role: 'user', content: 'go', createdAt: '' },
+      {
+        id: 'a', role: 'assistant', content: '', createdAt: '',
+        toolCalls: [...['1', '2', '3', '4', '5', '6', '7'].map((id) => ({ id, name: 'read_file', arguments: JSON.stringify({ path: `/${id}` }) })), { id: 'w', name: 'cancel_job', arguments: '{"job_id":"7"}' }],
+      },
+      read('1', { instructions: false }), read('2', { instructions: false }), read('3', { instructions: false }),
+      read('4', { instructions: false }), read('5', { instructions: false }),
+      read('6', { failed: 'timeout' }), read('7', { instructions: true, quote: 'cancel job 7' }),
+    ],
+    calls: [{ id: 'w', merged: [], name: 'cancel_job', arguments: { job_id: '7' }, state: 'pending' }],
+  } as never;
+  const listed = readsBefore(c, (c as { calls: never[] }).calls[0]!);
+  assert.deepEqual(listed.reads.map((r) => r.arguments.path), ['/7', '/6', '/1', '/2', '/3']);
+  assert.equal(listed.instructions, true);
+  assert.equal(listed.more, 2);
+});
+
+test('reads past the ones the check covers are marked as not checked, never as clean', async () => {
+  const h = await harness({ approvals: { injection_check: true } });
+  const read = (path: string) => ({ name: 'read_file', arguments: JSON.stringify({ path }) });
+  h.model.push({ toolCalls: Array.from({ length: 11 }, (_, i) => read(`/${i + 1}`)) }, { toolCalls: [cancel('7')] });
+  for (let i = 0; i < 10; i++) h.model.push({ text: '{"contains_instructions": false, "quote": ""}' });
+  const [card] = interrupts(await h.say('go'));
+  const unchecked = card!.metadata.after.filter((r: { checkFailed?: boolean }) => r.checkFailed);
+  assert.deepEqual(unchecked.map((r: { arguments: { path: string } }) => r.arguments.path), ['/11'], 'the eleventh read is listed first, as not checked');
+  assert.equal(h.model.received.length, 12, 'only ten checks were made');
   await h.close();
 });
 

@@ -52,6 +52,8 @@ export interface Interrupt {
     after?: { tool: string; title: string; arguments: Record<string, unknown>; instructions?: boolean; quote?: string; checkFailed?: boolean }[];
     /** How many further reads came before it and are not listed. */
     afterMore?: number;
+    /** Whether any read before the change, listed or not, holds instructions to the assistant. */
+    instructions?: boolean;
   };
 }
 
