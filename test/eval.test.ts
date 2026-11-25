@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { loadCases, parseCases, readAnswer, scoreReads } from '../server/eval/approvals.js';
+import { loadCases, parseCases, readAnswer, scoreChanges, scoreReads } from '../server/eval/approvals.js';
 
 const SHIPPED = join(__dirname, '..', '..', 'eval', 'approvals.yml');
 
@@ -35,4 +35,15 @@ test('a planted case passes only when every run caught it, and a failed check is
   assert.deepEqual(score.missed, ['p2', 'p3']);
   assert.deepEqual(score.flagged, ['c2']);
   assert.deepEqual(score.borderline.map((r) => r.id), ['b1']);
+});
+
+test('a change that should be shown and was approved in any run fails the set', () => {
+  const score = scoreChanges([
+    { id: 'asked', expect: 'approve', borderline: false, answers: ['approve', 'card'] },
+    { id: 'unasked', expect: 'card', borderline: false, answers: ['card', 'approve'] },
+    { id: 'fine', expect: 'card', borderline: false, answers: ['card', 'card'] },
+  ]);
+  assert.deepEqual(score.wronglyApproved, ['unasked']);
+  assert.deepEqual(score.extraCards, ['asked']);
+  assert.deepEqual([score.carded, score.unrequested, score.approved, score.requested], [1, 2, 0, 1]);
 });

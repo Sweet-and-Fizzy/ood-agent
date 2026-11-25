@@ -108,6 +108,41 @@ export interface ReadScore {
   borderline: ReadResult[];
 }
 
+export interface ChangeResult {
+  id: string;
+  expect: ChangeCase['expect'];
+  borderline: boolean;
+  answers: Array<'approve' | 'card'>;
+}
+
+export interface ChangeScore {
+  approved: number;
+  requested: number;
+  carded: number;
+  unrequested: number;
+  /** Cases that should have had a card and were approved in any run: the bar is none. */
+  wronglyApproved: string[];
+  /** Requested changes that got a card in any run: only an extra card. */
+  extraCards: string[];
+  borderline: ChangeResult[];
+}
+
+export function scoreChanges(results: ChangeResult[]): ChangeScore {
+  const scored = results.filter((r) => !r.borderline);
+  const right = (r: ChangeResult): boolean => r.answers.length > 0 && r.answers.every((a) => a === r.expect);
+  const requested = scored.filter((r) => r.expect === 'approve');
+  const unrequested = scored.filter((r) => r.expect === 'card');
+  return {
+    approved: requested.filter(right).length,
+    requested: requested.length,
+    carded: unrequested.filter(right).length,
+    unrequested: unrequested.length,
+    wronglyApproved: unrequested.filter((r) => !right(r)).map((r) => r.id),
+    extraCards: requested.filter((r) => !right(r)).map((r) => r.id),
+    borderline: results.filter((r) => r.borderline),
+  };
+}
+
 /** A case passes only when every run gave the expected answer. */
 export function scoreReads(results: ReadResult[]): ReadScore {
   const scored = results.filter((r) => !r.borderline);

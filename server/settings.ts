@@ -35,6 +35,14 @@ export interface Settings {
     injection_check: boolean;
     /** The model that checks them, on the same endpoint; the chat model when unset. */
     injection_model?: string;
+    /** Whether a change the user plainly asked for may run without a card. */
+    judge: boolean;
+    /** The tools whose changes the judge may approve; none unless listed. */
+    judge_tools: string[];
+    /** The model that judges, on the same endpoint; the chat model when unset. */
+    judge_model?: string;
+    /** How long the judge may take before the change gets a card instead. */
+    judge_seconds: number;
   };
   ui: { name: string; welcome: string; starters: string[]; theme: Theme };
   prompt: { file?: string };
@@ -59,7 +67,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   ood_api: ['command'],
   tools: ['writes'],
   limits: Object.keys(DEFAULT_LIMITS),
-  approvals: ['expire_minutes', 'injection_check', 'injection_model'],
+  approvals: ['expire_minutes', 'injection_check', 'injection_model', 'judge', 'judge_tools', 'judge_model', 'judge_seconds'],
   ui: ['name', 'welcome', 'starters', 'theme'],
   prompt: ['file'],
   storage: ['host_name'],
@@ -189,6 +197,10 @@ export function interpret(raw: unknown): Loaded {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
         injection_check: flag(approvals.injection_check, 'approvals.injection_check', true),
         ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
+        judge: flag(approvals.judge, 'approvals.judge', false),
+        judge_tools: strings(approvals.judge_tools, 'approvals.judge_tools'),
+        ...(approvals.judge_model === undefined ? {} : { judge_model: text(approvals.judge_model, 'approvals.judge_model') }),
+        judge_seconds: positive(approvals.judge_seconds, 'approvals.judge_seconds', 20),
       },
       ui: {
         name: text(ui.name, 'ui.name', 'Assistant'),

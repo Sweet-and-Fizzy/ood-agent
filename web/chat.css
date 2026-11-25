@@ -414,6 +414,32 @@ textarea::placeholder {
   font-variant-numeric: tabular-nums;
 }
 
+.side-foot {
+  padding: var(--s-3) var(--s-3) var(--s-3);
+  border-top: 1px solid var(--border);
+  font-size: var(--t-sm);
+}
+
+.ask-every-time {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ask-every-time input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.ask-hint {
+  margin: var(--s-1) 0 0;
+  color: var(--muted);
+}
+
 .side-empty {
   padding: var(--s-4) var(--s-2);
   color: var(--muted);
@@ -509,6 +535,21 @@ ood-agent-thread:focus-visible {
 }
 
 /* Tool activity: one quiet line on a rail, opened for the detail. */
+
+.tool-auto {
+  display: flex;
+  align-items: center;
+  gap: var(--s-1);
+  margin: var(--s-1) 0 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.tool-auto svg {
+  width: 0.9rem;
+  height: 0.9rem;
+  flex: none;
+}
 
 .tool-wrap {
   display: flex;

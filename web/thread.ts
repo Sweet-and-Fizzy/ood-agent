@@ -221,7 +221,8 @@ export class AgentThread extends LitElement {
               </div>` : nothing}
           </div>
         </details>
-      </div>`;
+      </div>
+      ${tool.automatic ? html`<p class="tool-auto">${icon('check')}<span>${t('approved_automatically', { reason: tool.automatic })}</span></p>` : nothing}`;
   }
 
   private approval(interrupt: Interrupt) {

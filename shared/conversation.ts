@@ -105,6 +105,8 @@ export interface CallRecord {
   state: CallState;
   /** Set when the user approves; the call is still pending until it is claimed. */
   approved?: boolean;
+  /** Set when the site's judge approved the call without a card: its reason. */
+  automatic?: string;
   /** The id of the interrupt currently showing this call's card. */
   interruptId: string;
   runId: string;

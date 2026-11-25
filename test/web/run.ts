@@ -124,7 +124,7 @@ async function serve(h: Harness): Promise<{ server: Server; url: string }> {
   const app = createApp({
     base: BASE_PATH,
     publicDir: join(ROOT, 'public'),
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild, preferences: h.preferences },
   });
   const server = createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -566,6 +566,47 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
   });
 }
 
+// A site whose judge may let a change run without a card.
+async function automaticApprovals(browser: Browser): Promise<void> {
+  const h = await harness({ approvals: { judge: true, judge_tools: ['cancel_job'] } });
+  const { server, url } = await serve(h);
+  const { context, page, state } = await open(browser, url);
+  try {
+    await section('automatic approvals', async () => {
+      await page.locator('.starter, .welcome').first().waitFor();
+      const box = page.locator('.ask-every-time input');
+      await box.waitFor();
+      check('judge: the list offers "Ask me before every change", off by default', (await box.count()) === 1 && !(await box.isChecked()));
+
+      h.model.push(
+        { toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"22"}' }] },
+        { text: '{"approve": true, "reason": "The user asked to cancel job 22."}' },
+        { text: 'Job 22 is cancelled.' },
+      );
+      await ask(page, 'Cancel job 22.');
+      await page.locator('.tool-auto').waitFor();
+      await idle(page);
+      check('judge: a change the user asked for ran with no card', (await page.locator('.approval').count()) === 0 && h.calls().some((line) => line.includes('cancel_job')));
+      check('judge: the tool line says it was approved automatically, and why', ((await page.locator('.tool-auto').textContent()) ?? '').includes('Approved automatically: The user asked to cancel job 22.'));
+      await axe(page, 'after an automatic approval');
+
+      await box.check();
+      for (let i = 0; i < 100 && !h.preferences.read().askEveryTime; i++) await page.waitForTimeout(20);
+      check('judge: ticking the box saves the choice', h.preferences.read().askEveryTime);
+      h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"23"}' }] });
+      await ask(page, 'Cancel job 23.');
+      await page.locator('.approval').first().waitFor();
+      check('judge: with the box ticked, the same kind of change gets a card', (await page.locator('.approval').count()) >= 1);
+      check('judge: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    });
+  } finally {
+    await context.close().catch(() => {});
+    server.closeAllConnections();
+    server.close();
+    await h.close();
+  }
+}
+
 void (async () => {
   const h = await harness({
     ui: {
@@ -586,6 +627,7 @@ void (async () => {
     check('csp: the page has no inline script or style', !/<script(?![^>]*\bsrc=)[^>]*>|<style|\sstyle=/i.test(html));
     await fullPage(browser, h, url);
     await darkAndNarrow(browser, url);
+    await automaticApprovals(browser);
   } finally {
     await browser.close();
     server.closeAllConnections();

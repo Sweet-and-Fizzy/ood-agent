@@ -2,7 +2,7 @@
 // delete button per row. It owns only view state; changes are requested
 // from the parent through events:
 //
-//   oa-open { id }    oa-delete { id }    oa-hide-list
+//   oa-open { id }    oa-delete { id }    oa-hide-list    oa-ask-every-time { value }
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Summary } from './api.js';
@@ -13,17 +13,21 @@ export class AgentConversations extends LitElement {
   static override properties = {
     conversations: { attribute: false },
     current: { attribute: false },
+    askEveryTime: { attribute: false },
     query: { state: true },
   };
 
   declare conversations: Summary[];
   declare current: string | null;
+  /** The user's choice, or null when the site never lets a change run without asking. */
+  declare askEveryTime: boolean | null;
   declare query: string;
 
   constructor() {
     super();
     this.conversations = [];
     this.current = null;
+    this.askEveryTime = null;
     this.query = '';
   }
 
@@ -81,7 +85,16 @@ export class AgentConversations extends LitElement {
             <ul>${repeat(items, (c) => c.id, (c) => this.row(c))}</ul>
           </section>`)}
         ${groups.length === 0 ? html`<p class="side-empty">${query === '' ? t('no_conversations') : t('no_matches', { query })}</p>` : nothing}
-      </div>`;
+      </div>
+      ${this.askEveryTime === null ? nothing : html`
+        <div class="side-foot">
+          <label class="ask-every-time">
+            <input type="checkbox" .checked=${this.askEveryTime} aria-describedby="oa-ask-hint"
+                   @change=${(event: Event) => this.emit('oa-ask-every-time', { value: (event.target as HTMLInputElement).checked })}>
+            <span>${t('ask_every_time')}</span>
+          </label>
+          <p class="ask-hint" id="oa-ask-hint">${t('ask_every_time_hint')}</p>
+        </div>`}`;
   }
 
   private row(c: Summary) {

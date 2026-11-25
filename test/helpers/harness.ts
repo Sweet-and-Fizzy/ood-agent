@@ -11,6 +11,7 @@ import { Runner, readRunInput } from '../../server/agent/run.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret, type Settings } from '../../server/settings.js';
 import { Store } from '../../server/store/conversations.js';
+import { PreferenceStore } from '../../server/store/preferences.js';
 import { randomId } from '../../server/store/files.js';
 import { ToolChild } from '../../server/tools/child.js';
 import { startFakeModel, type FakeModel } from './fake-model.js';
@@ -19,6 +20,7 @@ import { fakeToolsCommand } from './fake-tools-command.js';
 export interface Harness {
   model: FakeModel;
   store: Store;
+  preferences: PreferenceStore;
   runner: Runner;
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
@@ -36,6 +38,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const model = await startFakeModel();
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
+  const preferences = new PreferenceStore(join(mkdtempSync(join(tmpdir(), 'ood-agent-prefs-')), 'preferences.json'));
   const approvals = { injection_check: false, ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
   const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides, approvals });
   if (!loaded.ok) throw new Error(loaded.reason);
@@ -47,6 +50,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000 }),
     startChild,
+    preferences,
     ...(now ? { now } : {}),
   });
   const id = store.create().id;
@@ -63,6 +67,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   return {
     model,
     store,
+    preferences,
     runner,
     settings,
     toolEnv,

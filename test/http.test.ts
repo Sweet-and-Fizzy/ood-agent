@@ -15,7 +15,7 @@ async function serve(h: Harness, heartbeatMs?: number): Promise<{ url: string; o
   const app = createApp({
     base: BASE,
     publicDir: '/nonexistent',
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild, preferences: h.preferences },
     ...(heartbeatMs ? { heartbeatMs } : {}),
   });
   const server = createServer(app);
@@ -88,6 +88,23 @@ test('requests another site could send are refused', async () => {
   const defaultPort = await post(threads, 'https://ondemand.example.edu', {}, { 'x-forwarded-host': 'ondemand.example.edu:443' });
   assert.equal(defaultPort.status, 201, 'a default port is ignored');
   assert.equal((await post(threads, origin, {}, { 'sec-fetch-site': 'same-site' })).status, 403);
+  server.close();
+  await h.close();
+});
+
+test('the user can choose to see every change, from this site only', async () => {
+  const h = await harness({ approvals: { judge: true, judge_tools: ['cancel_job'] } });
+  const { url, origin, server } = await serve(h);
+  const config = (await (await fetch(`${url}/api/config`)).json()) as { automaticApprovals: boolean };
+  assert.equal(config.automaticApprovals, true);
+  const put = (body: unknown, from = origin) => fetch(`${url}/api/preferences`, { method: 'PUT', headers: { origin: from, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.deepEqual(await (await fetch(`${url}/api/preferences`)).json(), { askEveryTime: false });
+  assert.equal((await put({ askEveryTime: true }, 'https://evil.example')).status, 403);
+  assert.equal((await put({ askEveryTime: 'yes' })).status, 400);
+  const saved = await put({ askEveryTime: true });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(await saved.json(), { askEveryTime: true });
+  assert.deepEqual(h.preferences.read(), { askEveryTime: true });
   server.close();
   await h.close();
 });
