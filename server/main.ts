@@ -3,7 +3,7 @@
 // and the reason goes to the log.
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Runner } from './agent/run.js';
+import { Runner, SHUTDOWN } from './agent/run.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
@@ -46,12 +46,17 @@ const server = createServer(app);
 server.requestTimeout = 0;
 server.listen(Number(process.env.PORT ?? 3000));
 
-// On Passenger's stop, turns still running are marked as cut off, and
-// writes still running are given time to finish and be saved.
+// On Passenger's stop, turns still running are stopped, so each saves what
+// it had written, marked interrupted; a turn that had written nothing gets a
+// note saying it was cut off. Writes still running are given time to finish
+// and be saved. Restart Web Server allows about a second, so the turns get
+// at most two before the note is written regardless.
 process.on('SIGTERM', () => {
   server.close();
-  const settled = appState.enabled
-    ? appState.runner.cutOff(app.activeRuns.keys()).then(() => appState.runner.settled())
-    : Promise.resolve();
-  void settled.finally(() => process.exit(0));
+  const stopping = async (): Promise<void> => {
+    if (!appState.enabled) return;
+    await appState.runner.cutOff(await app.stopTurns(SHUTDOWN, 2000));
+    await appState.runner.settled();
+  };
+  void stopping().finally(() => process.exit(0));
 });

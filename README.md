@@ -70,7 +70,7 @@ model:
 
 A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
 
-With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off, and the conversation says so in place of its answer.
+With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off: it keeps what it had written, marked as cut off, and a turn that had written nothing says so in place of its answer.
 
 Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
 

@@ -138,7 +138,10 @@ const ASSET_TYPES: Record<string, string> = {
   'app.css': 'text/css; charset=utf-8',
 };
 
-export function createApp(options: AppOptions): RequestListener & { activeRuns: Map<string, { runId: string; stop: AbortController }> } {
+export function createApp(options: AppOptions): RequestListener & {
+  activeRuns: Map<string, { runId: string; stop: AbortController }>;
+  stopTurns(reason: string, waitMs: number): Promise<string[]>;
+} {
   const base = options.base.replace(/\/+$/, '');
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const activeRuns = new Map<string, { runId: string; stop: AbortController }>();
@@ -341,5 +344,13 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       }
     })();
   };
-  return Object.assign(listener, { activeRuns });
+  /** Stops every running turn with this reason and waits, at most waitMs, for them to end. Returns their conversations. */
+  const stopTurns = async (reason: string, waitMs: number): Promise<string[]> => {
+    const running = [...activeRuns.entries()];
+    for (const [, active] of running) active.stop.abort(reason);
+    for (let waited = 0; waited < waitMs && running.some(([id]) => activeRuns.has(id)); waited += 50) await new Promise((r) => setTimeout(r, 50));
+    return running.map(([id]) => id);
+  };
+
+  return Object.assign(listener, { activeRuns, stopTurns });
 }

@@ -22,10 +22,11 @@ export interface AssistantMessage {
   toolCalls?: ToolCall[];
   /**
    * Set when the answer ended before the model finished it: 'stopped' by
-   * Stop or a closed connection, 'failed' by a model error or time limit.
+   * the user's Stop, 'failed' by a model error or time limit, 'interrupted'
+   * when the app itself stopped, as Passenger does when no page is open.
    * The content is what had arrived by then.
    */
-  incomplete?: 'stopped' | 'failed';
+  incomplete?: 'stopped' | 'failed' | 'interrupted';
   createdAt: string;
 }
 

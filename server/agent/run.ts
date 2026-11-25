@@ -39,6 +39,9 @@ class Stopped extends Error {}
 
 export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
 
+/** The reason a turn is stopped with when the app itself is stopping. */
+export const SHUTDOWN = 'ood-agent is stopping';
+
 export interface RunInput {
   threadId: string;
   runId: string;
@@ -274,6 +277,9 @@ export class Runner {
       [...ids].map((id) =>
         this.store
           .change(id, (c) => {
+            // A turn that saved what it had written already says it was interrupted.
+            const question = c.messages.map((m) => m.role).lastIndexOf('user');
+            if (c.messages.slice(question + 1).some((m) => m.role === 'assistant' && m.content.trim() !== '')) return;
             c.messages.push({ id: randomId(), role: 'assistant', content: CUT_OFF, createdAt: iso(this.now()) });
           })
           .catch(() => {}),
@@ -483,7 +489,7 @@ export class Runner {
         } catch (error) {
           // What the user already saw is kept, marked as cut short.
           if (streamed.trim() !== '') {
-            const incomplete = signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+            const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
             await save((c) => {
               c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
               c.turn.steps += 1;

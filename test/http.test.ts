@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
-import { CUT_OFF } from '../server/agent/run.js';
+import { CUT_OFF, SHUTDOWN } from '../server/agent/run.js';
 import { CSP, createApp } from '../server/http/app.js';
 import { randomId } from '../server/store/files.js';
 import { harness, type Harness } from './helpers/harness.js';
@@ -217,23 +217,33 @@ test('a silent model does not leave the stream silent', async () => {
   await h.close();
 });
 
-test('a turn cut off by the app stopping says so in place of its answer', async () => {
+test('when the app stops, a turn keeps what it had written, marked interrupted, and one that had written nothing gets a note', async () => {
   const h = await harness();
   const { url, origin, server } = await serve(h);
-  const thread = h.conversation();
-  h.model.push({ text: 'slow', hang: true });
-  const gone = new AbortController();
-  await post(`${url}/api/threads/${thread}/runs`, origin, { threadId: thread, runId: randomId(), ...message('go') }, {}, gone.signal);
-  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
-  gone.abort();
   const app = server.listeners('request')[0] as ReturnType<typeof createApp>;
-  await h.runner.cutOff(app.activeRuns.keys());
-  const saved = h.store.read(thread);
-  assert.equal(saved.messages.at(-1)?.role, 'assistant');
-  assert.equal(saved.messages.at(-1)?.content, CUT_OFF);
-  const stopped = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { runId: string };
-  await post(`${url}/api/threads/${thread}/runs/${stopped.runId}/cancel`, origin, {});
-  for (let i = 0; i < 100 && app.activeRuns.has(thread); i++) await new Promise((r) => setTimeout(r, 20));
+  const writing = h.conversation();
+  const silent = h.store.create().id;
+  const start = async (id: string, text: string): Promise<void> => {
+    const before = h.model.received.length;
+    h.model.push({ text, hang: true });
+    const gone = new AbortController();
+    await post(`${url}/api/threads/${id}/runs`, origin, { threadId: id, runId: randomId(), ...message('go') }, {}, gone.signal);
+    while (h.model.received.length === before) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50));
+    gone.abort();
+  };
+  await start(writing, 'Three paragraphs so far');
+  await start(silent, '');
+
+  // What SIGTERM does in server/main.ts.
+  await h.runner.cutOff(await app.stopTurns(SHUTDOWN, 2000));
+
+  const kept = h.store.read(writing).messages.at(-1)!;
+  assert.equal(kept.content, 'Three paragraphs so far');
+  assert.equal(kept.role === 'assistant' && kept.incomplete, 'interrupted');
+  assert.ok(!h.store.read(writing).messages.some((m) => m.content === CUT_OFF), 'no second note under the kept text');
+  assert.equal(h.store.read(silent).messages.at(-1)?.content, CUT_OFF);
+  assert.equal(app.activeRuns.size, 0);
   server.close();
   await h.close();
 });
