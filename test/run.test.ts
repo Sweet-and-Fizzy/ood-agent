@@ -237,3 +237,14 @@ test('a broken pipe during a write is unknown, not failed, and the next card say
   assert.match(next?.message ?? '', /may have gone through/);
   await h.close();
 });
+
+test('with the helper off, the model answers without tools and is told why', async () => {
+  const h = await harness();
+  h.toolEnv.FAKE_TOOLS_EXIT = '1';
+  h.model.push({ text: 'I cannot see your jobs right now.' });
+  const events = await h.say('list my jobs');
+  assert.equal(text(events), 'I cannot see your jobs right now.');
+  assert.deepEqual(h.model.received[0]?.tools, []);
+  assert.match(String(h.model.received[0]?.messages[0]?.content), /No tools are available/);
+  await h.close();
+});

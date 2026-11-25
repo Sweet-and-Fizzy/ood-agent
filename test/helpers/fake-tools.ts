@@ -1,12 +1,14 @@
-// A stand-in for ood-api's stdio helper. FAKE_TOOLS_HIDE=cancel_job leaves
-// that tool out, as a site that switched it off would. It appends "received <tool> <args>"
+// A stand-in for ood-api's stdio helper. It appends "received <tool> <args>"
 // and "finished <tool>" lines to the file named by FAKE_TOOLS_LOG, so a test
-// can tell which calls arrived and which completed.
+// can tell which calls arrived and which completed. FAKE_TOOLS_HIDE=cancel_job
+// leaves that tool out, as a site that switched it off would, and
+// FAKE_TOOLS_EXIT makes it exit at once, as a helper that cannot start would.
 import { appendFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
+if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
