@@ -83,6 +83,11 @@ test('requests another site could send are refused', async () => {
   assert.equal(form.status, 415);
   const forwarded = await post(threads, 'https://ondemand.example.edu', {}, { 'x-forwarded-host': 'ondemand.example.edu' });
   assert.equal(forwarded.status, 201, 'a forwarded host behind a proxy is accepted');
+  const forged = await post(threads, 'https://evil.example', {}, { 'x-forwarded-host': 'evil.example, ondemand.example.edu' });
+  assert.equal(forged.status, 403, 'only the last forwarded host counts');
+  const defaultPort = await post(threads, 'https://ondemand.example.edu', {}, { 'x-forwarded-host': 'ondemand.example.edu:443' });
+  assert.equal(defaultPort.status, 201, 'a default port is ignored');
+  assert.equal((await post(threads, origin, {}, { 'sec-fetch-site': 'same-site' })).status, 403);
   server.close();
   await h.close();
 });

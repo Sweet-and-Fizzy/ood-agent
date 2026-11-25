@@ -23,7 +23,7 @@ export const CSP = [
   "font-src 'self'",
   "base-uri 'none'",
   "form-action 'none'",
-  "frame-ancestors 'self'",
+  "frame-ancestors 'none'",
 ].join('; ');
 
 const HEARTBEAT_MS = 15_000;
@@ -63,29 +63,39 @@ function send(res: ServerResponse, status: number, body?: unknown, headers: Reco
   res.end(json);
 }
 
-function hostOf(value: string | undefined): string | undefined {
-  if (!value) return undefined;
+/** An http or https origin's host, with the scheme's default port left out. */
+function authorityOf(origin: string | undefined): string | undefined {
+  if (!origin) return undefined;
   try {
-    return new URL(value).host.toLowerCase();
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    return url.host.toLowerCase();
   } catch {
     return undefined;
   }
 }
 
+function withoutDefaultPort(host: string): string {
+  return host.trim().toLowerCase().replace(/:(80|443)$/, '');
+}
+
 /**
  * Refuses a request that a page on another site could have sent. Requests
- * that change something must carry an Origin naming this host, as the
- * browser or a proxy in front of it sees it.
+ * that change something must carry an Origin naming this host, as Host or
+ * the forwarded host gives it. Only the last forwarded host counts: each
+ * proxy appends the host it saw, so anything before the last may have come
+ * from the client. This is ood-api's rule, except that a missing Origin is
+ * refused, since every browser that runs the page sends one.
  */
 function checkSite(req: IncomingMessage, changes: boolean): void {
   const site = req.headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin' && site !== 'none') throw new HttpError(403, 'requests from other sites are refused');
+  const allowed = changes ? ['same-origin'] : ['same-origin', 'none'];
+  if (site !== undefined && !allowed.includes(site)) throw new HttpError(403, 'requests from other sites are refused');
   if (!changes) return;
-  const origin = hostOf(req.headers.origin);
+  const origin = authorityOf(req.headers.origin);
   if (!origin) throw new HttpError(403, 'requests without an Origin are refused');
-  const hosts = [req.headers.host, ...String(req.headers['x-forwarded-host'] ?? '').split(',')]
-    .map((h) => h?.trim().toLowerCase())
-    .filter((h): h is string => !!h);
+  const forwarded = String(req.headers['x-forwarded-host'] ?? '').split(',').at(-1);
+  const hosts = [req.headers.host, forwarded].filter((h): h is string => !!h && h.trim() !== '').map(withoutDefaultPort);
   if (!hosts.includes(origin)) throw new HttpError(403, 'requests from other sites are refused');
 }
 
