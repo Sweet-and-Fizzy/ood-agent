@@ -1100,6 +1100,24 @@ ood-agent-composer {
   margin-top: 0.125rem;
 }
 
+.approval-context {
+  font-size: var(--t-sm);
+}
+
+.approval-context p {
+  margin: 0;
+}
+
+.approval-context ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.approval-context code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .approval-decided {
   color: var(--fg);
   font-size: var(--t-sm);

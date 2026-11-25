@@ -41,6 +41,8 @@ export interface ToolMessage {
   role: 'tool';
   toolCallId: string;
   content: string;
+  /** The call never reached a tool: unknown, malformed, cut off, or refused by the agent. */
+  notRun?: true;
   createdAt: string;
 }
 

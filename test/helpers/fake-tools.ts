@@ -54,8 +54,8 @@ server.registerTool(
 );
 server.registerTool(
   'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('read_file', (args) => `contents of ${String(args.path)} up to ${String(args.max_size)}`),
+  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('read_file', (args) => (typeof args.text === 'string' ? args.text : `contents of ${String(args.path)} up to ${String(args.max_size)}`)),
 );
 
 server.connect(new StdioServerTransport()).catch((error) => {

@@ -42,6 +42,25 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   return items;
 }
 
+const SUMMARY_LIMIT = 300;
+
+/**
+ * A read's arguments as one short text: the path first when there is one,
+ * then every other key and value. Text past the limit is cut, and the cut
+ * says how much it left out.
+ */
+export function readSummary(args: Record<string, unknown>): string {
+  const { path, ...rest } = args;
+  const parts = [
+    ...(typeof path === 'string' ? [path] : path === undefined ? [] : [`path: ${JSON.stringify(path)}`]),
+    ...Object.entries(rest).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`),
+  ];
+  const text = parts.join(', ');
+  const chars = [...text];
+  if (chars.length <= SUMMARY_LIMIT) return text;
+  return `${chars.slice(0, SUMMARY_LIMIT).join('')}… (${chars.length - SUMMARY_LIMIT} more characters)`;
+}
+
 /** One argument's value as text: strings as they are, anything else as indented JSON. */
 export function argText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
