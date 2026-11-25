@@ -1,0 +1,42 @@
+import { html, type TemplateResult } from 'lit';
+import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
+
+export type IconName =
+  | 'plus' | 'close' | 'list' | 'back' | 'search' | 'send' | 'stop' | 'copy' | 'check'
+  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock';
+
+// 16px line icons, drawn here so no icon font or sprite is needed. All are
+// decorative: whatever an icon means is also said in text or a label.
+// The strings are constants of this file, never data.
+const F = 'fill="currentColor" stroke="none"';
+const PATHS: Record<IconName, string> = {
+  plus: '<path d="M8 3v10M3 8h10"/>',
+  close: '<path d="M4 4l8 8M12 4l-8 8"/>',
+  list: '<path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>',
+  back: '<path d="M10 3.5L5.5 8l4.5 4.5"/>',
+  search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.2 10.2L13.5 13.5"/>',
+  send: '<path d="M8 13V3.2M3.8 7.2L8 3l4.2 4.2"/>',
+  stop: `<rect x="4" y="4" width="8" height="8" rx="1.5" ${F}/>`,
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>',
+  check: '<path d="M3 8.6l3.1 3.1L13 4.8"/>',
+  trash: '<path d="M2.8 4.5h10.4M6.4 4.5V2.6h3.2v1.9M4.3 4.5l.6 8.9h6.2l.6-8.9"/>',
+  chevron: '<path d="M6 4l4 4-4 4"/>',
+  info: '<circle cx="8" cy="8" r="5.75"/><path d="M8 7.3v3.4M8 5.2v.1"/>',
+  alert: '<path d="M8 2.6l5.8 10.2H2.2zM8 6.6v2.9M8 11.2v.1"/>',
+  prompt: '<path d="M3 4.5L6.5 8 3 11.5M8.5 12H13"/>',
+  clock: '<circle cx="8" cy="8" r="5.75"/><path d="M8 4.8V8l2.2 1.4"/>',
+};
+
+function markup(name: IconName): string {
+  return `<svg class="ic" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${PATHS[name]}</svg>`;
+}
+
+// For Lit templates.
+export const icon = (name: IconName): TemplateResult => html`${unsafeSVG(markup(name))}`;
+
+// For DOM built by hand (the markdown renderer).
+export function iconNode(name: IconName): Node {
+  const template = document.createElement('template');
+  template.innerHTML = markup(name);
+  return template.content.firstChild as Node;
+}

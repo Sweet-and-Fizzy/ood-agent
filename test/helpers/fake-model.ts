@@ -1,0 +1,135 @@
+// A scripted chat completions server. Each request takes the next step of the
+// script and streams it back. It refuses a history that chat completions
+// would refuse, such as a tool call with no tool message after it.
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+export interface ScriptedCall {
+  name: string;
+  arguments: string;
+  /** Sent as the call's id; defaults to call_0 for every call, as the campus model does. */
+  id?: string;
+}
+
+export interface Step {
+  text?: string;
+  /** Sent inside <think> tags before the text. */
+  think?: string;
+  /** Sent in a separate reasoning field, as some servers do. */
+  reasoning?: string;
+  toolCalls?: ScriptedCall[];
+  finish?: 'stop' | 'tool_calls' | 'length';
+  /** Waits this long before the first byte. */
+  delayMs?: number;
+  /** Answers with this HTTP status and no stream. */
+  status?: number;
+  /** Sends the text and then never ends, until the client goes away. */
+  hang?: boolean;
+}
+
+export interface Received {
+  messages: Array<Record<string, unknown>>;
+  tools: string[];
+  authorization: string | undefined;
+  aborted: boolean;
+}
+
+export interface FakeModel {
+  url: string;
+  received: Received[];
+  push(...steps: Step[]): void;
+  close(): Promise<void>;
+}
+
+function historyProblem(messages: Array<Record<string, unknown>>): string | undefined {
+  let waiting: string[] = [];
+  for (const message of messages) {
+    if (message.role === 'tool') {
+      const id = String(message.tool_call_id);
+      if (!waiting.includes(id)) return `tool message for ${id} answers no call`;
+      waiting = waiting.filter((w) => w !== id);
+      continue;
+    }
+    if (waiting.length > 0) return `tool calls ${waiting.join(', ')} have no tool message`;
+    const calls = message.tool_calls as Array<{ id: string }> | undefined;
+    if (message.role === 'assistant' && calls && calls.length > 0) {
+      const ids = calls.map((c) => c.id);
+      if (new Set(ids).size !== ids.length) return 'an assistant message repeats a tool call id';
+      waiting = ids;
+    }
+  }
+  if (waiting.length > 0) return `tool calls ${waiting.join(', ')} have no tool message`;
+  return undefined;
+}
+
+function pieces(text: string, size = 7): string[] {
+  const out: string[] = [];
+  for (let at = 0; at < text.length; at += size) out.push(text.slice(at, at + size));
+  return out;
+}
+
+async function body(request: IncomingMessage): Promise<string> {
+  const parts: Buffer[] = [];
+  for await (const part of request) parts.push(part as Buffer);
+  return Buffer.concat(parts).toString('utf8');
+}
+
+export async function startFakeModel(): Promise<FakeModel> {
+  const script: Step[] = [];
+  const received: Received[] = [];
+  const server: Server = createServer((request, response) => {
+    void (async () => {
+      const raw = JSON.parse(await body(request)) as { messages: Array<Record<string, unknown>>; tools?: Array<{ function: { name: string } }> };
+      const record: Received = {
+        messages: raw.messages,
+        tools: (raw.tools ?? []).map((t) => t.function.name),
+        authorization: request.headers.authorization,
+        aborted: false,
+      };
+      received.push(record);
+      response.on('close', () => {
+        if (!response.writableFinished) record.aborted = true;
+      });
+      const problem = historyProblem(raw.messages);
+      if (problem) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: problem } }));
+        return;
+      }
+      const step = script.shift() ?? { text: 'no step scripted' };
+      if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
+      if (step.status) {
+        response.writeHead(step.status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: 'scripted failure' } }));
+        return;
+      }
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const send = (delta: Record<string, unknown>, finish: string | null = null): void => {
+        response.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'fake', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+      };
+      send({ role: 'assistant' });
+      if (step.reasoning) send({ reasoning_content: step.reasoning });
+      const visible = (step.think ? `<think>${step.think}</think>\n\n` : '') + (step.text ?? '');
+      for (const piece of pieces(visible)) send({ content: piece });
+      if (step.hang) return;
+      (step.toolCalls ?? []).forEach((call, index) => {
+        send({ tool_calls: [{ index, id: call.id ?? 'call_0', type: 'function', function: { name: call.name, arguments: '' } }] });
+        for (const piece of pieces(call.arguments, 5)) send({ tool_calls: [{ index, function: { arguments: piece } }] });
+      });
+      send({}, step.finish ?? (step.toolCalls?.length ? 'tool_calls' : 'stop'));
+      response.end('data: [DONE]\n\n');
+    })();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    url: `http://127.0.0.1:${port}/v1`,
+    received,
+    push: (...steps) => script.push(...steps),
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(() => resolve());
+      }),
+  };
+}

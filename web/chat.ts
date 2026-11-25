@@ -1,0 +1,636 @@
+// <ood-agent-chat>: the full-page assistant. It owns the one shadow root,
+// the stylesheet and all state; the inner elements render into this shadow
+// root, so ids, focus and the stylesheet live in a single scope.
+import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
+import styles from './chat.css';
+import { ApiError, api, newId, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
+import type { AgentComposer } from './composer.js';
+import './composer.js';
+import type { AgentConversations } from './conversations.js';
+import './conversations.js';
+import { icon } from './icons.js';
+import { t } from './strings.js';
+import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
+import type { AgentThread } from './thread.js';
+import './thread.js';
+import { itemsFrom, type Item } from './view.js';
+
+const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface Run {
+  threadId: string;
+  runId: string;
+  controller: AbortController;
+  finished: boolean;
+  stopping: boolean;
+}
+
+export class AgentChat extends LitElement {
+  static override styles = unsafeCSS(styles);
+
+  static override properties = {
+    config: { state: true },
+    conversations: { state: true },
+    currentId: { state: true },
+    items: { state: true },
+    approvals: { state: true },
+    decisions: { state: true },
+    calls: { state: true },
+    loading: { state: true },
+    busy: { state: true },
+    streamingId: { state: true },
+    status: { state: true },
+    error: { state: true },
+    notice: { state: true },
+    said: { state: true },
+    deleting: { state: true },
+    copiedId: { state: true },
+    listOpen: { state: true },
+    stopped: { state: true },
+  };
+
+  declare config: Config | null;
+  declare conversations: Summary[];
+  /** null is a conversation not yet created. */
+  declare currentId: string | null;
+  declare items: Item[];
+  declare approvals: Interrupt[];
+  declare decisions: Map<string, boolean>;
+  declare calls: CallView[];
+  declare loading: boolean;
+  declare busy: boolean;
+  declare streamingId: string | null;
+  declare status: string;
+  declare error: string;
+  declare notice: string;
+  declare said: string;
+  declare deleting: Summary | null;
+  declare copiedId: string | null;
+  declare listOpen: boolean;
+  /** The last run was stopped before its answer finished. */
+  declare stopped: boolean;
+
+  /** How often the conversation is read again while a change runs or another tab is answering. */
+  pollMs = 10_000;
+  private run: Run | null = null;
+  private answering = false;
+  private poll: ReturnType<typeof setTimeout> | null = null;
+  private schemeQuery = matchMedia('(prefers-color-scheme: dark)');
+  private readonly retheme = (): void => this.applyTheme();
+
+  constructor() {
+    super();
+    this.config = null;
+    this.conversations = [];
+    this.currentId = null;
+    this.items = [];
+    this.approvals = [];
+    this.decisions = new Map();
+    this.calls = [];
+    this.loading = false;
+    this.busy = false;
+    this.streamingId = null;
+    this.status = '';
+    this.error = '';
+    this.notice = '';
+    this.said = '';
+    this.deleting = null;
+    this.copiedId = null;
+    this.listOpen = false;
+    this.stopped = false;
+  }
+
+  override connectedCallback(): void {
+    super.connectedCallback();
+    this.schemeQuery.addEventListener('change', this.retheme);
+    void this.load();
+  }
+
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    this.schemeQuery.removeEventListener('change', this.retheme);
+    this.stopPolling();
+    this.run?.controller.abort();
+  }
+
+  protected override firstUpdated(): void {
+    this.applyTheme();
+  }
+
+  protected override updated(changed: PropertyValues<this>): void {
+    if (changed.has('config')) this.applyTheme();
+  }
+
+  // -- theme --------------------------------------------------------------
+
+  // The stylesheet resolves every token by itself. What is decided here is
+  // what CSS cannot know: whether the site's background is light or dark,
+  // and whether the colours in use have enough contrast where they are used.
+  // Everything is set through the CSS object model, which the page's CSP allows.
+  private applyTheme(): void {
+    const root = this.find<HTMLElement>('.oa');
+    const probe = root?.querySelector<HTMLElement>('.probe');
+    if (!root || !probe) return;
+    const read = (token: string): Rgb => {
+      probe.style.color = `var(${token})`;
+      return toRgb(getComputedStyle(probe).color);
+    };
+    for (const token of [...GUARDED, '--theme-accent', '--theme-bg', '--theme-fg']) root.style.removeProperty(token);
+
+    const theme = this.config?.theme ?? {};
+    const valid = (value: string | undefined): value is string => typeof value === 'string' && CSS.supports('color', value);
+    let scheme: 'light' | 'dark' = this.schemeQuery.matches ? 'dark' : 'light';
+    if (valid(theme.background)) {
+      const background = toRgb(theme.background);
+      const text = valid(theme.text) ? toRgb(theme.text) : null;
+      if (text && contrast(text, background) < 4.5) {
+        console.warn('ood-agent: the site theme\'s text and background colours have too little contrast; using the built-in palette.');
+      } else {
+        scheme = luminance(background) < 0.2 ? 'dark' : 'light';
+        root.style.setProperty('--theme-bg', theme.background);
+        if (theme.text) root.style.setProperty('--theme-fg', theme.text);
+      }
+    } else if (valid(theme.text)) {
+      root.style.setProperty('--theme-fg', theme.text);
+    }
+    if (valid(theme.accent)) root.style.setProperty('--theme-accent', theme.accent);
+    root.dataset.scheme = scheme;
+
+    const fg = read('--fg');
+    const [bg, sunken, hover, warnBg, dangerBg] = ['--bg', '--sunken', '--hover', '--warn-bg', '--danger-bg'].map(read) as [Rgb, Rgb, Rgb, Rgb, Rgb];
+    const guard = (token: string, backgrounds: Rgb[]): void => {
+      const fixed = readable(read(token), backgrounds, fg);
+      if (fixed !== null) root.style.setProperty(token, css(fixed));
+    };
+    guard('--muted', [bg, sunken, hover, warnBg]);
+    guard('--accent-text', [bg, sunken, hover]);
+    guard('--danger-fg', [bg, dangerBg]);
+    guard('--warn-fg', [warnBg]);
+    guard('--ok-fg', [bg]);
+    root.style.setProperty('--accent-contrast', onFill(read('--accent')));
+    root.style.setProperty('--danger-contrast', onFill(read('--danger-solid')));
+  }
+
+  // -- small helpers ------------------------------------------------------
+
+  private find<T extends Element = HTMLElement>(selector: string): T | null {
+    return this.renderRoot.querySelector<T>(selector);
+  }
+
+  private get thread(): AgentThread | null {
+    return this.find<AgentThread>('ood-agent-thread');
+  }
+
+  private get composer(): AgentComposer | null {
+    return this.find<AgentComposer>('ood-agent-composer');
+  }
+
+  private get list(): AgentConversations | null {
+    return this.find<AgentConversations>('ood-agent-conversations');
+  }
+
+  /** Says text to screen reader users without moving focus. */
+  private say(text: string): void {
+    this.said = text;
+  }
+
+  /** Items are changed in place while a run streams; a new array renders them again. */
+  private touch(): void {
+    this.items = [...this.items];
+  }
+
+  private get narrow(): boolean {
+    const toggle = this.find('.list-toggle');
+    return toggle !== null && getComputedStyle(toggle).display !== 'none';
+  }
+
+  private async focusComposer(): Promise<void> {
+    await this.updateComplete;
+    this.composer?.focusInput();
+  }
+
+  // -- loading ------------------------------------------------------------
+
+  private async load(): Promise<void> {
+    try {
+      this.config = await api.config();
+      if (this.config.enabled) this.conversations = await api.threads();
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  private async refreshList(): Promise<void> {
+    try {
+      this.conversations = await api.threads();
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  private apply(view: Thread): void {
+    this.calls = view.calls;
+    this.items = itemsFrom(view.messages, view.calls);
+    this.approvals = view.approvals;
+    const ids = new Set(view.approvals.map((a) => a.id));
+    this.decisions = new Map([...this.decisions].filter(([id]) => ids.has(id)));
+    this.answering = view.answering;
+    this.schedulePoll();
+  }
+
+  private stopPolling(): void {
+    if (this.poll !== null) clearTimeout(this.poll);
+    this.poll = null;
+  }
+
+  // While a change is still running, or another tab is answering, the
+  // conversation is read again until that settles.
+  private schedulePoll(): void {
+    this.stopPolling();
+    if (this.run !== null || this.currentId === null) return;
+    if (!this.calls.some((c) => c.running) && !this.answering) return;
+    const id = this.currentId;
+    this.poll = setTimeout(() => {
+      this.poll = null;
+      if (this.currentId === id && this.run === null) void this.reload();
+    }, this.pollMs);
+  }
+
+  private async reload(): Promise<void> {
+    const id = this.currentId;
+    if (id === null) return;
+    try {
+      const view = await api.thread(id);
+      if (this.currentId === id) this.apply(view);
+    } catch (error) {
+      if (this.currentId === id) this.error = (error as Error).message;
+    }
+  }
+
+  private reset(id: string | null): void {
+    this.abandon();
+    this.stopPolling();
+    this.currentId = id;
+    this.items = [];
+    this.approvals = [];
+    this.decisions = new Map();
+    this.calls = [];
+    this.error = '';
+    this.notice = '';
+    this.stopped = false;
+    this.answering = false;
+  }
+
+  private newConversation(): void {
+    this.reset(null);
+    this.listOpen = false;
+    void this.focusComposer();
+  }
+
+  private async openConversation(id: string): Promise<void> {
+    const fromList = this.listOpen && this.narrow;
+    this.reset(id);
+    this.loading = true;
+    await this.reload();
+    this.loading = false;
+    // On a narrow page the list gives way to the thread. On a wide one focus
+    // stays in the list, so moving through it is not interrupted.
+    this.listOpen = false;
+    await this.updateComplete;
+    this.thread?.scrollToEnd(true);
+    if (fromList) this.thread?.focus();
+  }
+
+  // -- deleting -----------------------------------------------------------
+
+  private async askDelete(id: string): Promise<void> {
+    this.deleting = this.conversations.find((c) => c.id === id) ?? null;
+    await this.updateComplete;
+    const dialog = this.find<HTMLDialogElement>('dialog');
+    if (!dialog) return;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+  }
+
+  private async deleteAnswered(): Promise<void> {
+    const dialog = this.find<HTMLDialogElement>('dialog');
+    const conversation = this.deleting;
+    if (dialog?.returnValue !== 'delete' || !conversation) {
+      this.list?.focusRow(conversation?.id ?? null);
+      return;
+    }
+    try {
+      await api.remove(conversation.id);
+      if (this.currentId === conversation.id) this.reset(null);
+      await this.refreshList();
+      this.say(t('deleted'));
+    } catch (error) {
+      this.error = error instanceof ApiError && error.status === 409 ? t('delete_refused') : (error as Error).message;
+    }
+    this.find<HTMLElement>('.new')?.focus();
+  }
+
+  // -- runs ---------------------------------------------------------------
+
+  private async send(text: string): Promise<void> {
+    if (this.run !== null) return;
+    this.error = '';
+    this.notice = '';
+    try {
+      if (this.currentId === null) {
+        const created = await api.create();
+        this.conversations = [created, ...this.conversations];
+        this.currentId = created.id;
+      }
+    } catch (error) {
+      this.error = (error as Error).message;
+      this.composer?.setValue(text);
+      return;
+    }
+    // Cards still waiting are answered "not now"; the server raises them
+    // again when this run ends.
+    const resume: Answer[] = this.approvals.map((a) => ({ interruptId: a.id, status: 'cancelled' }));
+    const message = { id: newId(), content: text };
+    this.items = [...this.items, { kind: 'user', id: message.id, text }];
+    this.approvals = [];
+    this.decisions = new Map();
+    const accepted = await this.stream({ message, resume });
+    if (!accepted) {
+      this.items = this.items.filter((item) => item.id !== message.id);
+      if (this.composer && this.composer.value === '') this.composer.setValue(text);
+    }
+  }
+
+  /**
+   * Records a decision on one card. The answers go to the server together,
+   * once every waiting card has one, since a run must answer them all.
+   */
+  private async decide(interrupt: Interrupt, approve: boolean | null): Promise<void> {
+    if (this.run !== null) return;
+    const decisions = new Map(this.decisions);
+    if (approve === null) decisions.delete(interrupt.id);
+    else decisions.set(interrupt.id, approve);
+    this.decisions = decisions;
+    await this.updateComplete;
+    await this.thread?.updateComplete;
+
+    if (approve === null) {
+      this.find<HTMLElement>(`.approval[data-interrupt="${interrupt.id}"] [data-answer="reject"]`)?.focus();
+      return;
+    }
+    const next = this.thread?.firstReject();
+    if (next) {
+      next.focus();
+      return;
+    }
+    const resume: Answer[] = this.approvals.map((a) => ({ interruptId: a.id, status: 'resolved', payload: { approve: decisions.get(a.id) === true } }));
+    void this.focusComposer();
+    await this.stream({ resume });
+  }
+
+  /** Runs one event stream into the thread. Resolves to whether the server accepted it. */
+  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[] }): Promise<boolean> {
+    const threadId = this.currentId;
+    if (threadId === null) return false;
+    this.stopPolling();
+    const run: Run = { threadId, runId: newId(), controller: new AbortController(), finished: false, stopping: false };
+    this.run = run;
+    this.busy = true;
+    this.status = t('thinking');
+    this.stopped = false;
+    this.say(t('thinking'));
+    let accepted = true;
+    let newCards = false;
+
+    const onEvent = (event: AgEvent): void => {
+      if (this.run !== run) return;
+      this.handle(event, run, () => {
+        newCards = true;
+      });
+    };
+
+    try {
+      await api.run(threadId, run.runId, input, run.controller.signal, onEvent);
+      if (!run.finished && this.run === run) this.error = t('connection_closed');
+    } catch (error) {
+      if (error instanceof ApiError) {
+        accepted = false;
+        if (error.status === 409) this.notice = t('still_answering');
+        else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
+        else this.error = error.message;
+      } else if ((error as Error).name !== 'AbortError' && this.run === run) {
+        this.error = (error as Error).message;
+      }
+    }
+
+    if (this.run === run) {
+      this.run = null;
+      this.busy = false;
+      this.status = '';
+      this.streamingId = null;
+    }
+    await this.reload();
+    void this.refreshList();
+    await this.updateComplete;
+    if (newCards) {
+      await this.thread?.updateComplete;
+      this.thread?.firstReject()?.focus();
+    }
+    return accepted;
+  }
+
+  private assistantItem(id: string): Extract<Item, { kind: 'assistant' }> {
+    const found = this.items.find((item): item is Extract<Item, { kind: 'assistant' }> => item.kind === 'assistant' && item.id === id);
+    if (found) return found;
+    const item: Extract<Item, { kind: 'assistant' }> = { kind: 'assistant', id, text: '', tools: [] };
+    this.items.push(item);
+    return item;
+  }
+
+  private findTool(id: string | undefined) {
+    for (const item of this.items) if (item.kind === 'assistant') for (const tool of item.tools) if (tool.id === id) return tool;
+    return undefined;
+  }
+
+  private handle(event: AgEvent, run: Run, cardsRaised: () => void): void {
+    switch (event.type) {
+      case 'MESSAGES_SNAPSHOT':
+        this.items = itemsFrom(event.messages ?? [], this.calls);
+        break;
+      case 'TEXT_MESSAGE_START':
+        if (event.messageId) {
+          this.assistantItem(event.messageId);
+          this.streamingId = event.messageId;
+          this.status = '';
+          this.touch();
+        }
+        break;
+      case 'TEXT_MESSAGE_CONTENT':
+        if (event.messageId) {
+          this.assistantItem(event.messageId).text += event.delta ?? '';
+          this.touch();
+        }
+        break;
+      case 'TEXT_MESSAGE_END':
+        this.streamingId = null;
+        this.touch();
+        break;
+      case 'TOOL_CALL_START': {
+        const parent = this.assistantItem(event.parentMessageId ?? newId());
+        parent.tools.push({ id: event.toolCallId ?? '', name: event.toolCallName ?? '', args: '', status: 'running' });
+        this.touch();
+        break;
+      }
+      case 'TOOL_CALL_ARGS': {
+        const tool = this.findTool(event.toolCallId);
+        if (tool) tool.args += event.delta ?? '';
+        this.touch();
+        break;
+      }
+      case 'TOOL_CALL_RESULT': {
+        const tool = this.findTool(event.toolCallId);
+        if (tool) {
+          tool.result = event.content ?? '';
+          tool.status = tool.result.startsWith('Error:') ? 'failed' : 'done';
+        }
+        this.touch();
+        break;
+      }
+      case 'STEP_STARTED':
+        this.status = event.metadata?.label ? `${event.metadata.label}…` : t('thinking');
+        this.say(this.status);
+        break;
+      case 'STEP_FINISHED':
+        this.status = t('thinking');
+        break;
+      case 'RUN_FINISHED': {
+        run.finished = true;
+        const outcome = event.outcome;
+        if (outcome?.type === 'interrupt' && outcome.interrupts?.length) {
+          this.approvals = outcome.interrupts;
+          this.decisions = new Map();
+          cardsRaised();
+          const first = outcome.interrupts[0]?.metadata;
+          this.say(t('approval_needed', { summary: first?.title ?? first?.tool ?? '' }));
+        } else if (outcome?.type === 'cancelled') {
+          this.stopped = true;
+          this.say(t('stopped_announce'));
+        } else {
+          const last = [...this.items].reverse().find((item) => item.kind === 'assistant');
+          if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: last.text.trim() }));
+        }
+        break;
+      }
+      case 'RUN_ERROR':
+        run.finished = true;
+        this.error = event.message ?? t('connection_closed');
+        break;
+    }
+  }
+
+  // Stop asks the server to end the run; the stream then ends with a
+  // cancelled outcome. If it does not end promptly the connection is closed,
+  // which the server also treats as Stop.
+  private async stop(): Promise<void> {
+    const run = this.run;
+    if (run === null || run.stopping) return;
+    run.stopping = true;
+    try {
+      await api.cancel(run.threadId, run.runId);
+    } catch {
+      // The connection is closed below either way.
+    }
+    for (let waited = 0; waited < 2000 && this.run === run; waited += 50) await sleep(50);
+    if (this.run === run) run.controller.abort();
+  }
+
+  /** Leaves a running answer when the conversation it belongs to is going away. */
+  private abandon(): void {
+    const run = this.run;
+    if (run === null) return;
+    this.run = null;
+    this.busy = false;
+    this.status = '';
+    this.streamingId = null;
+    void api.cancel(run.threadId, run.runId).catch(() => {}).then(() => run.controller.abort());
+  }
+
+  private async copyItem(item: Item): Promise<void> {
+    await navigator.clipboard.writeText(item.text.trim());
+    this.copiedId = item.id;
+    this.say(t('copied'));
+    setTimeout(() => {
+      if (this.copiedId === item.id) this.copiedId = null;
+    }, 2000);
+  }
+
+  // -- narrow layout --------------------------------------------------------
+
+  private async toggleList(open = !this.listOpen): Promise<void> {
+    this.listOpen = open;
+    await this.updateComplete;
+    if (open) this.list?.focusFirst();
+    else this.find<HTMLElement>('.list-toggle')?.focus();
+  }
+
+  private onKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || event.defaultPrevented || this.find<HTMLDialogElement>('dialog')?.open) return;
+    if (this.listOpen && this.narrow) void this.toggleList(false);
+  }
+
+  override render() {
+    const name = this.config?.name || t('title');
+    const current = this.conversations.find((c) => c.id === this.currentId);
+    const enabled = this.config?.enabled !== false;
+    return html`
+      <div class="oa" data-mode="page" ?data-list-open=${this.listOpen} @keydown=${this.onKeydown}>
+        <span class="probe" hidden></span>
+        <div class="panel">
+          <ood-agent-conversations class="side" aria-labelledby="oa-list-title" role="navigation"
+            .conversations=${this.conversations} .current=${this.currentId}
+            @oa-open=${(event: CustomEvent<{ id: string }>) => this.openConversation(event.detail.id)}
+            @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
+            @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
+          <main class="main">
+            <div class="bar">
+              <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
+                      aria-expanded=${String(this.listOpen)} @click=${() => this.toggleList(true)}>${icon('list')}</button>
+              <h1 id="oa-title">
+                <span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}
+              </h1>
+              <button type="button" class="btn new" aria-label=${t('new_conversation')} title=${t('new_conversation')} @click=${this.newConversation}>
+                ${icon('plus')}<span class="new-label" aria-hidden="true">${t('new_conversation')}</span>
+              </button>
+            </div>
+            <ood-agent-thread
+              .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
+              .loading=${this.loading} .busy=${this.busy} .streamingId=${this.streamingId} .status=${this.status}
+              .error=${this.error} .notice=${this.notice} .changeRunning=${this.calls.some((c) => c.running)}
+              .stopped=${this.stopped} .copiedId=${this.copiedId}
+              @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
+              @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
+              @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
+              @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
+            ${enabled ? html`
+              <ood-agent-composer .busy=${this.busy} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
+                @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
+              <p class="off" role="status">${this.config?.notice ?? ''}</p>`}
+          </main>
+        </div>
+        <div class="vh live" aria-live="polite">${this.said}</div>
+        <dialog class="confirm" aria-labelledby="oa-confirm-title" @close=${this.deleteAnswered}>
+          <form method="dialog">
+            <h3 id="oa-confirm-title">${t('confirm_delete_title')}</h3>
+            <p>${t('confirm_delete_body', { title: this.deleting?.title ?? '' })}</p>
+            <div class="confirm-actions">
+              <button type="submit" class="btn" value="cancel" autofocus>${t('cancel')}</button>
+              <button type="submit" class="btn danger" value="delete">${t('delete')}</button>
+            </div>
+          </form>
+        </dialog>
+      </div>`;
+  }
+}
+
+if (!customElements.get('ood-agent-chat')) customElements.define('ood-agent-chat', AgentChat);

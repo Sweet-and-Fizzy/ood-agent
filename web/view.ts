@@ -1,0 +1,66 @@
+// How stored and streamed messages become what the thread shows.
+import type { CallView, Message } from './api.js';
+
+export interface ToolView {
+  id: string;
+  name: string;
+  /** The arguments as JSON text, as the model sent them. */
+  args: string;
+  result?: string;
+  /** running, done, failed, or a write's state: pending, claimed, unknown, declined, expired, superseded, stopped. */
+  status: string;
+}
+
+export type Item =
+  | { kind: 'user'; id: string; text: string }
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[] };
+
+/** A tool line's status from its result and, for a write, its call record. */
+export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {
+  const call = calls.find((c) => c.id === tool.id);
+  if (call) return call.state === 'claimed' && !call.running ? 'unknown' : call.state;
+  if (tool.result === undefined) return live ? 'running' : 'done';
+  return tool.result.startsWith('Error:') ? 'failed' : 'done';
+}
+
+export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
+  const items: Item[] = [];
+  const tools = new Map<string, ToolView>();
+  for (const message of messages) {
+    if (message.role === 'user') items.push({ kind: 'user', id: message.id, text: message.content });
+    else if (message.role === 'assistant') {
+      const views = (message.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, args: c.function.arguments, status: 'done' }));
+      for (const view of views) tools.set(view.id, view);
+      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views });
+    } else {
+      const tool = tools.get(message.toolCallId);
+      if (tool) tool.result = message.content;
+    }
+  }
+  for (const tool of tools.values()) tool.status = toolStatus(tool, calls, false);
+  return items;
+}
+
+/** One argument's value as text: strings as they are, anything else as indented JSON. */
+export function argText(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}
+
+// Control characters other than line breaks and tabs, and characters that
+// change text direction or hide themselves.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/;
+
+/** Splits text into plain runs and the hidden characters between them, named by code point. */
+export function revealHidden(text: string): Array<string | { code: string }> {
+  const parts: Array<string | { code: string }> = [];
+  let run = '';
+  for (const char of text) {
+    if (HIDDEN.test(char)) {
+      if (run !== '') parts.push(run);
+      run = '';
+      parts.push({ code: `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}` });
+    } else run += char;
+  }
+  if (run !== '') parts.push(run);
+  return parts;
+}

@@ -1,0 +1,11 @@
+/* The page around the element: it fills the window. */
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+ood-agent-chat {
+  display: block;
+  height: 100%;
+}

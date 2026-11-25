@@ -1,0 +1,329 @@
+// The HTTP side: the page, the conversation endpoints and the run stream.
+// Mounted under PASSENGER_BASE_URI. Every request that changes something
+// must come from a page on the portal's own origin, with a JSON body.
+import { readFileSync } from 'node:fs';
+import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
+import { join } from 'node:path';
+import type { BaseEvent } from '@ag-ui/core';
+import { Emitter } from '../agent/emitter.js';
+import { aguiMessages } from '../agent/history.js';
+import { Refusal, readRunInput, type Runner } from '../agent/run.js';
+import type { Settings } from '../settings.js';
+import { NotFound, isConversationId, type Store } from '../store/conversations.js';
+import { LockTimeout } from '../store/locks.js';
+import type { ToolChild } from '../tools/child.js';
+import { displayName } from '../tools/names.js';
+
+export const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self'",
+  "connect-src 'self'",
+  "img-src 'self'",
+  "font-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const HEARTBEAT_MS = 15_000;
+const MAX_BODY_BYTES = 256 * 1024;
+const PROBE_TTL_MS = 60_000;
+
+export type AppState =
+  | { enabled: true; settings: Settings; store: Store; runner: Runner; probe: () => Promise<ToolChild> }
+  | { enabled: false; reason: string };
+
+export interface AppOptions {
+  /** PASSENGER_BASE_URI, such as /pun/sys/ood-agent. */
+  base: string;
+  /** The directory holding the built page files. */
+  publicDir: string;
+  state: AppState;
+  heartbeatMs?: number;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+function send(res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}): void {
+  if (body === undefined) {
+    res.writeHead(status, headers);
+    res.end();
+    return;
+  }
+  const json = JSON.stringify(body);
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.end(json);
+}
+
+/** An http or https origin's host, with the scheme's default port left out. */
+function authorityOf(origin: string | undefined): string | undefined {
+  if (!origin) return undefined;
+  try {
+    const url = new URL(origin);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return undefined;
+    return url.host.toLowerCase();
+  } catch {
+    return undefined;
+  }
+}
+
+function withoutDefaultPort(host: string): string {
+  return host.trim().toLowerCase().replace(/:(80|443)$/, '');
+}
+
+/**
+ * Refuses a request that a page on another site could have sent. Requests
+ * that change something must carry an Origin naming this host, as Host or
+ * the forwarded host gives it. Only the last forwarded host counts: each
+ * proxy appends the host it saw, so anything before the last may have come
+ * from the client. This is ood-api's rule, except that a missing Origin is
+ * refused, since every browser that runs the page sends one.
+ */
+function checkSite(req: IncomingMessage, changes: boolean): void {
+  const site = req.headers['sec-fetch-site'];
+  const allowed = changes ? ['same-origin'] : ['same-origin', 'none'];
+  if (site !== undefined && !allowed.includes(site)) throw new HttpError(403, 'requests from other sites are refused');
+  if (!changes) return;
+  const origin = authorityOf(req.headers.origin);
+  if (!origin) throw new HttpError(403, 'requests without an Origin are refused');
+  const forwarded = String(req.headers['x-forwarded-host'] ?? '').split(',').at(-1);
+  const hosts = [req.headers.host, forwarded].filter((h): h is string => !!h && h.trim() !== '').map(withoutDefaultPort);
+  if (!hosts.includes(origin)) throw new HttpError(403, 'requests from other sites are refused');
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const type = String(req.headers['content-type'] ?? '');
+  if (!/^application\/json\s*(;|$)/i.test(type)) throw new HttpError(415, 'the body must be JSON');
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const part of req) {
+    size += (part as Buffer).length;
+    if (size > MAX_BODY_BYTES) throw new HttpError(413, 'the request is too large');
+    parts.push(part as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(parts).toString('utf8'));
+  } catch {
+    throw new HttpError(400, 'the body is not valid JSON');
+  }
+}
+
+function page(name: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${name.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}</title>
+<link rel="stylesheet" href="assets/app.css">
+<script type="module" src="assets/app.js"></script>
+</head>
+<body>
+<ood-agent-chat></ood-agent-chat>
+</body>
+</html>
+`;
+}
+
+const ASSET_TYPES: Record<string, string> = {
+  'app.js': 'text/javascript; charset=utf-8',
+  'app.css': 'text/css; charset=utf-8',
+};
+
+export function createApp(options: AppOptions): RequestListener & { activeRuns: Map<string, { runId: string; stop: AbortController }> } {
+  const base = options.base.replace(/\/+$/, '');
+  const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
+  const activeRuns = new Map<string, { runId: string; stop: AbortController }>();
+  let probe: { at: number; result: Promise<boolean> } | undefined;
+
+  const toolsAvailable = (): Promise<boolean> => {
+    const state = options.state;
+    if (!state.enabled) return Promise.resolve(false);
+    if (probe && Date.now() - probe.at < PROBE_TTL_MS) return probe.result;
+    const result = (async () => {
+      let child: ToolChild | undefined;
+      try {
+        child = await state.probe();
+        return (await child.listTools(state.settings.limits.read_seconds * 1000)).length > 0;
+      } catch {
+        return false;
+      } finally {
+        child?.close();
+      }
+    })();
+    probe = { at: Date.now(), result };
+    return result;
+  };
+
+  const config = async (): Promise<unknown> => {
+    const state = options.state;
+    if (!state.enabled) {
+      return { enabled: false, name: 'Assistant', notice: 'The assistant is not available at this site.', welcome: '', starters: [], theme: {}, toolsAvailable: false };
+    }
+    const ui = state.settings.ui;
+    return {
+      enabled: true,
+      name: ui.name,
+      welcome: ui.welcome,
+      starters: ui.starters,
+      theme: ui.theme,
+      toolsAvailable: await toolsAvailable(),
+      capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
+    };
+  };
+
+  const thread = (state: Extract<AppState, { enabled: true }>, id: string): unknown => {
+    const c = state.store.read(id);
+    return {
+      id: c.id,
+      title: c.title,
+      messages: aguiMessages(c),
+      approvals: state.runner.waiting(c),
+      calls: c.calls.map((r) => ({
+        id: r.id,
+        tool: r.name,
+        title: displayName(r.name),
+        arguments: r.arguments,
+        state: r.state,
+        running: state.runner.stillRunning(c, r),
+        ...(r.outcome ? { outcome: r.outcome } : {}),
+      })),
+      answering: activeRuns.has(id),
+    };
+  };
+
+  const run = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const input = readRunInput(await readJson(req));
+    const admitted = await state.runner.admit(id, input);
+    const stop = new AbortController();
+    activeRuns.set(id, { runId: input.runId, stop });
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-accel-buffering': 'no',
+    });
+    res.flushHeaders();
+    const write = (chunk: string): void => {
+      if (res.destroyed || res.writableEnded) {
+        stop.abort();
+        return;
+      }
+      res.write(chunk, (error) => {
+        if (error) stop.abort();
+      });
+    };
+    const heartbeat = setInterval(() => write(': keepalive\n\n'), heartbeatMs);
+    // A closed connection is treated as Stop.
+    res.on('close', () => {
+      if (!res.writableFinished) stop.abort();
+    });
+    const emitter = new Emitter((event: BaseEvent) => write(`data: ${JSON.stringify(event)}\n\n`), id, input.runId);
+    try {
+      await state.runner.execute(admitted, emitter, stop.signal);
+    } finally {
+      clearInterval(heartbeat);
+      if (activeRuns.get(id)?.stop === stop) activeRuns.delete(id);
+      if (!res.writableEnded) res.end();
+    }
+  };
+
+  const api = async (path: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const method = req.method ?? 'GET';
+    checkSite(req, method !== 'GET' && method !== 'HEAD');
+    if (path === 'config' && method === 'GET') return send(res, 200, await config());
+
+    const state = options.state;
+    if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
+    const parts = path.split('/');
+    if (parts[0] !== 'threads') throw new HttpError(404, 'not found');
+
+    if (parts.length === 1) {
+      if (method === 'GET') return send(res, 200, state.store.list());
+      if (method === 'POST') {
+        const c = state.store.create();
+        return send(res, 201, { id: c.id, title: c.title, updatedAt: c.updatedAt });
+      }
+      throw new HttpError(405, 'method not allowed');
+    }
+
+    const id = parts[1] ?? '';
+    if (!isConversationId(id)) throw new HttpError(404, 'not found');
+    if (parts.length === 2) {
+      if (method === 'GET') return send(res, 200, thread(state, id));
+      if (method === 'DELETE') {
+        const release = await state.store.runLock(id);
+        if (!release) throw new HttpError(409, 'this conversation is still answering');
+        try {
+          const reason = await state.store.delete(id, (c) => state.runner.deleteRefusal(c));
+          if (reason) throw new HttpError(409, reason);
+        } finally {
+          release();
+        }
+        return send(res, 204);
+      }
+      throw new HttpError(405, 'method not allowed');
+    }
+    if (parts[2] === 'runs' && parts.length === 3 && method === 'POST') return run(state, id, req, res);
+    if (parts[2] === 'runs' && parts.length === 5 && parts[4] === 'cancel' && method === 'POST') {
+      const active = activeRuns.get(id);
+      if (!active || active.runId !== parts[3]) throw new HttpError(404, 'that run is not active');
+      active.stop.abort();
+      return send(res, 202, { stopping: true });
+    }
+    throw new HttpError(404, 'not found');
+  };
+
+  const listener = (req: IncomingMessage, res: ServerResponse): void => {
+    res.setHeader('content-security-policy', CSP);
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.setHeader('referrer-policy', 'same-origin');
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
+    void (async () => {
+      try {
+        if (pathname === base) return send(res, 301, undefined, { location: `${base}/` });
+        if (!pathname.startsWith(`${base}/`)) throw new HttpError(404, 'not found');
+        const path = pathname.slice(base.length + 1);
+        if (path === '' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const name = options.state.enabled ? options.state.settings.ui.name : 'Assistant';
+          res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+          return void res.end(req.method === 'HEAD' ? undefined : page(name));
+        }
+        if (path.startsWith('assets/') && req.method === 'GET') {
+          const file = path.slice('assets/'.length);
+          const type = ASSET_TYPES[file];
+          if (!type) throw new HttpError(404, 'not found');
+          let body: Buffer;
+          try {
+            body = readFileSync(join(options.publicDir, file));
+          } catch {
+            throw new HttpError(404, 'not found');
+          }
+          res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
+          return void res.end(body);
+        }
+        if (path.startsWith('api/')) return await api(path.slice('api/'.length), req, res);
+        throw new HttpError(404, 'not found');
+      } catch (error) {
+        if (res.headersSent) {
+          if (!res.writableEnded) res.end();
+          return;
+        }
+        if (error instanceof HttpError || error instanceof Refusal) return send(res, error.status, { error: error.message });
+        if (error instanceof NotFound) return send(res, 404, { error: error.message });
+        if (error instanceof LockTimeout) return send(res, 503, { error: 'the conversation is busy; try again' });
+        process.stderr.write(`ood-agent: request failed: ${(error as Error).stack ?? String(error)}\n`);
+        return send(res, 500, { error: 'internal error' });
+      }
+    })();
+  };
+  return Object.assign(listener, { activeRuns });
+}
