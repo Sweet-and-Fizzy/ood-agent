@@ -22,6 +22,7 @@ export interface Harness {
   runner: Runner;
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
+  startChild: () => Promise<ToolChild>;
   log: string;
   calls(): string[];
   conversation(): string;
@@ -39,11 +40,12 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
+  const startChild = (): Promise<ToolChild> => ToolChild.start(command, toolEnv, 10_000);
   const runner = new Runner({
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000 }),
-    startChild: () => ToolChild.start(command, toolEnv, 10_000),
+    startChild,
     ...(now ? { now } : {}),
   });
   const id = store.create().id;
@@ -63,6 +65,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     runner,
     settings,
     toolEnv,
+    startChild,
     log,
     calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     conversation: () => id,

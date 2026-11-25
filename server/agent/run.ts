@@ -102,6 +102,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** The AG-UI interrupt that shows a waiting call's card. */
+export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
+  const print = fingerprint(record.name, record.arguments);
+  const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
+  return {
+    id: record.interruptId,
+    reason: 'tool_approval',
+    toolCallId: record.id,
+    message: mayHaveRun
+      ? `${displayName(record.name)}: the same change was sent earlier and may have gone through. Approve it again?`
+      : `${displayName(record.name)}: approve this change?`,
+    responseSchema: RESPONSE_SCHEMA,
+    expiresAt: record.expiresAt,
+    metadata: { tool: record.name, title: displayName(record.name), arguments: record.arguments, destructive: record.destructive, mayHaveRun },
+  };
+}
+
 /** Reads the parts of an AG-UI RunAgentInput the server uses, refusing anything malformed. */
 export function readRunInput(body: unknown): RunInput {
   if (!isRecord(body)) throw new Refusal(400, 'the request must be a JSON object');
@@ -334,6 +351,13 @@ export class Runner {
       (r) => r.state === 'pending' && !r.approved && !this.expired(r) && this.store.readClaim(conversation.id, r.id) === undefined,
     );
     if (waiting.some((r) => !named.has(r.interruptId))) throw new Refusal(400, 'every waiting approval must be answered');
+  }
+
+  /** Whether a claimed call's holder is still running, so its change may still be in progress. */
+  stillRunning(c: Conversation, record: CallRecord): boolean {
+    if (record.state !== 'claimed') return false;
+    const claim = this.store.readClaim(c.id, record.id);
+    return claim !== undefined && !this.store.claimHolderGone(claim);
   }
 
   /** Why the conversation cannot be deleted now, if it cannot. */
@@ -612,21 +636,14 @@ export class Runner {
         continue;
       }
       record.interruptId = randomId();
-      const print = fingerprint(record.name, record.arguments);
-      const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
-      interrupts.push({
-        id: record.interruptId,
-        reason: 'tool_approval',
-        toolCallId: record.id,
-        message: mayHaveRun
-          ? `${displayName(record.name)}: the same change was sent earlier and may have gone through. Approve it again?`
-          : `${displayName(record.name)}: approve this change?`,
-        responseSchema: RESPONSE_SCHEMA,
-        expiresAt: record.expiresAt,
-        metadata: { tool: record.name, title: displayName(record.name), arguments: record.arguments, destructive: record.destructive, mayHaveRun },
-      });
+      interrupts.push(interruptFor(c, record));
     }
     return interrupts.length > 0 ? { type: 'interrupt', interrupts } : { type: 'success' };
+  }
+
+  /** The cards waiting in a conversation, under their current interrupt ids. */
+  waiting(c: Conversation): Interrupt[] {
+    return c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r)).map((r) => interruptFor(c, r));
   }
 
   /**
