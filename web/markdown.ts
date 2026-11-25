@@ -1,7 +1,7 @@
 // Markdown from the model, rendered to DOM. Raw HTML is shown as text,
 // images are reduced to their alt text, and only http, https and mailto
-// links, and links to the Dashboard and Files pages on this portal,
-// survive, each followed by the host or address it goes to.
+// links, and links to pages on this portal that a tool gave, survive, each
+// followed by the host or address it goes to.
 import createDOMPurify, { type Config } from 'dompurify';
 import { Marked, type Token, type TokensList } from 'marked';
 import { iconNode } from './icons.js';
@@ -62,18 +62,20 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Node[] = 
   return node;
 }
 
-// The portal pages a link may open by path. Elsewhere on the portal a plain
-// GET can act: /nginx/stop stops the user's server and /logout signs them
-// out, so a link the model was talked into writing must not reach them.
-const PORTAL_PAGES = ['/pun/sys/dashboard/', '/pun/sys/files/'];
+// A link on this portal opens with the user's session and is labelled as
+// the portal's own, so the model may link only to a page a tool gave in
+// this conversation, which a planted instruction cannot make up. Even then,
+// paths where a plain GET acts or connects elsewhere stay text: /nginx/
+// stops or restarts the user's server, /logout signs them out, the
+// Dashboard's apps/restart sends to /nginx/stop, its products pages run
+// developer actions, and noVNC connects to whatever host its query names.
+const ACTING = [/^\/nginx\//i, /^\/logout/i, /novnc/i, /^\/pun\/[^/]+\/dashboard\/apps\/restart/i, /^\/pun\/[^/]+\/dashboard\/products/i];
+const IN_TEXT = /\/pun\/[^\s"'`<>()[\]{},]+/g;
 
-/**
- * A path on this portal as the link to write, or null when it is not one
- * of the pages above. The path is resolved first, and an encoded slash,
- * backslash or dot, which the web server would decode into a way out of
- * those pages, is refused.
- */
-export function portalHref(href: string, origin: string = window.location.origin): string | null {
+let toolPaths = new Set<string>();
+
+/** A path on this portal, resolved, as path and query; null when it is not one. */
+function onPortal(href: string, origin: string): URL | null {
   if (!href.startsWith('/') || href.startsWith('//')) return null;
   let url: URL;
   try {
@@ -81,8 +83,33 @@ export function portalHref(href: string, origin: string = window.location.origin
   } catch {
     return null;
   }
+  // An encoded slash, backslash or dot would be decoded by the web server
+  // into a different path from the one checked here.
   if (url.origin !== origin || /%(?:2f|5c|2e)|\\/i.test(url.pathname)) return null;
-  if (!PORTAL_PAGES.some((page) => url.pathname.startsWith(page))) return null;
+  return url;
+}
+
+/** Records the portal paths in the conversation's tool results, which links may use. */
+export function setToolResults(results: Iterable<string>, origin: string = window.location.origin): void {
+  const found = new Set<string>();
+  for (const text of results) {
+    for (const match of text.matchAll(IN_TEXT)) {
+      const url = onPortal(match[0].replace(/[.:;!?]+$/, ''), origin);
+      if (url) found.add(`${url.pathname}${url.search}`);
+    }
+  }
+  toolPaths = found;
+}
+
+/**
+ * A path on this portal as the link to write, or null when it may not be
+ * one: a tool must have given exactly that path and query in this
+ * conversation, and it must not be one that acts on a plain visit.
+ */
+export function portalHref(href: string, origin: string = window.location.origin, known: ReadonlySet<string> = toolPaths): string | null {
+  const url = onPortal(href, origin);
+  if (!url || ACTING.some((pattern) => pattern.test(url.pathname))) return null;
+  if (!known.has(`${url.pathname}${url.search}`)) return null;
   return `${url.pathname}${url.search}${url.hash}`;
 }
 

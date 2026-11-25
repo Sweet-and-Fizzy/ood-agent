@@ -237,18 +237,30 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('markdown: no img or script element, nothing ran', (await last.locator('img, script').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined);
     check('markdown: an image is reduced to its alt text and never fetched', text.includes('pic') && !state.posts.some((p) => p.url.includes('evil.example')));
     check('markdown: a javascript: link is not a link', (await last.locator('a').count()) === 0 && text.includes('click'));
-    h.model.push({ text: [
-      'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
-      'Not [stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop),',
-      '[enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop), [other](//evil.example/x) or [slash](/\\evil.example/x).',
-    ].join(' ') });
+    const given = [
+      'Start JupyterLab at /pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new.',
+      'A desktop: /pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443',
+      'Restart: /pun/sys/dashboard/apps/restart',
+    ].join('\n');
+    h.model.push(
+      { toolCalls: [{ name: 'read_file', arguments: JSON.stringify({ path: '/home/u/apps.txt', text: given }) }] },
+      { text: [
+        'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
+        'Not [made up](/pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new),',
+        '[vnc](/pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443), [restart](/pun/sys/dashboard/apps/restart),',
+        '[stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop), [enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop),',
+        '[other](//evil.example/x) or [slash](/\\evil.example/x).',
+        'An [outside page](https://docs.example.edu/jobs) still links.',
+      ].join(' ') },
+    );
     await ask(page, 'portal links');
     const links = page.locator('.msg-assistant', { hasText: 'Start it at' }).locator('.md');
     await links.waitFor();
     await idle(page);
     const hrefs = await links.locator('a').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
-    check('markdown: a Dashboard path is a link on this portal', hrefs.length === 1 && hrefs[0] === '/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', JSON.stringify(hrefs));
-    check('markdown: other portal paths, climbing out and other hosts are plain text', ((await links.textContent()) ?? '').includes('stop') && ((await links.textContent()) ?? '').includes('(this portal)'));
+    check('markdown: a portal page a tool gave is a link to exactly that path, and outside links still work', JSON.stringify(hrefs) === JSON.stringify(['/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', 'https://docs.example.edu/jobs']), JSON.stringify(hrefs));
+    const shown = (await links.textContent()) ?? '';
+    check('markdown: made-up, acting and climbing portal paths are plain text', ['made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
   });
 
   await section('model error', async () => {
@@ -472,8 +484,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
     check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
-    // Its links: the docs and mail links of the read answer and the portal link.
-    check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 3);
+    // It holds the read answer's tool line and the portal turn's read, and
+    // four links: the read answer's docs and mail links, the portal link and
+    // the outside link.
+    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 2 && (await page.locator('.md .link-host').count()) === 4);
   });
 
   await section('site theme', async () => {

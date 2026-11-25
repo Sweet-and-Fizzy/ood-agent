@@ -13,6 +13,7 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import type { AgentThread } from './thread.js';
 import './thread.js';
+import { setToolResults } from './markdown.js';
 import { itemsFrom, type Item } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
@@ -577,6 +578,13 @@ export class AgentChat extends LitElement {
   private onKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || event.defaultPrevented || this.find<HTMLDialogElement>('dialog')?.open) return;
     if (this.listOpen && this.narrow) void this.toggleList(false);
+  }
+
+  // Links to portal pages are kept only for paths a tool gave in the
+  // conversation on screen, so the record is renewed before each render.
+  protected override willUpdate(changed: PropertyValues): void {
+    super.willUpdate(changed);
+    setToolResults(this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools.map((tool) => tool.result ?? '') : [])));
   }
 
   override render() {
