@@ -531,8 +531,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('the next page offers Stop for an answer it did not start', await page.locator('.stop').isVisible());
     await page.locator('.stop').click();
     await page.locator('.status').waitFor({ state: 'detached', timeout: 5000 });
-    for (let i = 0; i < 150 && h.model.received.at(-1)?.aborted !== true; i++) await page.waitForTimeout(20);
-    check('Stop there ends the turn on the server', h.model.received.at(-1)?.aborted === true && (await page.locator('.send').isVisible()));
+    const asked = () => h.model.received.filter((r) => r.messages.some((m) => m.content === 'stop me from the next page'));
+    for (let i = 0; i < 150 && !asked().some((r) => r.aborted); i++) await page.waitForTimeout(20);
+    check('Stop there ends the turn on the server', asked().some((r) => r.aborted) && (await page.locator('.send').isVisible()),
+      `requests for it: ${asked().length}, aborted: ${asked().map((r) => r.aborted).join(',')}, send visible: ${await page.locator('.send').isVisible()}`);
   });
 
   await section('conversation list', async () => {
