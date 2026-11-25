@@ -1,0 +1,185 @@
+// The server's API, at paths relative to the page. Runs stream AG-UI events
+// as server-sent events, parsed here.
+
+export interface Theme {
+  accent?: string;
+  background?: string;
+  text?: string;
+}
+
+export interface Config {
+  enabled: boolean;
+  name: string;
+  welcome: string;
+  starters: string[];
+  theme: Theme;
+  notice?: string;
+  toolsAvailable: boolean;
+}
+
+export interface Summary {
+  id: string;
+  title: string;
+  updatedAt: string;
+}
+
+export interface ToolCall {
+  id: string;
+  type: 'function';
+  function: { name: string; arguments: string };
+}
+
+export type Message =
+  | { id: string; role: 'user'; content: string }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[] }
+  | { id: string; role: 'tool'; toolCallId: string; content: string };
+
+export interface Interrupt {
+  id: string;
+  reason: string;
+  toolCallId?: string;
+  message?: string;
+  expiresAt?: string;
+  metadata?: { tool?: string; title?: string; arguments?: Record<string, unknown>; destructive?: boolean; mayHaveRun?: boolean };
+}
+
+export interface CallView {
+  id: string;
+  tool: string;
+  title: string;
+  arguments: Record<string, unknown>;
+  state: string;
+  running: boolean;
+  outcome?: string;
+}
+
+export interface Thread {
+  id: string;
+  title: string;
+  messages: Message[];
+  approvals: Interrupt[];
+  calls: CallView[];
+  answering: boolean;
+}
+
+export interface Answer {
+  interruptId: string;
+  status: 'resolved' | 'cancelled';
+  payload?: { approve: boolean };
+}
+
+/** An AG-UI event as the stream carries it. Only the fields the page reads are named. */
+export interface AgEvent {
+  type: string;
+  messageId?: string;
+  delta?: string;
+  toolCallId?: string;
+  toolCallName?: string;
+  parentMessageId?: string;
+  content?: string;
+  stepName?: string;
+  metadata?: { label?: string };
+  messages?: Message[];
+  message?: string;
+  outcome?: { type: 'success' | 'cancelled' | 'interrupt'; interrupts?: Interrupt[] };
+  result?: { answers?: { interruptId: string; state: string; outcome?: string }[] };
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function failure(response: Response): Promise<ApiError> {
+  let message = `The request failed (${response.status}).`;
+  try {
+    const body = (await response.json()) as { error?: string };
+    if (body.error) message = body.error;
+  } catch {
+    // Not JSON: the generic message stands.
+  }
+  return new ApiError(response.status, message);
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method,
+    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+    ...(body === undefined ? (method === 'GET' ? {} : { body: '{}' }) : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) throw await failure(response);
+  return (response.status === 204 ? undefined : await response.json()) as T;
+}
+
+/** Calls onEvent for each `data:` block of a server-sent event stream; comments are skipped. */
+export async function readEvents(body: ReadableStream<Uint8Array>, onEvent: (event: AgEvent) => void): Promise<void> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const dispatch = (block: string): void => {
+    const data = block
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''));
+    if (data.length > 0) onEvent(JSON.parse(data.join('\n')) as AgEvent);
+  };
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true }).replace(/\r\n?/g, '\n');
+    let end = buffer.indexOf('\n\n');
+    while (end !== -1) {
+      dispatch(buffer.slice(0, end));
+      buffer = buffer.slice(end + 2);
+      end = buffer.indexOf('\n\n');
+    }
+  }
+  if (buffer.trim() !== '') dispatch(buffer);
+}
+
+export function newId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+export const api = {
+  config: () => request<Config>('GET', 'api/config'),
+  threads: () => request<Summary[]>('GET', 'api/threads'),
+  create: () => request<Summary>('POST', 'api/threads'),
+  thread: (id: string) => request<Thread>('GET', `api/threads/${id}`),
+  remove: (id: string) => request<void>('DELETE', `api/threads/${id}`),
+  cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
+
+  /**
+   * Starts a run and streams its events. Resolves when the stream ends; a
+   * refused run rejects with an ApiError before any event.
+   */
+  async run(
+    threadId: string,
+    runId: string,
+    input: { message?: { id: string; content: string }; resume?: Answer[] },
+    signal: AbortSignal,
+    onEvent: (event: AgEvent) => void,
+  ): Promise<void> {
+    const body = {
+      threadId,
+      runId,
+      messages: input.message ? [{ id: input.message.id, role: 'user', content: input.message.content }] : [],
+      tools: [],
+      context: [],
+      ...(input.resume ? { resume: input.resume } : {}),
+    };
+    const response = await fetch(`api/threads/${threadId}/runs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      body: JSON.stringify(body),
+      signal,
+    });
+    if (!response.ok || !response.body) throw await failure(response);
+    await readEvents(response.body, onEvent);
+  },
+};

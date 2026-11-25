@@ -1,7 +1,7 @@
-// Builds the server bundle and, with --tests, a per-file build of the
-// server and tests that `node --test` runs.
-import { build } from 'esbuild';
-import { readdirSync, rmSync, statSync } from 'node:fs';
+// Builds the server bundle and the page's script and stylesheet, or, with
+// --tests, a per-file build of the server and tests that `node --test` runs.
+import { build, transform } from 'esbuild';
+import { readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const withTests = process.argv.includes('--tests');
@@ -26,6 +26,40 @@ if (!withTests) await build({
   sourcemap: true,
   logLevel: 'warning',
 });
+
+// The element's stylesheet is minified and bundled as text: the element's
+// shadow root adopts it, so it needs no file of its own.
+const cssText = {
+  name: 'css-text',
+  setup(context) {
+    context.onLoad({ filter: /\.css$/ }, async (args) => {
+      const result = await transform(readFileSync(args.path, 'utf8'), { loader: 'css', minify: true });
+      return { contents: result.code, loader: 'text' };
+    });
+  },
+};
+
+if (!withTests) {
+  rmSync('public', { recursive: true, force: true });
+  await build({
+    entryPoints: { app: 'web/chat.ts' },
+    outdir: 'public',
+    bundle: true,
+    format: 'esm',
+    target: 'es2022',
+    minify: true,
+    legalComments: 'none',
+    plugins: [cssText],
+    logLevel: 'warning',
+  });
+  await build({
+    entryPoints: { app: 'web/page.css' },
+    outdir: 'public',
+    bundle: true,
+    minify: true,
+    logLevel: 'warning',
+  });
+}
 
 if (withTests) {
   await build({

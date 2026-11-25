@@ -1,0 +1,564 @@
+// Drives the built page in headless Chromium against the real server code,
+// with the fake model and the fake tool helper behind it. Every page is
+// served with the server's real Content-Security-Policy.
+//
+//   npm run test:web
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { join } from 'node:path';
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { createApp } from '../../server/http/app.js';
+import { harness, type Harness } from '../helpers/harness.js';
+
+const ROOT = join(__dirname, '..', '..', '..');
+const BASE_PATH = '/pun/sys/ood-agent';
+const AXE = require.resolve('axe-core/axe.min.js');
+const results: string[] = [];
+let failures = 0;
+
+function check(name: string, ok: boolean, detail = ''): void {
+  results.push(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  [${detail}]` : ''}`);
+  if (!ok) failures++;
+}
+let debug: (() => Promise<string>) | null = null;
+const note = (text: string): void => {
+  results.push(`      ${text}`);
+};
+
+async function section(name: string, fn: () => Promise<void>): Promise<void> {
+  process.stderr.write(`section: ${name}\n`);
+  try {
+    await fn();
+  } catch (error) {
+    check(`${name} aborted`, false, (error as Error).message.split('\n').slice(0, 3).join(' / '));
+    if (debug) note(`page said: ${await debug()}`);
+  }
+}
+
+async function axe(page: Page, label: string): Promise<void> {
+  await page.waitForTimeout(300);
+  // Injected through the driver, which the page's CSP does not govern.
+  if (!(await page.evaluate(() => Boolean((window as unknown as { axe?: unknown }).axe)))) await page.evaluate(readFileSync(AXE, 'utf8'));
+  const out = await page.evaluate(() =>
+    (window as unknown as { axe: { run: (ctx: unknown, opts: unknown) => Promise<{ violations: Array<{ id: string; impact: string; nodes: Array<{ target: unknown[] }> }>; passes: unknown[]; incomplete: Array<{ id: string; nodes: unknown[] }> }> } }).axe.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa', 'best-practice'] },
+    }),
+  );
+  const detail = out.violations.map((v) => `${v.id}(${v.impact}) x${v.nodes.length}: ${v.nodes.map((n) => n.target.flat().join(' ')).slice(0, 3).join(' | ')}`);
+  check(`axe ${label}: ${out.violations.length} violations, ${out.passes.length} rules passed`, out.violations.length === 0, detail.join(' ;; '));
+  if (out.incomplete.length) note(`incomplete: ${out.incomplete.map((x) => `${x.id} x${x.nodes.length}`).join(', ')}`);
+}
+
+interface Focus {
+  tag: string;
+  cls: string;
+  text: string;
+  label: string;
+  answer: string;
+}
+
+const focused = (page: Page): Promise<Focus | null> =>
+  page.evaluate(() => {
+    let a: Element | null = document.activeElement;
+    while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
+    return a
+      ? { tag: a.tagName.toLowerCase(), cls: String((a as HTMLElement).className), text: (a.textContent ?? '').trim().slice(0, 60), label: a.getAttribute('aria-label') ?? '', answer: a.getAttribute('data-answer') ?? '' }
+      : null;
+  });
+
+const shadow = <T>(page: Page, fn: string): Promise<T> =>
+  page.evaluate((source) => {
+    const root = (document.querySelector('ood-agent-chat') as HTMLElement).shadowRoot as ShadowRoot;
+    return new Function('root', `return (${source})(root)`)(root) as T;
+  }, fn);
+
+const style = (page: Page, selector: string, property: string): Promise<string> =>
+  shadow<string>(page, `(r) => getComputedStyle(r.querySelector(${JSON.stringify(selector)}))[${JSON.stringify(property)}]`);
+
+const idle = (page: Page) => page.locator('.send').waitFor({ timeout: 15_000 });
+
+let runRequests = 0;
+
+/** Sends a message and waits until its run request has gone out. */
+async function ask(page: Page, text: string): Promise<void> {
+  const before = runRequests;
+  await page.locator('textarea').fill(text);
+  await page.locator('textarea').press('Enter');
+  for (let i = 0; i < 400 && runRequests === before; i++) await page.waitForTimeout(10);
+}
+
+interface Tracked {
+  errors: string[];
+  warnings: string[];
+  posts: Array<{ url: string; body: string | null }>;
+}
+
+async function open(browser: Browser, url: string, options: Parameters<Browser['newContext']>[0] = {}): Promise<{ context: BrowserContext; page: Page; state: Tracked }> {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, permissions: ['clipboard-read', 'clipboard-write'], colorScheme: 'light', ...options });
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  const state: Tracked = { errors: [], warnings: [], posts: [] };
+  // Records CSP violations; added by the browser driver, so the CSP does not apply to it.
+  await page.addInitScript(() => {
+    document.addEventListener('securitypolicyviolation', (event) => {
+      console.error(`CSP violation: ${event.violatedDirective} ${event.blockedURI}`);
+    });
+  });
+  page.on('pageerror', (error) => state.errors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error') state.errors.push(message.text());
+    if (message.type() === 'warning') state.warnings.push(message.text());
+  });
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') state.posts.push({ url: request.url(), body: request.postData() });
+    if (request.method() === 'POST' && /\/runs$/.test(request.url())) runRequests++;
+  });
+  await page.goto(url);
+  return { context, page, state };
+}
+
+const runPosts = (state: Tracked) => state.posts.filter((p) => /\/runs$/.test(p.url)).map((p) => JSON.parse(p.body ?? '{}') as { resume?: Array<{ status: string; payload?: { approve: boolean } }>; messages: unknown[] });
+
+async function serve(h: Harness): Promise<{ server: Server; url: string }> {
+  const app = createApp({
+    base: BASE_PATH,
+    publicDir: join(ROOT, 'public'),
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
+  });
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE_PATH}/` };
+}
+
+const READ_ANSWER = [
+  'Here is what I found.',
+  '',
+  '| Job | State |',
+  '| --- | --- |',
+  '| 101 | running |',
+  '| 102 | queued |',
+  '',
+  '```',
+  'squeue --me --long',
+  '```',
+  '',
+  '1. **First** item',
+  '2. Second item',
+  '',
+  'See [the docs](https://docs.example.edu/jobs) or [mail us](mailto:help@example.edu).',
+].join('\n');
+
+async function fullPage(browser: Browser, h: Harness, url: string): Promise<void> {
+  const { context, page, state } = await open(browser, url);
+  await page.locator('.starter').first().waitFor();
+  debug = async () => {
+    const shown = await page.locator('.error').allTextContents().catch(() => []);
+    return `${shown.join(' / ')} || errors: ${state.errors.slice(-3).join(' | ')} || model requests: ${h.model.received.length}`;
+  };
+
+  await section('config', async () => {
+    check('config: name in the heading and the welcome', (await page.locator('#oa-title').textContent())?.trim() === 'Cluster Assistant' && (await page.locator('.welcome h2').textContent()) === 'Cluster Assistant');
+    check('config: welcome text and 3 starters on the empty thread', (await page.locator('.welcome p').first().textContent())?.startsWith('Ask about your jobs') === true && (await page.locator('.starter').count()) === 3);
+    await page.waitForTimeout(200);
+    check('theme: accent from api/config on the send button', (await style(page, '.send', 'backgroundColor')) === 'rgb(11, 110, 79)');
+    check('theme: built-in light palette with no theme background', (await shadow<string>(page, '(r) => r.querySelector(".oa").dataset.scheme')) === 'light');
+    const display = await style(page, '.panel', 'display');
+    check('csp: the element adopted its stylesheet (styles apply under style-src \'self\')', display === 'grid', display);
+    await axe(page, 'page, empty thread');
+  });
+
+  let readId = '';
+  await section('read turn', async () => {
+    await shadow(page, `(root) => {
+      const seen = window.__seen = { status: [], tools: [], toolNodes: new Set(), stop: false, live: [] };
+      new MutationObserver(() => {
+        const s = root.querySelector('.status');
+        if (s && !seen.status.includes(s.textContent.trim())) seen.status.push(s.textContent.trim());
+        root.querySelectorAll('.tool').forEach((tool) => {
+          seen.toolNodes.add(tool);
+          const k = tool.dataset.status;
+          if (seen.tools[seen.tools.length - 1] !== k) seen.tools.push(k);
+        });
+        if (root.querySelector('.stop')) seen.stop = true;
+        const live = root.querySelector('.live').textContent;
+        if (!seen.live.includes(live)) seen.live.push(live);
+      }).observe(root, { subtree: true, childList: true, attributes: true, characterData: true });
+    }`);
+    h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{"delay_ms":400}' }] }, { text: READ_ANSWER });
+    await page.locator('.starter', { hasText: 'List my jobs' }).click();
+    await page.locator('.msg-assistant .actions').waitFor();
+    await idle(page);
+    const seen = await page.evaluate(() => {
+      const s = (window as unknown as { __seen: { status: string[]; tools: string[]; toolNodes: Set<unknown>; stop: boolean; live: string[] } }).__seen;
+      return { status: s.status, tools: s.tools, toolNodes: s.toolNodes.size, stop: s.stop, live: s.live };
+    });
+    const list = (await page.evaluate(() => fetch('api/threads').then((r) => r.json()))) as Array<{ id: string; title: string }>;
+    readId = list.find((c) => c.title === 'List my jobs')?.id ?? '';
+    const stored = (await page.evaluate((id) => fetch(`api/threads/${id}`).then((r) => r.json()), readId)) as { messages: Array<{ id: string; role: string }> };
+    const mids = await page.locator('[data-mid]').evaluateAll((nodes) => nodes.map((n) => (n as HTMLElement).dataset.mid));
+    const storedShown = stored.messages.filter((m) => m.role !== 'tool').map((m) => m.id);
+    check('read: rendered messages carry the stored ids', JSON.stringify(mids) === JSON.stringify(storedShown), `${mids.join(',')} vs ${storedShown.join(',')}`);
+    check('read: title shown in the list and the header', (await page.locator('.row', { hasText: 'List my jobs' }).count()) === 1 && (await page.locator('.bar-title').textContent()) === 'List my jobs');
+    check('read: step label shown as the status line, then gone', seen.status.some((s) => s.startsWith('List jobs')) && (await page.locator('.status').count()) === 0, seen.status.join('|'));
+    check('read: one tool line went running -> done in place', seen.tools.join('>') === 'running>done' && seen.toolNodes === 1 && (await page.locator('.tool').count()) === 1, `${seen.tools.join('>')} nodes ${seen.toolNodes}`);
+    check('read: Stop offered while running', seen.stop);
+    check('markdown: table with 2 rows, fenced code, numbered list, bold', (await page.locator('.md table tbody tr').count()) === 2 && (await page.locator('.md pre').count()) === 1 && (await page.locator('.md ol li').count()) === 2 && (await page.locator('.md strong').count()) === 1);
+    check('markdown: no open block left after the answer', (await page.locator('.open-block').count()) === 0);
+    check('markdown: each link is followed by its host or address', (await page.locator('.md .link-host').allTextContents()).join(' ') === '(docs.example.edu) (help@example.edu)');
+    check('markdown: links open safely in a new tab', (await page.locator('.md a').evaluateAll((links) => links.every((a) => a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noopener noreferrer'))));
+    check('live region: milestones only, ending with the answer', seen.live.length <= 6 && seen.live.some((l) => l.startsWith('Answer: Here is what I found')), `${seen.live.length}`);
+
+    await page.locator('.copy-code').focus();
+    await page.keyboard.press('Enter');
+    check('code block copy by keyboard', (await page.evaluate(() => navigator.clipboard.readText())).trim() === 'squeue --me --long');
+
+    const details = page.locator('.tool');
+    const line = await details.evaluate((d) => ({ h: d.getBoundingClientRect().height, text: d.textContent ?? '' }));
+    check('tool line: one quiet line, collapsed, naming the tool', (await details.getAttribute('open')) === null && line.h < 30 && line.text.includes('list_jobs'), `${line.h}px`);
+    await details.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    check('tool line: expands by keyboard and shows the result', (await details.getAttribute('open')) !== null && ((await details.locator('.tool-raw').textContent()) ?? '').includes('job 101'));
+    await page.keyboard.press('Enter');
+
+    await page.locator('[data-act="copy"]').click();
+    check('copy answer', (await page.evaluate(() => navigator.clipboard.readText())).startsWith('Here is what I found.'));
+    await axe(page, 'after a read turn');
+  });
+
+  await section('sanitising', async () => {
+    h.model.push({ text: 'Raw <b>bold</b> and <img src=x onerror="window.__pwned=1"> <script>window.__pwned=2</script>\n\n![pic](https://evil.example/p.png) [click](javascript:window.__pwned=3)' });
+    await ask(page, 'echo html');
+    await page.locator('.msg-assistant', { hasText: 'Raw' }).waitFor();
+    await idle(page);
+    const last = page.locator('.msg-assistant', { hasText: 'Raw' }).locator('.md');
+    const text = (await last.textContent()) ?? '';
+    check('markdown: raw HTML is shown as text, not markup', text.includes('<b>bold</b>') && (await last.locator('b').count()) === 0);
+    check('markdown: no img or script element, nothing ran', (await last.locator('img, script').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined);
+    check('markdown: an image is reduced to its alt text and never fetched', text.includes('pic') && !state.posts.some((p) => p.url.includes('evil.example')));
+    check('markdown: a javascript: link is not a link', (await last.locator('a').count()) === 0 && text.includes('click'));
+  });
+
+  await section('model error', async () => {
+    h.model.push({ status: 500 });
+    await ask(page, 'break please');
+    await page.locator('.error[role="alert"]').waitFor();
+    check('a run error is shown as an alert', ((await page.locator('.error[role="alert"]').textContent()) ?? '').includes('500'));
+    await idle(page);
+  });
+
+  await section('stop', async () => {
+    h.model.push({ text: 'Thinking about it at some length', hang: true });
+    await ask(page, 'take your time');
+    await page.locator('.stop').waitFor();
+    check('composer while running: Stop replaces Send and the hint says why', await page.locator('.stop').isVisible() && ((await page.locator('#composer-hint').textContent()) ?? '').includes('Stop it'));
+    await page.locator('.msg-assistant[data-streaming]').waitFor();
+    await page.locator('.stop').focus();
+    await page.keyboard.press('Enter');
+    await idle(page);
+    check('stop: cancel endpoint called for the active run', state.posts.some((p) => /\/runs\/[^/]+\/cancel$/.test(p.url)));
+    check('stop: the thread says the answer was stopped and Send returns', (await page.locator('.stopped').count()) === 1 && (await page.locator('.send').isVisible()));
+    check('stop: focus moved from Stop to the input', (await focused(page))?.tag === 'textarea');
+    check('stop: no error shown', (await page.locator('.error[role="alert"]').count()) === 0);
+  });
+
+  await section('composer', async () => {
+    await page.locator('.new').click();
+    check('new conversation: empty thread with starters, focus in the input', await page.locator('.welcome').isVisible() && (await focused(page))?.tag === 'textarea');
+    const box = page.locator('textarea');
+    const before = await box.evaluate((t) => t.getBoundingClientRect().height);
+    await box.fill('line one');
+    await box.press('Shift+Enter');
+    await box.pressSequentially('line two');
+    await box.press('Shift+Enter');
+    await box.pressSequentially('line three');
+    const after = await box.evaluate((t) => t.getBoundingClientRect().height);
+    check('Shift+Enter makes a new line and the box grows', (await box.inputValue()) === 'line one\nline two\nline three' && after > before, `${before} -> ${after}`);
+    await box.fill('');
+    const posts = state.posts.length;
+    await box.press('Enter');
+    await page.waitForTimeout(200);
+    check('Enter on an empty box sends nothing', state.posts.length === posts);
+    check('idle hint explains the keys', ((await page.locator('#composer-hint').textContent()) ?? '').includes('Shift+Enter'));
+  });
+
+  await section('approval', async () => {
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: 'line one\nline two‮end' }) }] });
+    await ask(page, 'cancel the odd job');
+    const card = page.locator('.approval');
+    await card.waitFor();
+    await idle(page);
+    check('card: title, destructive warning, tool name', (await card.locator('h3').textContent()) === 'Cancel a job' && (await card.locator('[data-warning="destructive"]').count()) === 1 && (await card.locator('dd code').first().textContent()) === 'cancel_job');
+    const value = card.locator('.arg-value');
+    check('card: argument keeps its line break and names the direction-changing character', ((await value.textContent()) ?? '').includes('line one\nline two') && (await value.locator('.ctl').textContent()) === 'U+202E' && (await value.evaluate((p) => getComputedStyle(p).whiteSpace)) === 'pre-wrap');
+    check('card: a labelled group', (await card.getAttribute('role')) === 'group' && (await shadow<string>(page, '(r) => { const c = r.querySelector(".approval"); return r.getElementById(c.getAttribute("aria-labelledby")).textContent; }')) === 'Cancel a job');
+    const f = await focused(page);
+    check('card: initial focus on Reject', f?.answer === 'reject', JSON.stringify(f));
+    check('composer while waiting: still open, and the hint says the card will wait', !(await page.locator('.send').isDisabled()) && ((await page.locator('#composer-hint').textContent()) ?? '').includes('approval waiting'));
+    check('live region announces the approval', ((await page.locator('.live').textContent()) ?? '').startsWith('Approval needed: Cancel a job'));
+    check('nothing ran before approval', !h.calls().some((l) => l.startsWith('received cancel_job')));
+    await axe(page, 'with an approval card');
+
+    await page.reload();
+    await page.locator('.row', { hasText: 'cancel the odd job' }).locator('.row-open').click();
+    await card.waitFor();
+    check('card survives a reload', (await card.count()) === 1 && (await card.locator('[data-answer="approve"]').isVisible()));
+
+    const before = runPosts(state).length;
+    h.model.push({ text: 'It is waiting for your approval.' });
+    await ask(page, 'what is it waiting for?');
+    await page.locator('.msg-user', { hasText: 'what is it waiting for?' }).waitFor();
+    await idle(page);
+    await card.waitFor();
+    const sent = runPosts(state).slice(before);
+    check('a new message answers the waiting card "cancelled" in the same request', sent.length === 1 && sent[0]?.resume?.length === 1 && sent[0]?.resume?.[0]?.status === 'cancelled' && sent[0]?.messages.length === 1);
+    check('the card survives the new message and is shown again', (await card.count()) === 1 && (await card.locator('[data-answer="approve"]').isVisible()));
+
+    h.model.push({ text: 'Done, the job is cancelled.' });
+    await card.locator('[data-answer="reject"]').focus();
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.locator('.msg-assistant', { hasText: 'Done, the job is cancelled.' }).waitFor();
+    await idle(page);
+    check('approve by keyboard: the write ran once', h.calls().filter((l) => l.startsWith('received cancel_job')).length === 1);
+    check('approve: the card is gone and the tool line says Done', (await card.count()) === 0 && (await page.locator('.tool[data-status="done"] .tool-state').first().textContent()) === 'Done');
+    check('approve: focus not lost when the buttons went away', (await focused(page))?.tag === 'textarea');
+  });
+
+  await section('reject', async () => {
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"8"}' }] }, { text: 'Left it running.' });
+    await ask(page, 'cancel job 8');
+    await page.locator('.approval').waitFor();
+    await idle(page);
+    await page.locator('.approval [data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Left it running.' }).waitFor();
+    await idle(page);
+    check('reject: nothing ran and the tool line says Declined', !h.calls().includes('received cancel_job {"job_id":"8"}') && (await page.locator('.tool[data-call] .tool-state', { hasText: 'Declined' }).count()) === 1);
+  });
+
+  await section('two cards', async () => {
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"11"}' }, { name: 'cancel_job', arguments: '{"job_id":"12"}' }] }, { text: 'Both handled.' });
+    await ask(page, 'cancel 11 and 12');
+    await page.locator('.approval').nth(1).waitFor();
+    await idle(page);
+    const before = runPosts(state).length;
+    await page.locator('.approval').nth(0).locator('[data-answer="approve"]').click();
+    await page.waitForTimeout(300);
+    check('two cards: deciding one sends nothing yet', runPosts(state).length === before && ((await page.locator('.approval').nth(0).textContent()) ?? '').includes('Answer the other requests'));
+    const f = await focused(page);
+    check('two cards: focus moves to the next card\'s Reject', f?.answer === 'reject' && (await page.locator('.approval').nth(1).locator('[data-answer="reject"]').evaluate((b) => b.matches(':focus'))), JSON.stringify(f));
+    await page.locator('.approval').nth(1).locator('[data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Both handled.' }).waitFor();
+    await idle(page);
+    const sent = runPosts(state).slice(before);
+    check('two cards: one request answers both', sent.length === 1 && sent[0]?.resume?.length === 2 && sent[0]?.resume?.map((r) => r.payload?.approve).join(',') === 'true,false');
+    check('two cards: only the approved write ran', h.calls().includes('received cancel_job {"job_id":"11"}') && !h.calls().includes('received cancel_job {"job_id":"12"}'));
+  });
+
+  await section('stale card', async () => {
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"21"}' }] });
+    await ask(page, 'cancel 21');
+    const card = page.locator('.approval');
+    await card.waitFor();
+    await idle(page);
+    const oldId = await card.getAttribute('data-interrupt');
+    // Another tab sends a message, which raises the card again under a new id.
+    h.model.push({ text: 'Other tab.' });
+    await page.evaluate(async (interruptId) => {
+      const id = location.hash;
+      void id;
+      const threads = (await fetch('api/threads').then((r) => r.json())) as Array<{ id: string; title: string }>;
+      const thread = threads.find((c) => c.title === 'cancel 21') ?? threads.find((c) => c.title.startsWith('cancel'));
+      const res = await fetch(`api/threads/${thread?.id}/runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ threadId: thread?.id, runId: `other-${Date.now()}`, messages: [{ id: `m-${Date.now()}`, role: 'user', content: 'from the other tab' }], resume: [{ interruptId, status: 'cancelled' }] }),
+      });
+      await res.text();
+    }, oldId);
+    await card.locator('[data-answer="approve"]').click();
+    await page.locator('.error[role="status"]').waitFor();
+    check('an answer to a card whose id changed reloads the conversation and says so', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('approval requests changed') && (await card.count()) === 1 && (await card.getAttribute('data-interrupt')) !== oldId);
+    check('nothing ran for the stale answer', !h.calls().includes('received cancel_job {"job_id":"21"}'));
+    await card.locator('[data-answer="reject"]').click();
+    await idle(page);
+  });
+
+  await section('409 keeps typed text', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'first' });
+    await ask(page, 'busy conversation');
+    await idle(page);
+    h.model.push({ text: 'slow', hang: true });
+    const runId = `tab-${Date.now()}`;
+    await page.evaluate(async (run) => {
+      const threads = (await fetch('api/threads').then((r) => r.json())) as Array<{ id: string; title: string }>;
+      const thread = threads.find((c) => c.title === 'busy conversation');
+      (window as unknown as { __busy: string }).__busy = thread?.id ?? '';
+      void fetch(`api/threads/${thread?.id}/runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ threadId: thread?.id, runId: run, messages: [{ id: `x-${Date.now()}`, role: 'user', content: 'other tab' }] }),
+      }).then((r) => {
+        (window as unknown as { __other: number }).__other = r.status;
+      });
+    }, runId);
+    for (let i = 0; i < 250 && !h.model.received.some((r) => r.messages.some((m) => m.content === 'other tab')); i++) await page.waitForTimeout(20);
+    note(`other tab answered ${await page.evaluate(() => (window as unknown as { __other?: number }).__other)}, model saw it: ${h.model.received.some((r) => r.messages.some((m) => m.content === 'other tab'))}`);
+    await ask(page, 'my typed question');
+    await page.locator('.error[role="status"]').waitFor();
+    check('409: the conversation is said to be still answering', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('still answering'));
+    check('409: the typed text is kept in the box', (await page.locator('textarea').inputValue()) === 'my typed question');
+    check('409: the refused message is not shown as sent', (await page.locator('.msg-user', { hasText: 'my typed question' }).count()) === 0);
+    await page.evaluate(async (run) => {
+      const id = (window as unknown as { __busy: string }).__busy;
+      await fetch(`api/threads/${id}/runs/${run}/cancel`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    }, runId);
+    await page.locator('textarea').fill('');
+  });
+
+  await section('a change that outlives its run', async () => {
+    await page.evaluate(() => {
+      ((document.querySelector('ood-agent-chat') as unknown) as { pollMs: number }).pollMs = 300;
+    });
+    await page.locator('.new').click();
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"31","delay_ms":2500}' }] });
+    await ask(page, 'slow cancel');
+    await page.locator('.approval').waitFor();
+    await idle(page);
+    await page.locator('.approval [data-answer="approve"]').click();
+    await page.locator('.running').waitFor({ timeout: 10_000 });
+    await idle(page);
+    check('a write past its limit shows "still running" while the page polls', await page.locator('.running').isVisible() && (await page.locator('.tool[data-call] .tool-state', { hasText: 'Still running' }).count()) === 1);
+    await page.locator('.running').waitFor({ state: 'detached', timeout: 10_000 });
+    check('polling shows the outcome once the write finishes', (await page.locator('.tool .tool-state', { hasText: 'Done' }).count()) >= 1 && h.calls().includes('finished cancel_job'));
+  });
+
+  await section('conversation list', async () => {
+    check('list: a Today heading over the rows', (await page.locator('.group h3').allTextContents()).includes('Today'));
+    await page.locator('.search').fill('cancel');
+    const titles = await page.locator('.row-title').allTextContents();
+    check('list: search filters as you type', titles.length >= 2 && titles.every((title) => title.toLowerCase().includes('cancel')), titles.join('|'));
+    await page.locator('.search').fill('zzz-nothing');
+    check('list: a search with no match explains itself', ((await page.locator('.side-empty').textContent()) ?? '').includes('No conversation title contains "zzz-nothing"'));
+    await page.locator('.search').fill('');
+
+    const subject = 'cancel the odd job';
+    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    const dialog = page.locator('dialog');
+    check('delete: modal confirmation names the conversation, focus on Cancel', (await dialog.evaluate((d) => (d as HTMLDialogElement).open && d.matches(':modal'))) && ((await dialog.textContent()) ?? '').includes(subject) && (await focused(page))?.text === 'Cancel');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('delete: Escape cancels, the row is kept, focus back on the row', !(await dialog.evaluate((d) => (d as HTMLDialogElement).open)) && (await page.locator('.row', { hasText: subject }).count()) === 1 && (await focused(page))?.cls === 'row-open');
+    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    await dialog.locator('button[value="delete"]').click();
+    await page.locator('.row', { hasText: subject }).waitFor({ state: 'detached' });
+    const left = (await page.evaluate(() => fetch('api/threads').then((r) => r.json()))) as Array<{ title: string }>;
+    check('delete: confirmed, gone from the list and the API, focus on New conversation', !left.some((c) => c.title === subject) && ((await focused(page))?.label === 'New conversation'));
+
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.msg-assistant .md table').waitFor();
+    check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
+    check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 2);
+  });
+
+  await section('site theme', async () => {
+    await page.evaluate(() => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, theme: { background: '#102030', text: '#f0f0f0', accent: '#ffcc00' } };
+    });
+    await page.waitForTimeout(250);
+    check('theme: a dark site background switches to the dark scheme', (await shadow<string>(page, '(r) => r.querySelector(".oa").dataset.scheme')) === 'dark' && (await style(page, '.panel', 'backgroundColor')) === 'rgb(16, 32, 48)');
+    check('theme: site accent fills Send with black text on a pale accent', (await style(page, '.send', 'backgroundColor')) === 'rgb(255, 204, 0)' && (await style(page, '.send', 'color')) === 'rgb(0, 0, 0)');
+    check('theme: values are set through the CSS object model', (await shadow<string>(page, '(r) => r.querySelector(".oa").style.getPropertyValue("--theme-bg")')) === '#102030');
+    await axe(page, 'site theme, dark');
+    const warnings = state.warnings.length;
+    await page.evaluate(() => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, theme: { background: '#ffffff', text: '#eeeeee' } };
+    });
+    await page.waitForTimeout(250);
+    check('guard: unreadable site colours fall back to the built-in palette, with a console warning', (await style(page, '.panel', 'backgroundColor')) === 'rgb(255, 255, 255)' && (await style(page, '.oa', 'color')) === 'rgb(24, 34, 44)' && state.warnings.length > warnings);
+  });
+
+  await section('reduced motion', async () => {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const moving = await style(page, '.send', 'transitionDuration');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const still = await style(page, '.send', 'transitionDuration');
+    check('reduced motion: transitions stop under prefers-reduced-motion', moving !== '0s' && still === '0s', `${moving} -> ${still}`);
+  });
+
+  const csp = state.errors.filter((e) => e.startsWith('CSP violation') || e.includes('Content Security Policy'));
+  check('csp: no Content-Security-Policy violations on the page', csp.length === 0, csp.join(' | '));
+  // The 404 and 409 answers are the ones the stale-card and 409 checks provoke.
+  const unexpected = state.errors.filter((e) => !/status of (404|409)/.test(e));
+  check('page: no console errors or page errors beyond the refusals provoked above', unexpected.length === 0, unexpected.join(' | '));
+  await context.close().catch(() => {});
+}
+
+async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
+  await section('dark', async () => {
+    const { context, page, state } = await open(browser, url, { colorScheme: 'dark' });
+    await page.locator('.welcome').waitFor();
+    await page.waitForTimeout(200);
+    check('dark: follows prefers-color-scheme', (await shadow<string>(page, '(r) => r.querySelector(".oa").dataset.scheme')) === 'dark' && (await style(page, '.panel', 'backgroundColor')) === 'rgb(20, 25, 30)');
+    await axe(page, 'dark');
+    check('dark: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+  });
+
+  await section('narrow', async () => {
+    const { context, page, state } = await open(browser, url, { viewport: { width: 420, height: 800 } });
+    await page.locator('.welcome').waitFor();
+    check('narrow: list behind a toggle, thread shown', !(await page.locator('.side').isVisible()) && (await page.locator('.list-toggle').isVisible()));
+    check('narrow: no sideways page scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+    await page.locator('.list-toggle').focus();
+    await page.keyboard.press('Enter');
+    await page.waitForTimeout(100);
+    check('narrow: the toggle shows the list and focuses its first row', (await page.locator('.side').isVisible()) && !(await page.locator('.main').isVisible()) && (await focused(page))?.cls === 'row-open');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('narrow: Escape returns to the thread and to the toggle', (await page.locator('.main').isVisible()) && (await focused(page))?.label === 'Show conversations');
+    await page.locator('.list-toggle').click();
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
+    check('narrow: opening a conversation closes the list and focuses the thread', (await page.locator('.main').isVisible()) && (await focused(page))?.tag === 'ood-agent-thread');
+    await axe(page, 'narrow');
+    check('narrow: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+  });
+}
+
+void (async () => {
+  const h = await harness({
+    ui: {
+      name: 'Cluster Assistant',
+      welcome: 'Ask about your jobs and files on this cluster.',
+      starters: ['List my jobs', 'How much disk am I using?', 'Explain my last failed job'],
+      theme: { accent: '#0b6e4f' },
+    },
+    limits: { write_seconds: 1 },
+  });
+  const { server, url } = await serve(h);
+  const browser = await chromium.launch();
+  try {
+    const page = await fetch(url);
+    check('csp: the page is served with the full CSP and nosniff', /default-src 'none'/.test(page.headers.get('content-security-policy') ?? '') && page.headers.get('x-content-type-options') === 'nosniff');
+    const html = await page.text();
+    check('csp: the page has no inline script or style', !/<script(?![^>]*\bsrc=)[^>]*>|<style|\sstyle=/i.test(html));
+    await fullPage(browser, h, url);
+    await darkAndNarrow(browser, url);
+  } finally {
+    await browser.close();
+    server.closeAllConnections();
+    server.close();
+    await h.close();
+  }
+  const summary = `\n${results.filter((r) => r.startsWith('PASS')).length} passed, ${failures} failed`;
+  console.log(results.join('\n'));
+  console.log(summary);
+  writeFileSync(join(ROOT, 'build', 'web-checks.txt'), `${results.join('\n')}\n${summary}\n`);
+  process.exit(failures ? 1 : 0);
+})();
