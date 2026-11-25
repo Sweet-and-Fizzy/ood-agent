@@ -17,13 +17,12 @@ test('with the user\'s time zone, the prompt gives the time there and asks for t
   const prompt = systemPrompt(loaded.settings, true, { user: 'jesse', home: '/home/jesse', now, timeZone: 'America/New_York' });
   assert.match(prompt, /The time now is 2026-11-25T17:53:00\.000Z \(UTC\)\./);
   assert.match(prompt, /The user's time zone is America\/New_York, where it is [^.]*25 November 2026[^.]*12:53\./, 'the time in New York, 5 hours behind UTC');
-  assert.match(prompt, /Times from tools that end in Z or \+00:00 are UTC\./);
-  assert.match(prompt, /Give times to the user in their time zone, and say which zone\./);
+  assert.match(prompt, /Times from tools are already in the user's time zone, with its UTC offset: give them as they are, without converting them, and say they are America\/New_York time\./);
 });
 
 test('without a time zone, the prompt says to give times in UTC and say so', () => {
   const prompt = systemPrompt(loaded.settings, true, { user: 'jesse', home: '/home/jesse', now });
-  assert.match(prompt, /The user's time zone is not known, so give times in UTC and say so\./);
+  assert.match(prompt, /The user's time zone is not known\. Times from tools carry their UTC offset; give them as they are and say which offset\./);
 });
 
 test('the prompt asks for changes through the approval, and plain answers when no tool fits', () => {

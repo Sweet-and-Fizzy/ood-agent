@@ -44,9 +44,10 @@ function localTime(now: Date, timeZone: string): string {
 
 function whenLine(context: PromptContext): string {
   const utc = `The time now is ${context.now.toISOString()} (UTC).`;
-  const tools = 'Times from tools that end in Z or +00:00 are UTC.';
-  if (!context.timeZone) return `${utc} ${tools} The user's time zone is not known, so give times in UTC and say so.`;
-  return `${utc} The user's time zone is ${context.timeZone}, where it is ${localTime(context.now, context.timeZone)}. ${tools} Give times to the user in their time zone, and say which zone.`;
+  if (!context.timeZone) {
+    return `${utc} The user's time zone is not known. Times from tools carry their UTC offset; give them as they are and say which offset.`;
+  }
+  return `${utc} The user's time zone is ${context.timeZone}, where it is ${localTime(context.now, context.timeZone)}. Times from tools are already in the user's time zone, with its UTC offset: give them as they are, without converting them, and say they are ${context.timeZone} time.`;
 }
 
 export function systemPrompt(settings: Settings, toolsAvailable: boolean, context: PromptContext = currentContext()): string {

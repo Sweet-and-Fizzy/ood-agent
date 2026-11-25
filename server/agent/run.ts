@@ -62,7 +62,8 @@ export interface Admitted {
   release: () => void;
 }
 
-export type StartChild = () => Promise<ToolChild>;
+/** Starts a tool helper; `env` is added to the agent's own environment. */
+export type StartChild = (env?: Record<string, string>) => Promise<ToolChild>;
 
 const MAX_MESSAGE_CHARS = 32_000;
 const RUN_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -173,12 +174,14 @@ class RunTools {
 
   constructor(
     private readonly start: StartChild,
+    /** Added to each helper's environment, such as the user's TZ. */
+    private readonly env: Record<string, string>,
     private readonly listTimeoutMs: number,
   ) {}
 
   async open(): Promise<void> {
     try {
-      this.child = await this.start();
+      this.child = await this.start(this.env);
       this.tools = await this.child.listTools(this.listTimeoutMs);
       this.available = this.tools.length > 0;
     } catch (error) {
@@ -192,7 +195,7 @@ class RunTools {
   async idle(): Promise<ToolChild> {
     if (this.child && !this.child.busyWithWrite) return this.child;
     this.child?.close();
-    this.child = await this.start();
+    this.child = await this.start(this.env);
     return this.child;
   }
 
@@ -401,7 +404,9 @@ export class Runner {
     const id = start.id;
     const startedAt = this.now();
     const limits = this.settings.limits;
-    const tools = new RunTools(this.startChild, limits.read_seconds * 1000);
+    // The helper runs in the user's time zone, so the times it reports are
+    // already the user's.
+    const tools = new RunTools(this.startChild, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
