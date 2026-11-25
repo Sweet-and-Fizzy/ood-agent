@@ -234,15 +234,25 @@ test('when the app stops, a turn keeps what it had written, marked interrupted, 
   };
   await start(writing, 'Three paragraphs so far');
   await start(silent, '');
+  // A turn that said something, then went to a tool, and is stopped during it.
+  const reading = h.store.create().id;
+  h.model.push({ text: 'Let me check the queue.', toolCalls: [{ name: 'list_jobs', arguments: '{"delay_ms":5000}' }] });
+  const before = h.model.received.length;
+  const away = new AbortController();
+  await post(`${url}/api/threads/${reading}/runs`, origin, { threadId: reading, runId: randomId(), ...message('go') }, {}, away.signal);
+  while (h.model.received.length === before) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 200));
+  away.abort();
 
   // What SIGTERM does in server/main.ts.
-  await h.runner.cutOff(await app.stopTurns(SHUTDOWN, 2000));
+  await h.runner.cutOff(await app.stopTurns(SHUTDOWN, 800));
 
   const kept = h.store.read(writing).messages.at(-1)!;
   assert.equal(kept.content, 'Three paragraphs so far');
   assert.equal(kept.role === 'assistant' && kept.incomplete, 'interrupted');
   assert.ok(!h.store.read(writing).messages.some((m) => m.content === CUT_OFF), 'no second note under the kept text');
   assert.equal(h.store.read(silent).messages.at(-1)?.content, CUT_OFF);
+  assert.equal(h.store.read(reading).messages.at(-1)?.content, CUT_OFF, 'a turn stopped during a tool gets the note despite its earlier text');
   assert.equal(app.activeRuns.size, 0);
   server.close();
   await h.close();

@@ -277,9 +277,12 @@ export class Runner {
       [...ids].map((id) =>
         this.store
           .change(id, (c) => {
-            // A turn that saved what it had written already says it was interrupted.
+            // Only a turn that ends in an answer needs no note: a finished one,
+            // or one that saved what it had written, marked interrupted. A turn
+            // stopped mid-tool ends on a tool call or its result, and gets one.
             const question = c.messages.map((m) => m.role).lastIndexOf('user');
-            if (c.messages.slice(question + 1).some((m) => m.role === 'assistant' && m.content.trim() !== '')) return;
+            const last = c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool').at(-1);
+            if (last?.role === 'assistant' && last.content.trim() !== '' && (!last.toolCalls?.length || last.incomplete)) return;
             c.messages.push({ id: randomId(), role: 'assistant', content: CUT_OFF, createdAt: iso(this.now()) });
           })
           .catch(() => {}),

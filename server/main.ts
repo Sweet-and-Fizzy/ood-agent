@@ -49,13 +49,14 @@ server.listen(Number(process.env.PORT ?? 3000));
 // On Passenger's stop, turns still running are stopped, so each saves what
 // it had written, marked interrupted; a turn that had written nothing gets a
 // note saying it was cut off. Writes still running are given time to finish
-// and be saved. Restart Web Server allows about a second, so the turns get
-// at most two before the note is written regardless.
+// and be saved. A turn saves its text as soon as it is stopped; the wait is
+// for it to end before the note is decided, and is kept under the second or
+// so that Restart Web Server allows.
 process.on('SIGTERM', () => {
   server.close();
   const stopping = async (): Promise<void> => {
     if (!appState.enabled) return;
-    await appState.runner.cutOff(await app.stopTurns(SHUTDOWN, 2000));
+    await appState.runner.cutOff(await app.stopTurns(SHUTDOWN, 800));
     await appState.runner.settled();
   };
   void stopping().finally(() => process.exit(0));
