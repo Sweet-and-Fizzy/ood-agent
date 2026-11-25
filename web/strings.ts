@@ -62,6 +62,7 @@ const STRINGS = {
   copy_code: 'Copy code',
   copied: 'Copied',
   table: 'Table',
+  this_portal: 'this portal',
   message_actions: 'Answer actions',
   connection_closed: 'The connection closed before the answer finished.',
   request_failed: 'The request failed (%{status}).',

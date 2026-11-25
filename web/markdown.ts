@@ -1,6 +1,7 @@
 // Markdown from the model, rendered to DOM. Raw HTML is shown as text,
 // images are reduced to their alt text, and only http, https and mailto
-// links survive, each followed by the host or address it goes to.
+// links, and links to the Dashboard and Files pages on this portal,
+// survive, each followed by the host or address it goes to.
 import createDOMPurify, { type Config } from 'dompurify';
 import { Marked, type Token, type TokensList } from 'marked';
 import { iconNode } from './icons.js';
@@ -16,7 +17,8 @@ const SANITIZE_CONFIG: Config & { RETURN_DOM_FRAGMENT: true } = {
     'table', 'thead', 'tbody', 'tr', 'th', 'td',
   ],
   ALLOWED_ATTR: ['href', 'title', 'align', 'start'],
-  ALLOWED_URI_REGEXP: /^(?:https?|mailto):/i,
+  // A path on this site is let through here and checked by portalHref.
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/(?!\/))/i,
   RETURN_DOM_FRAGMENT: true,
 };
 
@@ -60,6 +62,30 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Node[] = 
   return node;
 }
 
+// The portal pages a link may open by path. Elsewhere on the portal a plain
+// GET can act: /nginx/stop stops the user's server and /logout signs them
+// out, so a link the model was talked into writing must not reach them.
+const PORTAL_PAGES = ['/pun/sys/dashboard/', '/pun/sys/files/'];
+
+/**
+ * A path on this portal as the link to write, or null when it is not one
+ * of the pages above. The path is resolved first, and an encoded slash,
+ * backslash or dot, which the web server would decode into a way out of
+ * those pages, is refused.
+ */
+export function portalHref(href: string, origin: string = window.location.origin): string | null {
+  if (!href.startsWith('/') || href.startsWith('//')) return null;
+  let url: URL;
+  try {
+    url = new URL(href, origin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== origin || /%(?:2f|5c|2e)|\\/i.test(url.pathname)) return null;
+  if (!PORTAL_PAGES.some((page) => url.pathname.startsWith(page))) return null;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 /** The text shown after a link: its host, or the address of a mailto link. */
 export function linkTarget(href: string): string {
   try {
@@ -75,7 +101,15 @@ function toFragment(tokens: Token[], links: TokensList['links'], complete: boole
   const fragment = purify.sanitize(marked.parser(list), SANITIZE_CONFIG) as DocumentFragment;
 
   fragment.querySelectorAll('a').forEach((link) => {
-    const href = link.getAttribute('href');
+    let href = link.getAttribute('href');
+    if (href?.startsWith('/')) {
+      href = portalHref(href);
+      if (href !== null) {
+        link.setAttribute('href', href);
+        link.after(el('span', { class: 'link-host' }, [document.createTextNode(`(${t('this_portal')})`)]));
+        return;
+      }
+    }
     if (href === null) {
       link.replaceWith(...Array.from(link.childNodes));
       return;

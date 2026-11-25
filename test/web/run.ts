@@ -237,6 +237,18 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('markdown: no img or script element, nothing ran', (await last.locator('img, script').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined);
     check('markdown: an image is reduced to its alt text and never fetched', text.includes('pic') && !state.posts.some((p) => p.url.includes('evil.example')));
     check('markdown: a javascript: link is not a link', (await last.locator('a').count()) === 0 && text.includes('click'));
+    h.model.push({ text: [
+      'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
+      'Not [stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop),',
+      '[enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop), [other](//evil.example/x) or [slash](/\\evil.example/x).',
+    ].join(' ') });
+    await ask(page, 'portal links');
+    const links = page.locator('.msg-assistant', { hasText: 'Start it at' }).locator('.md');
+    await links.waitFor();
+    await idle(page);
+    const hrefs = await links.locator('a').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+    check('markdown: a Dashboard path is a link on this portal', hrefs.length === 1 && hrefs[0] === '/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', JSON.stringify(hrefs));
+    check('markdown: other portal paths, climbing out and other hosts are plain text', ((await links.textContent()) ?? '').includes('stop') && ((await links.textContent()) ?? '').includes('(this portal)'));
   });
 
   await section('model error', async () => {
@@ -460,7 +472,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
     check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
-    check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 2);
+    // Its links: the docs and mail links of the read answer and the portal link.
+    check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 3);
   });
 
   await section('site theme', async () => {
