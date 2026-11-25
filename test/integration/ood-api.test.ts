@@ -174,3 +174,13 @@ test('a 20 MiB file is read in part without breaking the connection', { skip }, 
   assert.match(second ?? '', /still connected/);
   await s.close();
 });
+
+test('the cluster and job tools read the site’s clusters', { skip }, async () => {
+  const clusters = mkdtempSync(join(tmpdir(), 'ood-agent-clusters-'));
+  writeFileSync(join(clusters, 'hpc.yml'), 'v2:\n  metadata:\n    title: Test HPC\n  login:\n    host: login.example.edu\n  job:\n    adapter: slurm\n');
+  const s = await site('local: true\n', { OOD_CLUSTERS: clusters });
+  s.model.push({ toolCalls: [{ name: 'list_clusters', arguments: '{}' }] }, { text: 'One cluster.' });
+  const [answer] = results(await s.say('which clusters?'));
+  assert.match(answer ?? '', /hpc \(Test HPC\)/);
+  await s.close();
+});
