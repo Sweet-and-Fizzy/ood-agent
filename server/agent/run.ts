@@ -11,7 +11,9 @@ import {
   type AssistantMessage,
   type CallRecord,
   type Conversation,
+  type Message,
   type ToolCall,
+  titleFrom,
 } from '../../shared/conversation.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
@@ -24,7 +26,7 @@ import { displayName } from '../tools/names.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { InjectionCheck } from './injection.js';
-import { systemPrompt } from './prompt.js';
+import { currentContext, systemPrompt } from './prompt.js';
 
 /** A request the server refuses before streaming, with its HTTP status. */
 export class Refusal extends Error {
@@ -38,11 +40,20 @@ export class Refusal extends Error {
 
 class Stopped extends Error {}
 
+export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
+
+/** The reason a turn is stopped with when the app itself is stopping. */
+export const SHUTDOWN = 'ood-agent is stopping';
+
 export interface RunInput {
   threadId: string;
   runId: string;
   message?: { id: string; content: string };
   resume: { interruptId: string; status: 'resolved' | 'cancelled'; approve: boolean }[];
+  /** Answer the last question again, in place of its answer. */
+  regenerate?: boolean;
+  /** The user's IANA time zone, as their browser reports it. */
+  timeZone?: string;
 }
 
 export interface AnswerResult {
@@ -61,7 +72,8 @@ export interface Admitted {
   release: () => void;
 }
 
-export type StartChild = () => Promise<ToolChild>;
+/** Starts a tool helper; `env` is added to the agent's own environment. */
+export type StartChild = (env?: Record<string, string>) => Promise<ToolChild>;
 
 const MAX_MESSAGE_CHARS = 32_000;
 const RUN_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -205,10 +217,27 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   };
 }
 
+// A zoneinfo name as TZ takes it: parts that start with a capital letter,
+// such as America/New_York or Etc/GMT+5. Intl also accepts offsets such as
+// +05:00 and names in any case, which TZ on Linux ignores, leaving the
+// helper in UTC while the prompt names the user's zone.
+const ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/;
+
+/** Whether a value is a time zone this runtime knows and TZ accepts, such as America/New_York. */
+export function validTimeZone(zone: unknown): zone is string {
+  if (typeof zone !== 'string' || zone.length > 64 || !ZONE_NAME.test(zone)) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Reads the parts of an AG-UI RunAgentInput the server uses, refusing anything malformed. */
 export function readRunInput(body: unknown): RunInput {
   if (!isRecord(body)) throw new Refusal(400, 'the request must be a JSON object');
-  const { threadId, runId, messages, resume } = body;
+  const { threadId, runId, messages, resume, forwardedProps, context } = body;
   if (typeof threadId !== 'string') throw new Refusal(400, 'threadId is required');
   if (typeof runId !== 'string' || !RUN_ID.test(runId)) throw new Refusal(400, 'runId is missing or malformed');
   if (!Array.isArray(messages)) throw new Refusal(400, 'messages must be a list');
@@ -230,7 +259,55 @@ export function readRunInput(body: unknown): RunInput {
       answers.push({ interruptId: entry.interruptId, status: entry.status, approve });
     }
   }
-  return { threadId, runId, ...(message ? { message } : {}), resume: answers };
+  const timeZone = Array.isArray(context)
+    ? context.find((entry): entry is { description: string; value: string } => isRecord(entry) && entry.description === 'user time zone')?.value
+    : undefined;
+  const regenerate = isRecord(forwardedProps) && forwardedProps.regenerate === true;
+  if (regenerate && (message || answers.length > 0)) throw new Refusal(400, 'trying again takes no new message or answers');
+  return { threadId, runId, ...(message ? { message } : {}), resume: answers, ...(validTimeZone(timeZone) ? { timeZone } : {}), ...(regenerate ? { regenerate } : {}) };
+}
+
+const REPLACED_KEPT = 10;
+
+/**
+ * A try-again that ended with no answer at all, such as on a model error or
+ * Stop, gives the question its earlier answer back, so the user is not left
+ * with nothing and no way to try again.
+ */
+function restoreIfUnanswered(c: Conversation): void {
+  const last = lastExchange(c);
+  const earlier = c.replaced?.at(-1);
+  if (!last || last.answer.some((m) => m.role === 'assistant') || earlier?.after !== c.messages[last.question]!.id) return;
+  c.replaced = c.replaced!.slice(0, -1);
+  const kept = new Set(last.answer);
+  c.messages = [...c.messages.filter((m) => !kept.has(m)), ...earlier.messages];
+}
+
+/** The last question and everything answered since, if any. */
+function lastExchange(c: Conversation): { question: number; answer: Message[] } | undefined {
+  const question = c.messages.map((m) => m.role).lastIndexOf('user');
+  if (question < 0) return undefined;
+  return { question, answer: c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool') };
+}
+
+/**
+ * Why the last answer cannot be tried again, or undefined if it can. An
+ * answer that asked for a change is never tried again: the change was
+ * offered once, and asking again could offer it twice.
+ */
+export function regenerateRefusal(c: Conversation): string | undefined {
+  const last = lastExchange(c);
+  if (!last || !last.answer.some((m) => m.role === 'assistant')) return 'there is no answer to try again';
+  const asked = new Set(last.answer.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((t) => t.id) : [])));
+  if (c.calls.some((r) => asked.has(r.id) || r.merged.some((id) => asked.has(id)))) return 'This answer asked for a change, so it cannot be tried again. Ask again instead.';
+  // A change asked for earlier but answered or finished since this question
+  // has its outcome in this answer, which trying again would hide.
+  const since = c.messages[last.question]!.createdAt;
+  if (c.calls.some((r) => [r.answeredAt, r.finishedAt].some((at) => at !== undefined && at >= since))) {
+    return 'This answer reports on a change, so it cannot be tried again. Ask again instead.';
+  }
+  if (c.calls.some((r) => r.state === 'pending')) return 'An approval is waiting in this conversation. Answer it first.';
+  return undefined;
 }
 
 /** The tools of one run, and the helper process that serves them. */
@@ -243,12 +320,14 @@ class RunTools {
 
   constructor(
     private readonly start: StartChild,
+    /** Added to each helper's environment, such as the user's TZ. */
+    private readonly env: Record<string, string>,
     private readonly listTimeoutMs: number,
   ) {}
 
   async open(): Promise<void> {
     try {
-      this.child = await this.start();
+      this.child = await this.start(this.env);
       this.tools = await this.child.listTools(this.listTimeoutMs);
       this.available = this.tools.length > 0;
     } catch (error) {
@@ -262,7 +341,7 @@ class RunTools {
   async idle(): Promise<ToolChild> {
     if (this.child && !this.child.busyWithWrite) return this.child;
     this.child?.close();
-    this.child = await this.start();
+    this.child = await this.start(this.env);
     return this.child;
   }
 
@@ -332,6 +411,30 @@ export class Runner {
       : undefined;
   }
 
+  /**
+   * Marks the turns still running in these conversations as cut off, for a
+   * process that is about to stop. With no page watching, Passenger stops
+   * the app a few minutes after the last request, and Restart Web Server
+   * stops it at once; the user then finds this answer instead of none.
+   */
+  async cutOff(ids: Iterable<string>): Promise<void> {
+    await Promise.all(
+      [...ids].map((id) =>
+        this.store
+          .change(id, (c) => {
+            // Only a turn that ends in an answer needs no note: a finished one,
+            // or one that saved what it had written, marked interrupted. A turn
+            // stopped mid-tool ends on a tool call or its result, and gets one.
+            const question = c.messages.map((m) => m.role).lastIndexOf('user');
+            const last = c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool').at(-1);
+            if (last?.role === 'assistant' && last.content.trim() !== '' && (!last.toolCalls?.length || last.incomplete)) return;
+            c.messages.push({ id: randomId(), role: 'assistant', content: CUT_OFF, createdAt: iso(this.now()) });
+          })
+          .catch(() => {}),
+      ),
+    );
+  }
+
   /** Resolves once every write still running in this process has been saved. */
   async settled(): Promise<void> {
     while (this.inflight.size > 0) await Promise.all([...this.inflight.values()]);
@@ -383,7 +486,7 @@ export class Runner {
     this.checkAnswers(before, input);
 
     const release = await this.store.runLock(id);
-    if (!release) throw new Refusal(409, 'this conversation is still answering');
+    if (!release) throw new Refusal(409, 'A run is already active on this thread');
     try {
       const answers: AnswerResult[] = [];
       let fresh = false;
@@ -418,11 +521,23 @@ export class Runner {
           result.state = record.approved ? 'approved' : record.state;
           if (record.outcome) result.outcome = record.outcome;
         }
+        if (input.regenerate) {
+          const refusal = regenerateRefusal(c);
+          if (refusal) throw new Refusal(409, refusal);
+          const last = lastExchange(c)!;
+          const replaced = new Set(last.answer);
+          // Kept for the record and the export; the last few are enough.
+          c.replaced = [...(c.replaced ?? []), { after: c.messages[last.question]!.id, at: iso(this.now()), messages: last.answer }].slice(-REPLACED_KEPT);
+          c.messages = c.messages.filter((m) => !replaced.has(m));
+          // A fresh turn, but the changes the user declined in it stay declined.
+          c.turn = { ...newTurn(), declined: c.turn.declined };
+          fresh = true;
+        }
         const message = input.message;
         if (message && !c.messages.some((m) => m.id === message.id)) {
           c.messages.push({ id: message.id, role: 'user', content: message.content, createdAt: iso(this.now()) });
           c.turn = newTurn();
-          if (c.title === 'New conversation') c.title = message.content.replace(/\s+/g, ' ').trim().slice(0, 60);
+          if (c.title === 'New conversation' && !c.renamed) c.title = titleFrom(message.content);
           fresh = true;
         }
         return structuredClone(c);
@@ -475,7 +590,9 @@ export class Runner {
     const id = start.id;
     const startedAt = this.now();
     const limits = this.settings.limits;
-    const tools = new RunTools(this.startChild, limits.read_seconds * 1000);
+    // The helper runs in the user's time zone, so the times it reports are
+    // already the user's.
+    const tools = new RunTools(this.startChild, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
@@ -498,7 +615,7 @@ export class Runner {
         return;
       }
       await tools.open();
-      const prompt = systemPrompt(this.settings, tools.available);
+      const prompt = systemPrompt(this.settings, tools.available, currentContext(new Date(this.now()), input.timeZone));
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
@@ -522,7 +639,24 @@ export class Runner {
         const modelTools = tools.available
           ? tools.tools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> }))
           : [];
-        const reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => emitter.text(piece, messageId));
+        let streamed = '';
+        let reply: Awaited<ReturnType<ModelClient['reply']>>;
+        try {
+          reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => {
+            streamed += piece;
+            emitter.text(piece, messageId);
+          });
+        } catch (error) {
+          // What the user already saw is kept, marked as cut short.
+          if (streamed.trim() !== '') {
+            const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+            await save((c) => {
+              c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
+              c.turn.steps += 1;
+            }).catch(() => {});
+          }
+          throw error;
+        }
         emitter.endText();
         const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
         const assistant: AssistantMessage = {
@@ -607,6 +741,7 @@ export class Runner {
       await this.store
         .change(id, (c) => {
           c.turn.elapsedMs += elapsed;
+          if (input.regenerate) restoreIfUnanswered(c);
         })
         .catch(() => {});
       admitted.release();

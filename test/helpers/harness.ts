@@ -22,7 +22,7 @@ export interface Harness {
   runner: Runner;
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
-  startChild: () => Promise<ToolChild>;
+  startChild: (env?: Record<string, string>) => Promise<ToolChild>;
   log: string;
   calls(): string[];
   conversation(): string;
@@ -41,7 +41,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
-  const startChild = (): Promise<ToolChild> => ToolChild.start(command, toolEnv, 10_000);
+  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
   const runner = new Runner({
     settings,
     store,
