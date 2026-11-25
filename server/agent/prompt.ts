@@ -19,17 +19,41 @@ export interface PromptContext {
   user: string;
   home: string;
   now: Date;
+  /** The user's IANA time zone, when their browser reported one. */
+  timeZone?: string | undefined;
 }
 
 /** Who and when the run is for, read fresh for each run. */
-export function currentContext(now = new Date()): PromptContext {
-  return { user: userInfo().username, home: homedir(), now };
+export function currentContext(now = new Date(), timeZone?: string): PromptContext {
+  return { user: userInfo().username, home: homedir(), now, timeZone };
+}
+
+/** How the time reads in the user's zone, such as "Wednesday 25 November 2026, 12:53". */
+function localTime(now: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone,
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).format(now);
+}
+
+function whenLine(context: PromptContext): string {
+  const utc = `The time now is ${context.now.toISOString()} (UTC).`;
+  const tools = 'Times from tools that end in Z or +00:00 are UTC.';
+  if (!context.timeZone) return `${utc} ${tools} The user's time zone is not known, so give times in UTC and say so.`;
+  return `${utc} The user's time zone is ${context.timeZone}, where it is ${localTime(context.now, context.timeZone)}. ${tools} Give times to the user in their time zone, and say which zone.`;
 }
 
 export function systemPrompt(settings: Settings, toolsAvailable: boolean, context: PromptContext = currentContext()): string {
   const parts = [
     AGENT_PROMPT,
-    `The user is ${context.user}, and their home directory is ${context.home}. The time now is ${context.now.toISOString()} (UTC).`,
+    `The user is ${context.user}, and their home directory is ${context.home}.`,
+    whenLine(context),
   ];
   if (!toolsAvailable) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
   if (settings.prompt.file) {

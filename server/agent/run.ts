@@ -23,7 +23,7 @@ import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
-import { systemPrompt } from './prompt.js';
+import { currentContext, systemPrompt } from './prompt.js';
 
 /** A request the server refuses before streaming, with its HTTP status. */
 export class Refusal extends Error {
@@ -42,6 +42,8 @@ export interface RunInput {
   runId: string;
   message?: { id: string; content: string };
   resume: { interruptId: string; status: 'resolved' | 'cancelled'; approve: boolean }[];
+  /** The user's IANA time zone, as their browser reports it. */
+  timeZone?: string;
 }
 
 export interface AnswerResult {
@@ -119,10 +121,21 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   };
 }
 
+/** Whether a value is a time zone this runtime knows, such as America/New_York. */
+function validTimeZone(zone: unknown): zone is string {
+  if (typeof zone !== 'string' || zone.length > 64) return false;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Reads the parts of an AG-UI RunAgentInput the server uses, refusing anything malformed. */
 export function readRunInput(body: unknown): RunInput {
   if (!isRecord(body)) throw new Refusal(400, 'the request must be a JSON object');
-  const { threadId, runId, messages, resume } = body;
+  const { threadId, runId, messages, resume, context } = body;
   if (typeof threadId !== 'string') throw new Refusal(400, 'threadId is required');
   if (typeof runId !== 'string' || !RUN_ID.test(runId)) throw new Refusal(400, 'runId is missing or malformed');
   if (!Array.isArray(messages)) throw new Refusal(400, 'messages must be a list');
@@ -144,7 +157,10 @@ export function readRunInput(body: unknown): RunInput {
       answers.push({ interruptId: entry.interruptId, status: entry.status, approve });
     }
   }
-  return { threadId, runId, ...(message ? { message } : {}), resume: answers };
+  const timeZone = Array.isArray(context)
+    ? context.find((entry): entry is { description: string; value: string } => isRecord(entry) && entry.description === 'user time zone')?.value
+    : undefined;
+  return { threadId, runId, ...(message ? { message } : {}), resume: answers, ...(validTimeZone(timeZone) ? { timeZone } : {}) };
 }
 
 /** The tools of one run, and the helper process that serves them. */
@@ -408,7 +424,7 @@ export class Runner {
         return;
       }
       await tools.open();
-      const prompt = systemPrompt(this.settings, tools.available);
+      const prompt = systemPrompt(this.settings, tools.available, currentContext(new Date(this.now()), input.timeZone));
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
