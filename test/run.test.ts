@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
@@ -260,5 +260,59 @@ test('a changed write replaces its waiting card, and the history stays valid', a
   const events = await h.answer([{ interruptId: second!.id, approve: false }]);
   assert.equal(text(events), 'Left it alone.');
   assert.deepEqual(h.calls(), []);
+  await h.close();
+});
+
+test('stop keeps the text already streamed, marked stopped, and the model is told it was cut short', async () => {
+  const h = await harness();
+  h.model.push({ text: 'Here is the start of an answer', hang: true });
+  const stop = new AbortController();
+  const pending = h.say('go', {}, stop.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  assert.deepEqual(finished(await pending).outcome, { type: 'cancelled' });
+  const saved = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.equal(saved.role, 'assistant');
+  assert.equal(saved.role === 'assistant' && saved.incomplete, 'stopped');
+  assert.equal(saved.content, 'Here is the start of an answer');
+
+  h.model.push({ text: 'Carrying on.' });
+  await h.say('continue');
+  const history = h.model.received.at(-1)!.messages;
+  assert.ok(history.some((m) => m.role === 'assistant' && /start of an answer\n\n\[This answer was cut short/.test(String(m.content))));
+  await h.close();
+});
+
+test('a model that times out mid-answer leaves its text marked failed', async () => {
+  const h = await harness({ limits: { model_seconds: 1 } });
+  h.model.push({ text: 'Half an answer', hang: true });
+  const events = await h.say('go');
+  assert.equal(events.at(-1)?.type, 'RUN_ERROR');
+  const saved = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.equal(saved.role === 'assistant' && saved.incomplete, 'failed');
+  assert.equal(saved.content, 'Half an answer');
+  await h.close();
+});
+
+test('stop before any text arrives saves no empty answer', async () => {
+  const h = await harness();
+  h.model.push({ text: '', hang: true });
+  const stop = new AbortController();
+  const pending = h.say('go', {}, stop.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  stop.abort();
+  await pending;
+  assert.equal(h.store.read(h.conversation()).messages.at(-1)?.role, 'user');
+  await h.close();
+});
+
+test('each run starts its tool helper in the user\'s time zone', async () => {
+  const h = await harness();
+  const envLog = join(h.store.root, 'tool-env.log');
+  h.toolEnv.FAKE_TOOLS_ENV_LOG = envLog;
+  h.model.push({ text: 'Hello.' });
+  await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
+  assert.match(readFileSync(envLog, 'utf8'), /^TZ=America\/New_York$/m);
   await h.close();
 });

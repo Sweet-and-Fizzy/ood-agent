@@ -78,6 +78,7 @@ export class AgentChat extends LitElement {
     approvals: { state: true },
     decisions: { state: true },
     calls: { state: true },
+    answering: { state: true },
     ratings: { state: true },
     canRetry: { state: true },
     loading: { state: true },
@@ -124,10 +125,15 @@ export class AgentChat extends LitElement {
   declare pane: PaneItem | null;
   declare paneWide: boolean;
 
-  /** How often the conversation is read again while a change runs or another tab is answering. */
+  /** How often the conversation is read again while a change runs. */
   pollMs = 10_000;
+  /** How often it is read while an answer is being written somewhere else, such as on the page just left. */
+  answerPollMs = 2_000;
   private run: Run | null = null;
-  private answering = false;
+  /** The conversation is answering in a run this page did not start. */
+  declare answering: boolean;
+  /** That run, so this page can stop it too. */
+  private answeringRun: string | null = null;
   private poll: ReturnType<typeof setTimeout> | null = null;
   private schemeQuery = matchMedia('(prefers-color-scheme: dark)');
   private readonly retheme = (): void => this.applyTheme();
@@ -154,6 +160,7 @@ export class AgentChat extends LitElement {
     this.copiedId = null;
     this.listOpen = false;
     this.stopped = false;
+    this.answering = false;
     this.pane = null;
     this.paneWide = false;
     this.mode = 'page';
@@ -329,6 +336,7 @@ export class AgentChat extends LitElement {
     const ids = new Set(view.approvals.map((a) => a.id));
     this.decisions = new Map([...this.decisions].filter(([id]) => ids.has(id)));
     this.answering = view.answering;
+    this.answeringRun = view.runId ?? null;
     this.schedulePoll();
   }
 
@@ -347,7 +355,7 @@ export class AgentChat extends LitElement {
     this.poll = setTimeout(() => {
       this.poll = null;
       if (this.currentId === id && this.run === null) void this.reload();
-    }, this.pollMs);
+    }, this.answering ? this.answerPollMs : this.pollMs);
   }
 
   private async reload(): Promise<void> {
@@ -533,6 +541,7 @@ export class AgentChat extends LitElement {
         accepted = false;
         // A refused try-again says why in the server's words, such as an answer that asked for a change.
         if (error.status === 409) this.notice = input.regenerate ? error.message : t('still_answering');
+        else if (error.status === 429) this.notice = error.message;
         else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
         else this.error = error.message;
       } else if ((error as Error).name !== 'AbortError' && this.run === run) {
@@ -647,11 +656,16 @@ export class AgentChat extends LitElement {
   }
 
   // Stop asks the server to end the run; the stream then ends with a
-  // cancelled outcome. If it does not end promptly the connection is closed,
-  // which the server also treats as Stop.
+  // cancelled outcome. If it does not end promptly this page stops reading
+  // it; a run the server did not stop is then shown as still answering,
+  // with Stop offered again.
   private async stop(): Promise<void> {
     const run = this.run;
-    if (run === null || run.stopping) return;
+    if (run === null) {
+      await this.stopElsewhere();
+      return;
+    }
+    if (run.stopping) return;
     run.stopping = true;
     try {
       await api.cancel(run.threadId, run.runId);
@@ -660,6 +674,23 @@ export class AgentChat extends LitElement {
     }
     for (let waited = 0; waited < 2000 && this.run === run; waited += 50) await sleep(50);
     if (this.run === run) run.controller.abort();
+  }
+
+  /** Stops a run this page did not start, such as one from a page since left. */
+  private async stopElsewhere(): Promise<void> {
+    const id = this.currentId;
+    const runId = this.answeringRun;
+    if (id === null || runId === null || !this.answering) return;
+    try {
+      await api.cancel(id, runId);
+    } catch {
+      // It may have ended already; reading the conversation shows which.
+    }
+    for (let waited = 0; waited < 2000 && this.currentId === id && this.answering; waited += 250) {
+      await sleep(250);
+      if (this.currentId === id) await this.reload();
+    }
+    await this.focusComposer();
   }
 
   /** Leaves a running answer when the conversation it belongs to is going away. */
@@ -859,13 +890,15 @@ export class AgentChat extends LitElement {
     const current = this.conversations.find((c) => c.id === this.currentId);
     const enabled = this.config?.enabled !== false;
     const widget = this.widget;
+    // An answer started on a page since left, or in another tab.
+    const elsewhere = this.answering && !this.busy;
     // A widget is shown only where the assistant is on and its settings loaded.
     if (widget && this.config?.enabled !== true) return html`<div class="oa" data-mode="widget"><span class="probe" hidden></span></div>`;
     const body = html`
             ${this.bar(name, current)}
             <ood-agent-thread
               .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
-              .loading=${this.loading} .busy=${this.busy} .streamingId=${this.streamingId} .status=${this.status}
+              .loading=${this.loading} .busy=${this.busy || elsewhere} .streamingId=${this.streamingId} .status=${elsewhere ? t('answering_elsewhere') : this.status}
               .error=${this.error} .notice=${this.notice} .changeRunning=${this.calls.some((c) => c.running)}
               .stopped=${this.stopped} .copiedId=${this.copiedId} .paneKey=${this.pane?.key ?? null}
               @oa-pane=${(event: CustomEvent<PaneItem>) => this.openPane(event.detail)}
@@ -877,7 +910,7 @@ export class AgentChat extends LitElement {
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
-              <ood-agent-composer .busy=${this.busy} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
+              <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
     // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.

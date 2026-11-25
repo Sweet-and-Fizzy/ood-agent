@@ -13,7 +13,7 @@ export interface ToolView {
 
 export type Item =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; tools: ToolView[] };
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' };
 
 /** A tool line's status from its result and, for a write, its call record. */
 export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {
@@ -31,7 +31,8 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
     else if (message.role === 'assistant') {
       const views = (message.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, args: c.function.arguments, status: 'done' }));
       for (const view of views) tools.set(view.id, view);
-      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views });
+      const incomplete = message.metadata?.incomplete;
+      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}) });
     } else {
       const tool = tools.get(message.toolCallId);
       if (tool) tool.result = message.content;
