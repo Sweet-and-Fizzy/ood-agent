@@ -1,0 +1,87 @@
+// Starts a release tree the way a portal host would, with no node_modules,
+// in a fresh directory, then loads the page, its assets and the config
+// endpoint.
+//
+//   node scripts/smoke.mjs          the committed files of HEAD plus the
+//                                   built files (after `npm run build` and
+//                                   scripts/notices.mjs)
+//   node scripts/smoke.mjs v0.1.0   a release commit exactly as tagged
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const RELEASE_FILES = JSON.parse(readFileSync(new URL('release-files.json', import.meta.url), 'utf8'));
+const ref = process.argv[2];
+
+const base = '/pun/sys/ood-agent';
+const work = mkdtempSync(join(tmpdir(), 'ood-agent-smoke-'));
+const tree = join(work, 'ood-agent');
+mkdirSync(tree);
+execFileSync('sh', ['-c', 'git archive "$0" | tar -x -C "$1"', ref ?? 'HEAD', tree]);
+for (const file of RELEASE_FILES) {
+  if (ref) {
+    if (!existsSync(join(tree, file))) throw new Error(`${ref} does not hold ${file}`);
+    continue;
+  }
+  if (!existsSync(file)) throw new Error(`${file} is missing; run the build and scripts/notices.mjs first`);
+  mkdirSync(join(tree, file, '..'), { recursive: true });
+  cpSync(file, join(tree, file));
+}
+if (existsSync(join(tree, 'node_modules'))) throw new Error('the release tree must not hold node_modules');
+
+const port = await new Promise((resolve) => {
+  const probe = createServer().listen(0, '127.0.0.1', () => {
+    const { port: free } = probe.address();
+    probe.close(() => resolve(free));
+  });
+});
+const config = join(work, 'config.yml');
+writeFileSync(config, 'enabled: true\nmodel:\n  base_url: http://127.0.0.1:9/v1\n  name: smoke\nood_api:\n  command: /bin/false\n');
+const app = spawn(process.execPath, ['app.js'], {
+  cwd: tree,
+  env: {
+    PATH: process.env.PATH,
+    HOME: work,
+    PORT: String(port),
+    PASSENGER_BASE_URI: base,
+    OOD_AGENT_CONFIG: config,
+    OOD_AGENT_ENV: 'development',
+    OOD_AGENT_STORE: join(work, 'store'),
+  },
+  stdio: ['ignore', 'inherit', 'inherit'],
+});
+
+const url = `http://127.0.0.1:${port}${base}`;
+async function get(path) {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      return await fetch(`${url}${path}`, { redirect: 'manual' });
+    } catch {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+  throw new Error(`the app did not answer at ${url}${path}`);
+}
+
+function check(condition, message) {
+  if (!condition) throw new Error(message);
+  console.log(`ok  ${message}`);
+}
+
+try {
+  const bare = await get('');
+  check(bare.status === 301 && bare.headers.get('location') === `${base}/`, 'the bare path redirects to the trailing slash');
+  const page = await get('/');
+  check(page.status === 200 && /<ood-agent-chat>/.test(await page.text()), 'the page loads');
+  check(/default-src 'none'/.test(page.headers.get('content-security-policy') ?? ''), 'the page carries the CSP');
+  const script = await get('/assets/app.js');
+  check(script.status === 200 && /javascript/.test(script.headers.get('content-type') ?? ''), 'the page script is served');
+  const style = await get('/assets/app.css');
+  check(style.status === 200, 'the page stylesheet is served');
+  const settings = await (await get('/api/config')).json();
+  check(settings.enabled === true && settings.toolsAvailable === false, 'the config endpoint answers, with no tools from /bin/false');
+} finally {
+  app.kill();
+}

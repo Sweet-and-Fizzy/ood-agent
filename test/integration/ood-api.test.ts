@@ -54,7 +54,7 @@ async function site(apiSettings: string, env: Record<string, string> = {}): Prom
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const store = new Store(defaultRoot(undefined, {}, home));
-  const start = (): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, childEnv, 30_000);
+  const start = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, { ...childEnv, ...env }, 30_000);
   const runner = new Runner({
     settings,
     store,

@@ -47,9 +47,10 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
         break;
       case 'assistant': {
         const calls = message.toolCalls ?? [];
+        const cutShort = message.incomplete ? `${message.content}\n\n[This answer was cut short before it finished.]` : message.content;
         out.push({
           role: 'assistant',
-          content: message.content === '' ? null : message.content,
+          content: cutShort === '' ? null : cutShort,
           ...(calls.length > 0
             ? { tool_calls: calls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
             : {}),
@@ -86,6 +87,7 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
         id: message.id,
         role: 'assistant',
         content: message.content,
+        ...(message.incomplete ? { metadata: { incomplete: message.incomplete } } : {}),
         ...(message.toolCalls?.length
           ? { toolCalls: message.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
           : {}),
