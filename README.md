@@ -83,6 +83,8 @@ npm test               # unit tests, with a fake model and a fake tool helper
 npx tsc --noEmit
 ```
 
+Before relying on a real model, run `node scripts/probe-model.mjs --base-url URL --model NAME [--key-file PATH]` from a checkout. It checks that the endpoint streams, makes one tool call and two parallel ones, sends reasoning in a way the app can remove, and reports a response cut off at its length limit, and exits non-zero if any check fails.
+
 The integration tests run the agent against ood-api's real stdio helper. Point `OOD_AGENT_TEST_API` at an ood-api checkout with its gems installed and run `npm test`; without it they are skipped.
 
 To run the server locally:
