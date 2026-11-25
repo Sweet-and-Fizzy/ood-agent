@@ -84,3 +84,16 @@ test('storage.host_name names the store directory', () => {
   );
   assert.match(defaultRoot(undefined, {}, '/home/u'), /^\/home\/u\/.config\/ondemand\/ood-agent\/ondemand\/[^./]+$/);
 });
+
+test('the disclaimer defaults to the ACCESS wording, can be turned off, and links must be addresses', () => {
+  const ui = (extra: Record<string, unknown>) => interpret({ ...minimal, ui: extra });
+  const plain = ui({});
+  assert.ok(plain.ok && plain.settings.ui.disclaimer === "AI can make mistakes. Don't share passwords or secrets.");
+  const off = ui({ disclaimer: '' });
+  assert.ok(off.ok && off.settings.ui.disclaimer === '');
+  const linked = ui({ support_url: 'https://help.example.edu/ondemand', privacy_url: '/public/privacy.html' });
+  assert.ok(linked.ok && linked.settings.ui.support_url === 'https://help.example.edu/ondemand' && linked.settings.ui.privacy_url === '/public/privacy.html');
+  for (const bad of ['javascript:alert(1)', '//evil.example/x', '/\\evil.example/x', 'https://a\\@evil.example', 'help.example.edu', 'https://a b']) {
+    assert.equal(ui({ support_url: bad }).ok, false, bad);
+  }
+});

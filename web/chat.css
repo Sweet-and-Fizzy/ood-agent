@@ -7,6 +7,15 @@
   height: 100%;
 }
 
+/* As a widget the element is only its button and panel, over the page. */
+:host([mode="widget"]) {
+  position: fixed;
+  z-index: 1040;
+  right: 1rem;
+  bottom: 1rem;
+  height: auto;
+}
+
 /* ---- Tokens -------------------------------------------------------------
 
    Two layers, resolved in this order: --theme-* set from the site's
@@ -41,7 +50,9 @@
   --border: var(--p-border);
   --border-strong: color-mix(in srgb, var(--fg) 30%, var(--bg));
   --muted: color-mix(in srgb, var(--fg) 68%, var(--bg));
-  --accent: var(--theme-accent, var(--p-accent));
+  /* On a Dashboard page the widget wears the portal's Bootstrap colour and
+     font, unless the site set its own in ui.theme. */
+  --accent: var(--theme-accent, var(--bs-primary, var(--p-accent)));
   --accent-contrast: #fff;          /* set by script: black or white */
   --accent-text: var(--accent);     /* script darkens or lightens it if it would not read as text */
   --danger-fg: var(--p-danger-fg);
@@ -55,7 +66,7 @@
   --ok-fg: var(--p-ok-fg);
 
   /* Type: a 12 / 13 / 15 / 17 / 22 scale on the host's root size */
-  --font: var(--p-font);
+  --font: var(--bs-body-font-family, var(--p-font));
   --mono: var(--p-mono);
   --t-xs: 0.75rem;
   --t-sm: 0.8125rem;
@@ -254,7 +265,7 @@ code, pre {
 .panel {
   display: grid;
   position: relative;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   height: 100%;
   overflow: hidden;
   background: var(--bg);
@@ -264,7 +275,10 @@ code, pre {
 .main {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-column: 2;
   min-width: 0;
+  overflow: clip;
+  container: main / inline-size;
   min-height: 0;
 }
 
@@ -277,7 +291,18 @@ code, pre {
   border-bottom: 1px solid var(--border);
 }
 
-.bar h1 {
+.home {
+  gap: var(--s-1);
+  margin-left: calc(-1 * var(--s-2));
+  color: var(--muted);
+  text-decoration: none;
+}
+
+.home:hover {
+  color: var(--fg);
+}
+
+.bar-heading {
   flex: 1;
   min-width: 0;
   overflow: hidden;
@@ -306,6 +331,7 @@ code, pre {
 /* ---- Conversation list --------------------------------------------------- */
 
 .side {
+  grid-column: 1;
   display: flex;
   flex-direction: column;
   width: 17rem;
@@ -440,6 +466,10 @@ ood-agent-thread:focus-visible {
   min-height: 100%;
   margin: 0 auto;
   padding: var(--s-6) var(--s-5) var(--s-4);
+}
+
+.column > * {
+  min-width: 0;
 }
 
 .welcome {
@@ -976,15 +1006,87 @@ ood-agent-composer {
 
 /* ---- Additions for the agent's protocol ------------------------------------ */
 
-.row-delete {
+.row {
+  position: relative;
+}
+
+.row-more {
   flex: none;
   width: 1.75rem;
   min-height: 1.75rem;
+  color: var(--muted);
 }
 
-.row-delete:hover {
+/* The menu button shows on the row under the pointer or keyboard, on the
+   current row and while its menu is open; it is always in the tab order. */
+@media (hover: hover) {
+  .row:not(:hover, :focus-within, [data-current], [data-menu]) .row-more {
+    opacity: 0;
+  }
+}
+
+.row-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.row-menu {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 2px);
+  right: 0;
+  display: grid;
+  min-width: 13rem;
+  padding: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+  box-shadow: var(--shadow-2);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0.375rem var(--s-2);
+  border-radius: var(--r-sm);
+  color: var(--fg);
+  font-size: var(--t-sm);
+  text-align: start;
+  text-decoration: none;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.menu-item.danger {
   color: var(--danger-fg);
 }
+
+.row-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 0.3125rem var(--s-2);
+  border: 1px solid var(--accent-text);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--t-sm);
+}
+
+.archived-toggle {
+  gap: var(--s-2);
+  width: 100%;
+  margin-top: var(--s-3);
+  justify-content: flex-start;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+
 
 .approval-warning {
   display: flex;
@@ -1067,6 +1169,170 @@ ood-agent-composer {
   color: var(--warn-fg);
 }
 
+/* A narrow thread column, beside the pane, keeps its header on one line. */
+@container main (max-width: 36rem) {
+  .new-label,
+  .home-label {
+    display: none;
+  }
+
+  .new,
+  .home {
+    width: 2rem;
+    margin-left: 0;
+    padding: 0;
+  }
+}
+
+/* ---- Side pane: one item from the thread, beside it ---------------------- */
+
+.pane {
+  grid-column: 3;
+  --pane-room: calc(100cqi - 17rem - 30rem);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  width: min(26rem, var(--pane-room));
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.pane[data-wide] {
+  width: min(44rem, var(--pane-room));
+}
+
+.pane:focus-visible {
+  outline-offset: -2px;
+}
+
+.pane-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 3rem;
+  padding: var(--s-2) var(--s-2) var(--s-2) var(--s-4);
+  border-bottom: 1px solid var(--border);
+}
+
+.pane-bar h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--t-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-width[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--accent-text);
+}
+
+.pane-body {
+  display: grid;
+  align-content: start;
+  gap: var(--s-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--s-4);
+}
+
+.pane-code {
+  overflow-x: auto;
+  padding: var(--s-3) var(--s-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--sunken);
+  font-size: var(--t-sm);
+  line-height: 1.55;
+  white-space: pre;
+}
+
+.pane-state {
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.open-pane[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--accent-text);
+}
+
+.table-block {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.block-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-tools {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.tool-tools .open-pane {
+  gap: var(--s-1);
+  font-size: var(--t-sm);
+}
+
+/* With the pane open and no room for three columns, the conversation list
+   folds away and opens over the thread from the list button, as it does on
+   a narrow page. The pane never covers the thread. */
+@container oa (max-width: 72rem) {
+  .pane {
+    --pane-room: calc(100cqi - 30rem);
+  }
+
+  .oa[data-pane] .side {
+    display: none;
+  }
+
+  .oa[data-pane] .list-toggle,
+  .oa[data-pane] .side-back {
+    display: inline-flex;
+  }
+
+  /* An absolutely placed grid child is placed in its grid area, so the
+     overlay and the sheet each span the whole grid. */
+  .oa[data-pane][data-list-open] .side {
+    grid-column: 1 / -1;
+    display: flex;
+    position: absolute;
+    z-index: 3;
+    inset: 0 auto 0 0;
+    width: min(17rem, 100%);
+    box-shadow: var(--shadow-2);
+  }
+}
+
+/* Too narrow for the thread and the pane side by side: the pane becomes a
+   sheet under the header, over the thread, which leaves the tab order and
+   the accessibility tree while it is up. */
+@container oa (max-width: 56rem) {
+  .pane,
+  .pane[data-wide] {
+    grid-column: 1 / -1;
+    position: absolute;
+    z-index: 2;
+    inset: calc(3rem + 1px) 0 0;
+    width: auto;
+    border-left: 0;
+  }
+
+  .pane-width {
+    display: none;
+  }
+
+  .oa[data-pane] ood-agent-thread,
+  .oa[data-pane] ood-agent-composer {
+    visibility: hidden;
+  }
+}
+
 /* ---- Narrow: the list and the thread take turns -------------------------- */
 
 @container oa (max-width: 44rem) {
@@ -1089,6 +1355,12 @@ ood-agent-composer {
     display: none;
   }
 
+  .oa[data-pane][data-list-open] .side {
+    position: static;
+    width: auto;
+    box-shadow: none;
+  }
+
   .list-toggle,
   .side-back {
     display: inline-flex;
@@ -1103,9 +1375,17 @@ ood-agent-composer {
     padding: 0;
   }
 
-  .new-label {
+  .new-label,
+  .home-label {
     display: none;
   }
+
+  .home {
+    width: 2rem;
+    margin-left: 0;
+    padding: 0;
+  }
+
 
   .column {
     padding: var(--s-4) var(--s-4) var(--s-3);
@@ -1152,4 +1432,95 @@ ood-agent-composer {
 
 .tools-off {
   font-size: var(--t-sm) !important;
+}
+
+/* The site's disclaimer and links under the message box. */
+.disclaimer {
+  margin-top: var(--s-1);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  text-align: center;
+}
+
+.disclaimer a {
+  color: inherit;
+}
+
+/* ---- Widget: a button and a panel over another page ---------------------- */
+
+.oa[data-mode="widget"] {
+  height: auto;
+}
+
+.launcher {
+  display: inline-flex;
+  position: relative;
+  align-items: center;
+  justify-content: center;
+  width: 3.25rem;
+  height: 3.25rem;
+  border: 0;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-contrast);
+  box-shadow: var(--shadow-2);
+  cursor: pointer;
+}
+
+.launcher .ic {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+
+.launcher:hover {
+  background: color-mix(in srgb, var(--accent) 88%, #000);
+}
+
+.launcher:focus-visible {
+  outline: 3px solid var(--accent-text);
+  outline-offset: 3px;
+}
+
+/* An approval is waiting while the panel is closed. */
+.launcher-dot {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--danger-solid);
+}
+
+.oa[data-mode="widget"] .panel {
+  position: fixed;
+  right: 1rem;
+  bottom: 5rem;
+  width: min(26rem, calc(100vw - 2rem));
+  height: min(42rem, calc(100vh - 6rem));
+  height: min(42rem, calc(100dvh - 6rem));
+  border: 1px solid var(--border);
+  border-radius: calc(var(--r) * 1.5);
+  box-shadow: var(--shadow-2);
+}
+
+.oa[data-mode="widget"] .bar {
+  gap: var(--s-1);
+}
+
+/* On a phone the panel takes the whole screen and covers the button. */
+@media (max-width: 30rem), (max-height: 30rem) {
+  .oa[data-mode="widget"] .panel {
+    inset: 0;
+    width: auto;
+    height: auto;
+    border: 0;
+    border-radius: 0;
+  }
+
+  /* The panel covers the button, so the button leaves the tab order. */
+  .oa[data-mode="widget"][data-open] .launcher {
+    visibility: hidden;
+  }
 }
