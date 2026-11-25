@@ -1,6 +1,8 @@
 // The page's words. Placeholders use the %{name} form.
 const STRINGS = {
   title: 'Assistant',
+  dashboard: 'Dashboard',
+  dashboard_back: 'Back to the Dashboard',
   conversations: 'Conversations',
   show_list: 'Show conversations',
   hide_list: 'Back to the conversation',
@@ -63,6 +65,13 @@ const STRINGS = {
   copy_code: 'Copy code',
   copied: 'Copied',
   table: 'Table',
+  code: 'Code',
+  open_in_panel: 'Open in panel',
+  open_code_in_panel: 'Open code in panel',
+  open_table_in_panel: 'Open table in panel',
+  pane_close: 'Close panel',
+  pane_wider: 'Wider panel',
+  pane_opened: '%{title} is open in the panel.',
   message_actions: 'Answer actions',
   connection_closed: 'The connection closed before the answer finished.',
   request_failed: 'The request failed (%{status}).',

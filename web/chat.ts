@@ -13,9 +13,15 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import type { AgentThread } from './thread.js';
 import './thread.js';
-import { itemsFrom, type Item } from './view.js';
+import { argText, itemsFrom, type Item, type PaneItem } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
+// OOD serves every app under /pun/; the Dashboard is the system app beside this one.
+function dashboardUrl(): string {
+  const at = location.pathname.indexOf('/pun/');
+  return `${at > 0 ? location.pathname.slice(0, at) : ''}/pun/sys/dashboard/`;
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Run {
@@ -48,6 +54,8 @@ export class AgentChat extends LitElement {
     copiedId: { state: true },
     listOpen: { state: true },
     stopped: { state: true },
+    pane: { state: true },
+    paneWide: { state: true },
   };
 
   declare config: Config | null;
@@ -70,6 +78,9 @@ export class AgentChat extends LitElement {
   declare listOpen: boolean;
   /** The last run was stopped before its answer finished. */
   declare stopped: boolean;
+  /** The one item shown in the side pane, beside the thread. */
+  declare pane: PaneItem | null;
+  declare paneWide: boolean;
 
   /** How often the conversation is read again while a change runs or another tab is answering. */
   pollMs = 10_000;
@@ -99,6 +110,8 @@ export class AgentChat extends LitElement {
     this.copiedId = null;
     this.listOpen = false;
     this.stopped = false;
+    this.pane = null;
+    this.paneWide = false;
   }
 
   override connectedCallback(): void {
@@ -272,6 +285,7 @@ export class AgentChat extends LitElement {
     this.abandon();
     this.stopPolling();
     this.currentId = id;
+    this.pane = null;
     this.items = [];
     this.approvals = [];
     this.decisions = new Map();
@@ -379,6 +393,7 @@ export class AgentChat extends LitElement {
       this.find<HTMLElement>(`.approval[data-interrupt="${interrupt.id}"] [data-answer="reject"]`)?.focus();
       return;
     }
+    await this.uncover();
     const next = this.thread?.firstReject();
     if (next) {
       next.focus();
@@ -434,6 +449,7 @@ export class AgentChat extends LitElement {
     void this.refreshList();
     await this.updateComplete;
     if (newCards) {
+      await this.uncover();
       await this.thread?.updateComplete;
       this.thread?.firstReject()?.focus();
     }
@@ -565,6 +581,94 @@ export class AgentChat extends LitElement {
     }, 2000);
   }
 
+  // -- side pane ------------------------------------------------------------
+
+  // Focus moves into the pane when it opens and goes back to the control
+  // that opened it when it closes.
+  private async openPane(item: PaneItem): Promise<void> {
+    if (this.pane?.key === item.key) {
+      void this.closePane();
+      return;
+    }
+    this.pane = item;
+    this.listOpen = false;
+    await this.updateComplete;
+    this.find<HTMLElement>('.pane')?.focus();
+    // The live region speaks only on a change, and the same kind of item
+    // opened twice would say the same words.
+    this.say('');
+    await this.updateComplete;
+    this.say(t('pane_opened', { title: item.title }));
+  }
+
+  /** True while the pane is a sheet over the thread and the composer. */
+  private get covered(): boolean {
+    const thread = this.thread;
+    return this.pane !== null && thread !== null && getComputedStyle(thread).visibility === 'hidden';
+  }
+
+  // Something in the thread needs the reader, such as a new approval card:
+  // a pane covering the thread gives way, without taking focus anywhere.
+  private async uncover(): Promise<void> {
+    if (!this.covered) return;
+    this.pane = null;
+    await this.updateComplete;
+  }
+
+  private async closePane(): Promise<void> {
+    const key = this.pane?.key;
+    this.pane = null;
+    await this.updateComplete;
+    if (key) (this.thread?.opener(key) ?? this.composer)?.focus();
+  }
+
+  private async copyPane(): Promise<void> {
+    if (this.pane?.kind !== 'code') return;
+    await navigator.clipboard.writeText(this.pane.text);
+    this.say(t('copied'));
+  }
+
+  private paneBody(pane: PaneItem) {
+    if (pane.kind === 'code') return html`<pre class="pane-code" tabindex="0" role="group" aria-label=${t('code')}>${pane.text}</pre>`;
+    if (pane.kind === 'table') return html`<div class="table-wrap" tabindex="0" role="group" aria-label=${t('table')}>${pane.table}</div>`;
+    const tool = this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])).find((view) => view.id === pane.id);
+    if (!tool) return nothing;
+    // Arguments still arriving are not yet JSON, and are shown as they are.
+    let args: Array<[string, unknown]> | null = null;
+    try {
+      const parsed = JSON.parse(tool.args) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = Object.entries(parsed as Record<string, unknown>);
+    } catch {
+      // Shown raw below.
+    }
+    return html`
+      <p class="pane-state" data-status=${tool.status}>${t(`status_${tool.status}` as Parameters<typeof t>[0])}</p>
+      ${args?.length ? html`
+        <h3 class="tool-label">${t('tool_args')}</h3>
+        <dl class="fields">${args.map(([key, value]) => html`<dt>${key}</dt><dd><code>${argText(value)}</code></dd>`)}</dl>` : nothing}
+      ${args === null && tool.args.trim() !== '' ? html`
+        <h3 class="tool-label">${t('tool_args')}</h3>
+        <pre class="pane-code" tabindex="0" role="group" aria-label=${t('tool_args')}>${tool.args}</pre>` : nothing}
+      ${tool.result !== undefined ? html`
+        <h3 class="tool-label">${t('tool_result')}</h3>
+        <pre class="pane-code" tabindex="0" role="group" aria-label=${t('tool_result')}>${tool.result}</pre>` : nothing}`;
+  }
+
+  private paneView(pane: PaneItem) {
+    return html`
+      <section class="pane" ?data-wide=${this.paneWide} tabindex="-1" aria-labelledby="oa-pane-title">
+        <div class="pane-bar">
+          <h2 id="oa-pane-title">${pane.title}</h2>
+          ${pane.kind === 'code' ? html`
+            <button type="button" class="btn ghost icon-btn" aria-label=${t('copy_code')} title=${t('copy_code')} @click=${this.copyPane}>${icon('copy')}</button>` : nothing}
+          <button type="button" class="btn ghost icon-btn pane-width" aria-label=${t('pane_wider')} title=${t('pane_wider')} aria-pressed=${String(this.paneWide)}
+                  @click=${() => { this.paneWide = !this.paneWide; }}>${icon('widen')}</button>
+          <button type="button" class="btn ghost icon-btn pane-close" aria-label=${t('pane_close')} title=${t('pane_close')} @click=${this.closePane}>${icon('close')}</button>
+        </div>
+        <div class="pane-body">${this.paneBody(pane)}</div>
+      </section>`;
+  }
+
   // -- narrow layout --------------------------------------------------------
 
   private async toggleList(open = !this.listOpen): Promise<void> {
@@ -577,6 +681,7 @@ export class AgentChat extends LitElement {
   private onKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || event.defaultPrevented || this.find<HTMLDialogElement>('dialog')?.open) return;
     if (this.listOpen && this.narrow) void this.toggleList(false);
+    else if (this.pane && !event.composedPath().some((node) => node instanceof Element && node.localName === 'ood-agent-composer')) void this.closePane();
   }
 
   override render() {
@@ -584,7 +689,7 @@ export class AgentChat extends LitElement {
     const current = this.conversations.find((c) => c.id === this.currentId);
     const enabled = this.config?.enabled !== false;
     return html`
-      <div class="oa" data-mode="page" ?data-list-open=${this.listOpen} @keydown=${this.onKeydown}>
+      <div class="oa" data-mode="page" ?data-list-open=${this.listOpen} ?data-pane=${this.pane !== null} @keydown=${this.onKeydown}>
         <span class="probe" hidden></span>
         <div class="panel">
           <ood-agent-conversations class="side" aria-labelledby="oa-list-title" role="navigation"
@@ -594,6 +699,7 @@ export class AgentChat extends LitElement {
             @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
           <main class="main">
             <div class="bar">
+              <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
               <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
                       aria-expanded=${String(this.listOpen)} @click=${() => this.toggleList(true)}>${icon('list')}</button>
               <h1 id="oa-title">
@@ -607,7 +713,8 @@ export class AgentChat extends LitElement {
               .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
               .loading=${this.loading} .busy=${this.busy} .streamingId=${this.streamingId} .status=${this.status}
               .error=${this.error} .notice=${this.notice} .changeRunning=${this.calls.some((c) => c.running)}
-              .stopped=${this.stopped} .copiedId=${this.copiedId}
+              .stopped=${this.stopped} .copiedId=${this.copiedId} .paneKey=${this.pane?.key ?? null}
+              @oa-pane=${(event: CustomEvent<PaneItem>) => this.openPane(event.detail)}
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
@@ -617,6 +724,7 @@ export class AgentChat extends LitElement {
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}
           </main>
+          ${this.pane ? this.paneView(this.pane) : nothing}
         </div>
         <div class="vh live" aria-live="polite">${this.said}</div>
         <dialog class="confirm" aria-labelledby="oa-confirm-title" @close=${this.deleteAnswered}>
