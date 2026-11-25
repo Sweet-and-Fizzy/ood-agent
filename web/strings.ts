@@ -105,6 +105,7 @@ const STRINGS = {
   copy_code: 'Copy code',
   copied: 'Copied',
   table: 'Table',
+  this_portal: 'this portal',
   code: 'Code',
   open_in_panel: 'Open in panel',
   open_code_in_panel: 'Open code in panel',

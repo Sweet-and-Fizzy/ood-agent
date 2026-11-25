@@ -13,6 +13,7 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import type { AgentThread } from './thread.js';
 import './thread.js';
+import { setToolResults } from './markdown.js';
 import { argText, itemsFrom, type Item, type PaneItem } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
@@ -305,10 +306,6 @@ export class AgentChat extends LitElement {
       await this.updateComplete;
     }
     if (saved.id && this.conversations.some((c) => c.id === saved.id)) await this.openConversation(saved.id);
-  }
-
-  protected override willUpdate(changed: PropertyValues<this>): void {
-    if (this.widget && this.config && (changed.has('widgetOpen') || changed.has('currentId'))) writeWidgetState({ open: this.widgetOpen, id: this.currentId });
   }
 
   // -- widget -------------------------------------------------------------
@@ -886,6 +883,15 @@ export class AgentChat extends LitElement {
         <h1 id="oa-title" class="bar-heading">${title}</h1>
         ${fresh}
       </div>`;
+  }
+
+  // Links to portal pages are kept only for paths a tool gave in the
+  // conversation on screen, so the record is renewed before each render.
+  // The widget's state is kept for the tab as it changes.
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    super.willUpdate(changed);
+    setToolResults(this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])));
+    if (this.widget && this.config && (changed.has('widgetOpen') || changed.has('currentId'))) writeWidgetState({ open: this.widgetOpen, id: this.currentId });
   }
 
   override render() {

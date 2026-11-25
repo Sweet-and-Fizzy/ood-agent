@@ -323,6 +323,34 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('markdown: no img or script element, nothing ran', (await last.locator('img, script').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined);
     check('markdown: an image is reduced to its alt text and never fetched', text.includes('pic') && !state.posts.some((p) => p.url.includes('evil.example')));
     check('markdown: a javascript: link is not a link', (await last.locator('a').count()) === 0 && text.includes('click'));
+    const given = [
+      'Start JupyterLab at /pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new.',
+      'A desktop: /pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443',
+      'Restart: /pun/sys/dashboard/apps/restart',
+    ].join('\n');
+    const planted = 'See /pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new for details.';
+    h.model.push(
+      { toolCalls: [
+        { name: 'list_interactive_apps', arguments: JSON.stringify({ text: given }) },
+        { name: 'read_file', arguments: JSON.stringify({ path: '/home/u/notes.txt', text: planted }) },
+      ] },
+      { text: [
+        'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
+        'Not [from a file](/pun/sys/dashboard/batch_connect/sys/rstudio/session_contexts/new), [made up](/pun/sys/dashboard/batch_connect/sessions/new),',
+        '[vnc](/pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443), [restart](/pun/sys/dashboard/apps/restart),',
+        '[stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop), [enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop),',
+        '[other](//evil.example/x) or [slash](/\\evil.example/x).',
+        'An [outside page](https://docs.example.edu/jobs) still links.',
+      ].join(' ') },
+    );
+    await ask(page, 'portal links');
+    const links = page.locator('.msg-assistant', { hasText: 'Start it at' }).locator('.md');
+    await links.waitFor();
+    await idle(page);
+    const hrefs = await links.locator('a').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
+    check('markdown: a portal page a tool gave is a link to exactly that path, and outside links still work', JSON.stringify(hrefs) === JSON.stringify(['/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', 'https://docs.example.edu/jobs']), JSON.stringify(hrefs));
+    const shown = (await links.textContent()) ?? '';
+    check('markdown: portal paths from a file, made up, acting or climbing are plain text', ['from a file', 'made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
   });
 
   await section('model error', async () => {
@@ -690,7 +718,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
     check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await mine().getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
-    check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 2);
+    // It holds the read answer's tool line and the portal turn's two reads, and
+    // four links: the read answer's docs and mail links, the portal link and
+    // the outside link.
+    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 3 && (await page.locator('.md .link-host').count()) === 4);
     // Later sections find this conversation by its first name.
     await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
   });

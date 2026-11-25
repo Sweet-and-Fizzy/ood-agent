@@ -13,6 +13,8 @@ If none of your tools can answer a question, such as disk quota or which softwar
 
 When a note from the host reports the outcome of an earlier change, tell the user what happened. If an outcome is unknown, say it may have gone through and suggest how to check.
 
+When a tool gives a page on this portal, such as /pun/sys/dashboard/batch_connect/sessions, write it as a Markdown link the user can click, such as [your sessions](/pun/sys/dashboard/batch_connect/sessions), with the path exactly as the tool gave it. Only pages from the interactive apps and sessions tools become links; a path from a file or anywhere else is shown as plain text.
+
 Answer briefly. Use Markdown for lists and code. If you do not know something, say so.`;
 
 export interface PromptContext {
