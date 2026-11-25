@@ -1,5 +1,13 @@
-// The server's API, at paths relative to the page. Runs stream AG-UI events
-// as server-sent events, parsed here.
+// The server's API. Runs stream AG-UI events as server-sent events, parsed here.
+
+/**
+ * The app's own address, such as /pun/sys/ood-agent/. Paths are resolved
+ * against the script's address, not the page's, so the same script works on
+ * the app's own page and as the widget on a Dashboard page.
+ */
+export const APP_URL = new URL('../', import.meta.url).href;
+
+const at = (path: string): string => new URL(path, APP_URL).href;
 
 export interface Theme {
   accent?: string;
@@ -15,12 +23,25 @@ export interface Config {
   theme: Theme;
   notice?: string;
   toolsAvailable: boolean;
+  /** Shown under the message box; empty for none. */
+  disclaimer?: string;
+  supportUrl?: string;
+  privacyUrl?: string;
 }
 
 export interface Summary {
   id: string;
   title: string;
   updatedAt: string;
+  pinned: boolean;
+  archived: boolean;
+}
+
+/** A change to how a conversation is filed. */
+export interface Filing {
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface ToolCall {
@@ -62,7 +83,14 @@ export interface Thread {
   answering: boolean;
   /** The run answering, when there is one. */
   runId?: string;
+  /** Whether the last answer can be tried again. */
+  retry?: boolean;
+  /** The user's ratings, by message id. */
+  ratings?: Record<string, Rating>;
 }
+
+/** As in the ACCESS agent's rating contract. */
+export type Rating = 'helpful' | 'not_helpful';
 
 export interface Answer {
   interruptId: string;
@@ -99,8 +127,8 @@ export class ApiError extends Error {
 async function failure(response: Response): Promise<ApiError> {
   let message = `The request failed (${response.status}).`;
   try {
-    const body = (await response.json()) as { error?: string };
-    if (body.error) message = body.error;
+    const body = (await response.json()) as { detail?: unknown };
+    if (typeof body.detail === 'string') message = body.detail;
   } catch {
     // Not JSON: the generic message stands.
   }
@@ -108,7 +136,7 @@ async function failure(response: Response): Promise<ApiError> {
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(at(path), {
     method,
     headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
     ...(body === undefined ? (method === 'GET' ? {} : { body: '{}' }) : { body: JSON.stringify(body) }),
@@ -154,6 +182,9 @@ export const api = {
   create: () => request<Summary>('POST', 'api/threads'),
   thread: (id: string) => request<Thread>('GET', `api/threads/${id}`),
   remove: (id: string) => request<void>('DELETE', `api/threads/${id}`),
+  file: (id: string, filing: Filing) => request<Summary>('PATCH', `api/threads/${id}`, filing),
+  exportUrl: (id: string) => at(`api/threads/${id}/export`),
+  rate: (id: string, messageId: string, rating: Rating) => request<{ message_id: string; rating: Rating }>('PUT', `api/threads/${id}/messages/${messageId}/rating`, { rating }),
   cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
 
   /**
@@ -163,7 +194,7 @@ export const api = {
   async run(
     threadId: string,
     runId: string,
-    input: { message?: { id: string; content: string }; resume?: Answer[] },
+    input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean },
     signal: AbortSignal,
     onEvent: (event: AgEvent) => void,
   ): Promise<void> {
@@ -174,8 +205,9 @@ export const api = {
       tools: [],
       context: timeZoneContext(),
       ...(input.resume ? { resume: input.resume } : {}),
+      ...(input.regenerate ? { forwardedProps: { regenerate: true } } : {}),
     };
-    const response = await fetch(`api/threads/${threadId}/runs`, {
+    const response = await fetch(at(`api/threads/${threadId}/runs`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(body),

@@ -3,7 +3,7 @@
 // root, so ids, focus and the stylesheet live in a single scope.
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
 import styles from './chat.css';
-import { ApiError, api, newId, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
+import { APP_URL, ApiError, api, newId, type Filing, type Rating, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
 import type { AgentComposer } from './composer.js';
 import './composer.js';
 import type { AgentConversations } from './conversations.js';
@@ -22,6 +22,42 @@ function dashboardUrl(): string {
   return `${at > 0 ? location.pathname.slice(0, at) : ''}/pun/sys/dashboard/`;
 }
 
+// In widget mode, whether the panel is open and which conversation it shows
+// are kept for the tab, so they survive moving between Dashboard pages.
+interface WidgetState {
+  open: boolean;
+  id: string | null;
+}
+const WIDGET_KEY = `ood-agent:widget:${APP_URL}`;
+
+function hashId(): string | null {
+  try {
+    return decodeURIComponent(location.hash.slice(1)) || null;
+  } catch {
+    return null;
+  }
+}
+
+function readWidgetState(): WidgetState {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(WIDGET_KEY) ?? 'null') as Partial<WidgetState> | null;
+    return { open: saved?.open === true, id: typeof saved?.id === 'string' ? saved.id : null };
+  } catch {
+    return { open: false, id: null };
+  }
+}
+
+function writeWidgetState(state: WidgetState): void {
+  try {
+    sessionStorage.setItem(WIDGET_KEY, JSON.stringify(state));
+  } catch {
+    // Storage may be off; the widget then starts closed on each page.
+  }
+}
+
+// The server's words, as in the ACCESS agent, for a conversation already answering.
+const RUN_ACTIVE = 'A run is already active on this thread';
+
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 interface Run {
@@ -36,6 +72,8 @@ export class AgentChat extends LitElement {
   static override styles = unsafeCSS(styles);
 
   static override properties = {
+    mode: { reflect: true },
+    widgetOpen: { state: true },
     config: { state: true },
     conversations: { state: true },
     currentId: { state: true },
@@ -44,6 +82,8 @@ export class AgentChat extends LitElement {
     decisions: { state: true },
     calls: { state: true },
     answering: { state: true },
+    ratings: { state: true },
+    canRetry: { state: true },
     loading: { state: true },
     busy: { state: true },
     streamingId: { state: true },
@@ -59,6 +99,9 @@ export class AgentChat extends LitElement {
     paneWide: { state: true },
   };
 
+  /** page: the app's own full page. widget: a button and panel on another page. */
+  declare mode: 'page' | 'widget';
+  declare widgetOpen: boolean;
   declare config: Config | null;
   declare conversations: Summary[];
   /** null is a conversation not yet created. */
@@ -67,6 +110,8 @@ export class AgentChat extends LitElement {
   declare approvals: Interrupt[];
   declare decisions: Map<string, boolean>;
   declare calls: CallView[];
+  declare ratings: Record<string, Rating>;
+  declare canRetry: boolean;
   declare loading: boolean;
   declare busy: boolean;
   declare streamingId: string | null;
@@ -105,6 +150,8 @@ export class AgentChat extends LitElement {
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
+    this.ratings = {};
+    this.canRetry = false;
     this.loading = false;
     this.busy = false;
     this.streamingId = null;
@@ -119,6 +166,12 @@ export class AgentChat extends LitElement {
     this.answering = false;
     this.pane = null;
     this.paneWide = false;
+    this.mode = 'page';
+    this.widgetOpen = false;
+  }
+
+  private get widget(): boolean {
+    return this.mode === 'widget';
   }
 
   override connectedCallback(): void {
@@ -160,7 +213,10 @@ export class AgentChat extends LitElement {
 
     const theme = this.config?.theme ?? {};
     const valid = (value: string | undefined): value is string => typeof value === 'string' && CSS.supports('color', value);
-    let scheme: 'light' | 'dark' = this.schemeQuery.matches ? 'dark' : 'light';
+    // A widget matches the page it sits on, which says so through Bootstrap's
+    // data-bs-theme; the full page follows the browser.
+    const hostDark = document.documentElement.dataset.bsTheme === 'dark';
+    let scheme: 'light' | 'dark' = (this.widget ? hostDark : this.schemeQuery.matches) ? 'dark' : 'light';
     if (valid(theme.background)) {
       const background = toRgb(theme.background);
       const text = valid(theme.text) ? toRgb(theme.text) : null;
@@ -238,7 +294,32 @@ export class AgentChat extends LitElement {
       if (this.config.enabled) this.conversations = await api.threads();
     } catch (error) {
       this.error = (error as Error).message;
+      return;
     }
+    // The widget comes back as it was on the last page; the full page opens
+    // the conversation its address names, as the widget's link gives it.
+    const saved = this.widget ? readWidgetState() : { open: false, id: hashId() };
+    // The panel is shown first: a hidden thread has no height to scroll to the end of.
+    if (this.widget) {
+      this.widgetOpen = saved.open;
+      await this.updateComplete;
+    }
+    if (saved.id && this.conversations.some((c) => c.id === saved.id)) await this.openConversation(saved.id);
+  }
+
+  protected override willUpdate(changed: PropertyValues<this>): void {
+    if (this.widget && this.config && (changed.has('widgetOpen') || changed.has('currentId'))) writeWidgetState({ open: this.widgetOpen, id: this.currentId });
+  }
+
+  // -- widget -------------------------------------------------------------
+
+  private async toggleWidget(open = !this.widgetOpen): Promise<void> {
+    this.widgetOpen = open;
+    await this.updateComplete;
+    if (open) {
+      this.thread?.scrollToEnd(true);
+      await this.focusComposer();
+    } else this.find<HTMLElement>('.launcher')?.focus();
   }
 
   private async refreshList(): Promise<void> {
@@ -253,6 +334,8 @@ export class AgentChat extends LitElement {
     this.calls = view.calls;
     this.items = itemsFrom(view.messages, view.calls);
     this.approvals = view.approvals;
+    this.ratings = view.ratings ?? {};
+    this.canRetry = view.retry === true;
     const ids = new Set(view.approvals.map((a) => a.id));
     this.decisions = new Map([...this.decisions].filter(([id]) => ids.has(id)));
     this.answering = view.answering;
@@ -295,6 +378,8 @@ export class AgentChat extends LitElement {
     this.currentId = id;
     this.pane = null;
     this.items = [];
+    this.ratings = {};
+    this.canRetry = false;
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
@@ -325,6 +410,24 @@ export class AgentChat extends LitElement {
   }
 
   // -- deleting -----------------------------------------------------------
+
+  /** Renames, pins or archives a conversation, then says what changed and keeps focus on its row. */
+  private async file(id: string, filing: Filing, focus = true): Promise<void> {
+    try {
+      const summary = await api.file(id, filing);
+      await this.refreshList();
+      await this.updateComplete;
+      await this.list?.updateComplete;
+      if (focus) this.list?.focusAfterFiling(id);
+      this.say(
+        filing.title !== undefined ? t('filed_renamed', { title: summary.title })
+          : filing.pinned !== undefined ? t(filing.pinned ? 'filed_pinned' : 'filed_unpinned')
+            : t(filing.archived ? 'filed_archived' : 'filed_unarchived'),
+      );
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
 
   private async askDelete(id: string): Promise<void> {
     this.deleting = this.conversations.find((c) => c.id === id) ?? null;
@@ -413,7 +516,7 @@ export class AgentChat extends LitElement {
   }
 
   /** Runs one event stream into the thread. Resolves to whether the server accepted it. */
-  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[] }): Promise<boolean> {
+  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean }): Promise<boolean> {
     const threadId = this.currentId;
     if (threadId === null) return false;
     this.stopPolling();
@@ -439,7 +542,8 @@ export class AgentChat extends LitElement {
     } catch (error) {
       if (error instanceof ApiError) {
         accepted = false;
-        if (error.status === 409) this.notice = t('still_answering');
+        // A refused try-again says why in the server's words, such as an answer that asked for a change.
+        if (error.status === 409) this.notice = input.regenerate && error.message !== RUN_ACTIVE ? error.message : t('still_answering');
         else if (error.status === 429) this.notice = error.message;
         else if (error.status === 404 && input.resume?.length) this.notice = t('approvals_changed');
         else this.error = error.message;
@@ -603,6 +707,39 @@ export class AgentChat extends LitElement {
     void api.cancel(run.threadId, run.runId).catch(() => {}).then(() => run.controller.abort());
   }
 
+  /** Rates an answer at once, and puts the rating back if the server refuses it. */
+  private async rate(item: Item, rating: Rating): Promise<void> {
+    const id = this.currentId;
+    if (id === null) return;
+    const before = this.ratings;
+    this.ratings = { ...before, [item.id]: rating };
+    try {
+      await api.rate(id, item.id, rating);
+      this.say(t('rated', { label: t(rating === 'helpful' ? 'rate_helpful' : 'rate_not_helpful').toLowerCase() }));
+    } catch (error) {
+      if (this.currentId === id) this.ratings = before;
+      this.error = (error as Error).message;
+    }
+  }
+
+  /** Answers the last question again, in place of its answer. */
+  private async retry(): Promise<void> {
+    if (this.run !== null || !this.canRetry) return;
+    this.error = '';
+    this.notice = '';
+    const question = this.items.map((i) => i.kind).lastIndexOf('user');
+    const before = this.items;
+    this.items = this.items.slice(0, question + 1);
+    this.canRetry = false;
+    // The button goes with the answer, so focus goes to the message box.
+    void this.focusComposer();
+    const accepted = await this.stream({ regenerate: true });
+    if (!accepted) {
+      this.items = before;
+      await this.reload();
+    }
+  }
+
   private async copyItem(item: Item): Promise<void> {
     await navigator.clipboard.writeText(item.text.trim());
     this.copiedId = item.id;
@@ -711,37 +848,57 @@ export class AgentChat extends LitElement {
 
   private onKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape' || event.defaultPrevented || this.find<HTMLDialogElement>('dialog')?.open) return;
+    const fromComposer = event.composedPath().some((node) => node instanceof Element && node.localName === 'ood-agent-composer');
     if (this.listOpen && this.narrow) void this.toggleList(false);
-    else if (this.pane && !event.composedPath().some((node) => node instanceof Element && node.localName === 'ood-agent-composer')) void this.closePane();
+    else if (this.pane) {
+      if (!fromComposer) void this.closePane();
+    }
+    // Escape closes the widget from anywhere but a message being written.
+    else if (this.widget && this.widgetOpen && !(fromComposer && this.composer?.value.trim())) void this.toggleWidget(false);
+  }
+
+  private bar(name: string, current: Summary | undefined) {
+    const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}`;
+    const toggle = html`
+      <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
+              aria-expanded=${String(this.listOpen)} @click=${() => this.toggleList(true)}>${icon('list')}</button>`;
+    const fresh = html`
+      <button type="button" class="btn new" aria-label=${t('new_conversation')} title=${t('new_conversation')} @click=${this.newConversation}>
+        ${icon('plus')}<span class="new-label" aria-hidden="true">${t('new_conversation')}</span>
+      </button>`;
+    // On another page the widget's title is a section heading under that page's own.
+    if (this.widget) {
+      return html`
+        <div class="bar">
+          ${toggle}
+          <h2 id="oa-title" class="bar-heading">${title}</h2>
+          ${fresh}
+          <a class="btn ghost icon-btn full-page" href=${`${APP_URL}${this.currentId ? `#${encodeURIComponent(this.currentId)}` : ''}`}
+             aria-label=${t('open_full_page')} title=${t('open_full_page')}>${icon('expand')}</a>
+          <button type="button" class="btn ghost icon-btn widget-close" aria-label=${t('close_assistant')} title=${t('close_assistant')}
+                  @click=${() => this.toggleWidget(false)}>${icon('close')}</button>
+        </div>`;
+    }
+    return html`
+      <div class="bar">
+        <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
+        ${toggle}
+        <h1 id="oa-title" class="bar-heading">${title}</h1>
+        ${fresh}
+      </div>`;
   }
 
   override render() {
     const name = this.config?.name || t('title');
     const current = this.conversations.find((c) => c.id === this.currentId);
     const enabled = this.config?.enabled !== false;
+    const widget = this.widget;
     // An answer started on a page since left, or in another tab.
     const elsewhere = this.answering && !this.busy;
-    return html`
-      <div class="oa" data-mode="page" ?data-list-open=${this.listOpen} ?data-pane=${this.pane !== null} @keydown=${this.onKeydown}>
-        <span class="probe" hidden></span>
-        <div class="panel">
-          <ood-agent-conversations class="side" aria-labelledby="oa-list-title" role="navigation"
-            .conversations=${this.conversations} .current=${this.currentId}
-            @oa-open=${(event: CustomEvent<{ id: string }>) => this.openConversation(event.detail.id)}
-            @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
-            @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
-          <main class="main">
-            <div class="bar">
-              <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
-              <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
-                      aria-expanded=${String(this.listOpen)} @click=${() => this.toggleList(true)}>${icon('list')}</button>
-              <h1 id="oa-title">
-                <span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}
-              </h1>
-              <button type="button" class="btn new" aria-label=${t('new_conversation')} title=${t('new_conversation')} @click=${this.newConversation}>
-                ${icon('plus')}<span class="new-label" aria-hidden="true">${t('new_conversation')}</span>
-              </button>
-            </div>
+    // A widget is shown only where the assistant is on and its settings loaded.
+    if (widget && this.config?.enabled !== true) return html`<div class="oa" data-mode="widget"><span class="probe" hidden></span></div>`;
+    const body = html`
+            ${this.bar(name, current)}
             <ood-agent-thread
               .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
               .loading=${this.loading} .busy=${this.busy || elsewhere} .streamingId=${this.streamingId} .status=${elsewhere ? t('answering_elsewhere') : this.status}
@@ -751,12 +908,30 @@ export class AgentChat extends LitElement {
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
+              .ratings=${this.ratings} .canRetry=${this.canRetry}
+              @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
+              @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
-              <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''}
+              <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''} .config=${this.config}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
-              <p class="off" role="status">${this.config?.notice ?? ''}</p>`}
-          </main>
+              <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
+    // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.
+    return html`
+      <div class="oa" data-mode=${widget ? 'widget' : 'page'} ?data-open=${widget && this.widgetOpen} ?data-list-open=${this.listOpen} ?data-pane=${this.pane !== null} @keydown=${this.onKeydown}>
+        <span class="probe" hidden></span>
+        ${widget ? html`
+          <button type="button" class="launcher" aria-label=${name} title=${name} aria-expanded=${String(this.widgetOpen)} aria-controls="oa-panel"
+                  @click=${() => this.toggleWidget()}>${icon(this.widgetOpen ? 'close' : 'chat')}${this.approvals.length && !this.widgetOpen ? html`<span class="launcher-dot" aria-hidden="true"></span>` : nothing}</button>` : nothing}
+        <div class="panel" id="oa-panel" role=${widget ? 'dialog' : nothing} aria-labelledby=${widget ? 'oa-title' : nothing} ?hidden=${widget && !this.widgetOpen}>
+          <ood-agent-conversations class="side" aria-labelledby="oa-list-title" role="navigation"
+            .conversations=${this.conversations} .current=${this.currentId}
+            @oa-open=${(event: CustomEvent<{ id: string }>) => this.openConversation(event.detail.id)}
+            @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
+            @oa-file=${(event: CustomEvent<{ id: string; filing: Filing; focus?: boolean }>) => this.file(event.detail.id, event.detail.filing, event.detail.focus !== false)}
+            @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
+            @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
+          ${widget ? html`<div class="main">${body}</div>` : html`<main class="main">${body}</main>`}
           ${this.pane ? this.paneView(this.pane) : nothing}
         </div>
         <div class="vh live" aria-live="polite">${this.said}</div>

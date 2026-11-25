@@ -126,7 +126,24 @@ async function serve(h: Harness): Promise<{ server: Server; url: string }> {
     publicDir: join(ROOT, 'public'),
     state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
   });
-  const server = createServer(app);
+  // A stand-in for Dashboard pages on the same origin, with the Dashboard's
+  // CSP, Bootstrap's variables and the site's loader from dashboard/.
+  const host = (path: string): { type: string; body: string } | null => {
+    if (path === '/contrib/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'contrib', 'ood-agent.js'), 'utf8') };
+    if (path === '/dashboard/host.css') return { type: 'text/css', body: ':root { --bs-primary: #6f42c1; --bs-body-font-family: Georgia, serif; } body { font-family: var(--bs-body-font-family); }' };
+    const page = /^\/dashboard\/(one|two)$/.exec(path)?.[1];
+    if (!page) return null;
+    return {
+      type: 'text/html; charset=utf-8',
+      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/contrib/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
+    };
+  };
+  const server = createServer((req, res) => {
+    const found = host(new URL(req.url ?? '/', 'http://x').pathname);
+    if (!found) return app(req, res);
+    res.writeHead(200, { 'content-type': found.type, 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'" });
+    res.end(found.body);
+  });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   return { server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE_PATH}/` };
 }
@@ -159,6 +176,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
 
   await section('config', async () => {
     check('config: name in the heading and the welcome', (await page.locator('#oa-title').textContent())?.trim() === 'Cluster Assistant' && (await page.locator('.welcome h2').textContent()) === 'Cluster Assistant');
+    check('config: the disclaimer under the message box, in the ACCESS wording', (await page.locator('.disclaimer').textContent())?.trim() === "AI can make mistakes. Don't share passwords or secrets.");
     check('config: welcome text and 3 starters on the empty thread', (await page.locator('.welcome p').first().textContent())?.startsWith('Ask about your jobs') === true && (await page.locator('.starter').count()) === 3);
     await page.waitForTimeout(200);
     check('theme: accent from api/config on the send button', (await style(page, '.send', 'backgroundColor')) === 'rgb(11, 110, 79)');
@@ -368,8 +386,9 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('card: a labelled group', (await card.getAttribute('role')) === 'group' && (await shadow<string>(page, '(r) => { const c = r.querySelector(".approval"); return r.getElementById(c.getAttribute("aria-labelledby")).textContent; }')) === 'Cancel a job');
     const f = await focused(page);
     check('card: initial focus on Reject', f?.answer === 'reject', JSON.stringify(f));
-    check('composer while waiting: still open, and the hint says the card will wait', !(await page.locator('.send').isDisabled()) && ((await page.locator('#composer-hint').textContent()) ?? '').includes('approval waiting'));
-    check('live region announces the approval', ((await page.locator('.live').textContent()) ?? '').startsWith('Approval needed: Cancel a job'));
+    check('card: ACCESS wording, Confirm and Decline, and nothing changes until you confirm', (await card.locator('[data-answer="approve"]').textContent())?.trim() === 'Confirm' && (await card.locator('[data-answer="reject"]').textContent())?.trim() === 'Decline' && ((await card.textContent()) ?? '').includes('Nothing changes until you confirm.'));
+    check('composer while waiting: still open, and the hint says the card will wait', !(await page.locator('.send').isDisabled()) && ((await page.locator('#composer-hint').textContent()) ?? '').includes('change waiting'));
+    check('live region announces the approval', ((await page.locator('.live').textContent()) ?? '').startsWith('Confirmation needed: Cancel a job'));
     check('nothing ran before approval', !h.calls().some((l) => l.startsWith('received cancel_job')));
     await axe(page, 'with an approval card');
 
@@ -452,7 +471,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     }, oldId);
     await card.locator('[data-answer="approve"]').click();
     await page.locator('.error[role="status"]').waitFor();
-    check('an answer to a card whose id changed reloads the conversation and says so', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('approval requests changed') && (await card.count()) === 1 && (await card.getAttribute('data-interrupt')) !== oldId);
+    check('an answer to a card whose id changed reloads the conversation and says so', ((await page.locator('.error[role="status"]').textContent()) ?? '').includes('waiting for confirmation have changed') && (await card.count()) === 1 && (await card.getAttribute('data-interrupt')) !== oldId);
     check('nothing ran for the stale answer', !h.calls().includes('received cancel_job {"job_id":"21"}'));
     await card.locator('[data-answer="reject"]').click();
     await idle(page);
@@ -549,23 +568,155 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.locator('.search').fill('');
 
     const subject = 'cancel the odd job';
-    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    const row = page.locator('.row', { hasText: subject });
+    await row.locator('.row-more').click();
+    check('menu: opens from its button with focus on the first item', (await row.locator('[role="menu"]').isVisible()) && (await focused(page))?.text === 'Rename' && (await row.locator('.row-more').getAttribute('aria-expanded')) === 'true');
+    await page.keyboard.press('ArrowUp');
+    check('menu: arrow keys move through the items and wrap', (await focused(page))?.text === 'Delete');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('menu: Escape closes it and focus goes back to its button', (await row.locator('[role="menu"]').count()) === 0 && (await focused(page))?.cls.includes('row-more') === true);
+    await row.locator('.row-more').click();
+    await row.locator('[role="menuitem"]', { hasText: 'Delete' }).click();
     const dialog = page.locator('dialog');
     check('delete: modal confirmation names the conversation, focus on Cancel', (await dialog.evaluate((d) => (d as HTMLDialogElement).open && d.matches(':modal'))) && ((await dialog.textContent()) ?? '').includes(subject) && (await focused(page))?.text === 'Cancel');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     check('delete: Escape cancels, the row is kept, focus back on the row', !(await dialog.evaluate((d) => (d as HTMLDialogElement).open)) && (await page.locator('.row', { hasText: subject }).count()) === 1 && (await focused(page))?.cls === 'row-open');
-    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    await page.locator('.row', { hasText: subject }).locator('.row-more').click();
+    await page.locator('.row', { hasText: subject }).locator('[role="menuitem"]', { hasText: 'Delete' }).click();
     await dialog.locator('button[value="delete"]').click();
     await page.locator('.row', { hasText: subject }).waitFor({ state: 'detached' });
     const left = (await page.evaluate(() => fetch('api/threads').then((r) => r.json()))) as Array<{ title: string }>;
     check('delete: confirmed, gone from the list and the API, focus on New conversation', !left.some((c) => c.title === subject) && ((await focused(page))?.label === 'New conversation'));
 
-    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').focus();
+    const jobs = () => page.locator('.row', { hasText: 'List my jobs' });
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    const rename = page.locator('.row-rename');
+    check('rename: Rename turns the title into a labelled box with focus in it', (await focused(page))?.cls === 'row-rename' && (await rename.getAttribute('aria-label')) === 'New name for List my jobs');
+    await rename.fill('Throwaway name');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('rename: Escape keeps the old name and focus comes back to the row', (await jobs().count()) === 1 && (await page.locator('.row', { hasText: 'Throwaway name' }).count()) === 0 && (await focused(page))?.cls === 'row-open');
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    await page.locator('.search').click();
+    await page.waitForTimeout(150);
+    check('rename: clicking elsewhere leaves the name and keeps focus where the click went', (await focused(page))?.cls === 'search' && (await jobs().count()) === 1);
+    await jobs().locator('.row-more').click();
+    await page.locator('.side-head').click({ position: { x: 2, y: 2 } });
+    await page.waitForTimeout(100);
+    check('menu: a click outside closes it', (await page.locator('[role="menu"]').count()) === 0);
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    await rename.fill('  My   job list ');
+    await page.keyboard.press('Enter');
+    const mine = () => page.locator('.row', { hasText: 'My job list' });
+    await mine().waitFor();
+    check('rename: Enter saves the tidied name, says so, and leaves focus on the row', ((await page.locator('.live').textContent()) ?? '').includes('Renamed to My job list') && (await focused(page))?.cls.includes('row-more') === true);
+
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Pin' }).click();
+    await page.locator('.group', { hasText: 'Pinned' }).locator('.row', { hasText: 'My job list' }).waitFor();
+    check('pin: the row moves to a Pinned group at the top, focus follows it', (await page.locator('.group h3').first().textContent()) === 'Pinned' && (await focused(page))?.cls.includes('row-more') === true);
+
+    const exported = await page.evaluate(async (id) => {
+      const r = await fetch(`api/threads/${id}/export`);
+      return { type: r.headers.get('content-type'), text: await r.text() };
+    }, await mine().getAttribute('data-id'));
+    const link = mine().locator('.row-more');
+    await link.click();
+    const href = await mine().locator('a[role="menuitem"]').getAttribute('href');
+    check('export: the menu links to the Markdown file of the conversation', (href ?? '').endsWith('/export') && (await mine().locator('a[role="menuitem"]').getAttribute('download')) !== null && (exported.type ?? '').startsWith('text/markdown') && exported.text.startsWith('# My job list'));
+    await page.keyboard.press('Escape');
+
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Archive' }).click();
+    await mine().waitFor({ state: 'detached' });
+    const toggle = page.locator('.archived-toggle');
+    check('archive: the row leaves the list, an Archived button counts it, focus is not lost', (await toggle.textContent())?.trim() === 'Archived (1)' && (await focused(page))?.cls === 'search');
+    await toggle.click();
+    await mine().waitFor();
+    check('archive: the archived view lists it, says so, and its button says how to go back', (await page.locator('.group h3').allTextContents()).join() === 'Archived' && (await toggle.textContent())?.trim() === 'Back to conversations' && ((await page.locator('.live').textContent()) ?? '') === 'Showing archived conversations.');
+    await page.locator('.search').fill('job');
+    check('archive: search works inside the archived view', (await page.locator('.row-title').allTextContents()).join() === 'My job list');
+    await page.locator('.search').fill('');
+    await axe(page, 'archived view with a row menu');
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Move out of the archive' }).click();
+    await mine().waitFor({ state: 'detached' });
+    await toggle.click();
+    await mine().waitFor();
+    check('archive: moved out, it is back where it was, still pinned', (await page.locator('.group', { hasText: 'Pinned' }).locator('.row', { hasText: 'My job list' }).count()) === 1);
+
+    await mine().locator('.row-open').focus();
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
-    check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
+    check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await mine().getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
     check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 2);
+    // Later sections find this conversation by its first name.
+    await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
+  });
+
+  await section('answer actions', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'A first try.' });
+    await ask(page, 'rate and retry me');
+    await page.locator('.msg-assistant', { hasText: 'A first try.' }).locator('.actions').waitFor();
+    await idle(page);
+    const up = page.locator('[data-act="rate-helpful"]');
+    const down = page.locator('[data-act="rate-not_helpful"]');
+    check('rate: the buttons say who sees a rating', ((await up.getAttribute('title')) ?? '').includes("site's support team"));
+    await up.click();
+    await page.waitForTimeout(150);
+    check('rate: Helpful is pressed and the announcement says who sees it', (await up.getAttribute('aria-pressed')) === 'true' && ((await page.locator('.live').textContent()) ?? '').startsWith('Rated helpful. Your site'));
+    await up.click();
+    await page.waitForTimeout(150);
+    check('rate: pressing it again keeps the rating, as in ACCESS', (await up.getAttribute('aria-pressed')) === 'true');
+    await down.click();
+    await page.waitForTimeout(150);
+    check('rate: Not helpful replaces it', (await up.getAttribute('aria-pressed')) === 'false' && (await down.getAttribute('aria-pressed')) === 'true');
+    await page.reload();
+    await page.locator('.row', { hasText: 'rate and retry me' }).locator('.row-open').click();
+    await page.locator('.msg-assistant', { hasText: 'A first try.' }).waitFor();
+    check('rate: the rating survives a reload', (await down.getAttribute('aria-pressed')) === 'true');
+
+    const retry = page.locator('[data-act="retry"]');
+    check('try again: offered on the last answer', (await retry.count()) === 1);
+    h.model.push({ text: 'A second try.' });
+    await retry.click();
+    await page.locator('.msg-assistant', { hasText: 'A second try.' }).waitFor();
+    await idle(page);
+    check('try again: the new answer takes the old one\'s place under the same question', (await page.locator('.msg-assistant', { hasText: 'A first try.' }).count()) === 0 && (await page.locator('.msg-user', { hasText: 'rate and retry me' }).count()) === 1 && (await page.locator('.msg-assistant').count()) === 1);
+    check('try again: the new answer starts unrated, and focus is in the message box', (await down.getAttribute('aria-pressed')) === 'false' && (await focused(page))?.tag === 'textarea');
+    await axe(page, 'answer actions');
+
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"77"}' }] }, { text: 'Left job 77 alone.' });
+    await ask(page, 'cancel 77');
+    await page.locator('.approval [data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Left job 77 alone.' }).waitFor();
+    await idle(page);
+    check('try again: not offered on an answer that asked for a change', (await retry.count()) === 0);
+
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.msg-assistant .md table').waitFor();
+  });
+
+  await section('disclaimer links', async () => {
+    const set = (extra: Record<string, unknown>) => page.evaluate((more) => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, ...more };
+    }, extra);
+    await set({ supportUrl: 'https://help.example.edu/', privacyUrl: '/public/privacy.html' });
+    const links = page.locator('.disclaimer a');
+    await links.first().waitFor();
+    const attrs = await links.evaluateAll((all) => all.map((a) => [a.textContent, a.getAttribute('href'), a.getAttribute('target'), a.getAttribute('rel')].join('|')));
+    check('disclaimer: Support and Privacy links open safely in a new tab', attrs.join(' ; ') === 'Support|https://help.example.edu/|_blank|noopener noreferrer ; Privacy|/public/privacy.html|_blank|noopener noreferrer', attrs.join(' ; '));
+    await set({ disclaimer: '', supportUrl: undefined, privacyUrl: undefined });
+    await page.waitForTimeout(100);
+    check('disclaimer: an empty disclaimer with no links shows no line', (await page.locator('.disclaimer').count()) === 0);
+    await set({ disclaimer: "AI can make mistakes. Don't share passwords or secrets." });
   });
 
   await section('site theme', async () => {
@@ -600,6 +751,96 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
   // The 404 and 409 answers are the ones the stale-card and 409 checks provoke.
   const unexpected = state.errors.filter((e) => !/status of (404|409)/.test(e));
   check('page: no console errors or page errors beyond the refusals provoked above', unexpected.length === 0, unexpected.join(' | '));
+  await context.close().catch(() => {});
+}
+
+async function widget(browser: Browser, h: Harness, url: string): Promise<void> {
+  const origin = new URL(url).origin;
+  const { context, page, state } = await open(browser, `${origin}/dashboard/one`);
+  const launcher = page.locator('.launcher');
+
+  await section('widget', async () => {
+    await launcher.waitFor();
+    check('widget: a button on the Dashboard page, panel closed', (await launcher.getAttribute('aria-expanded')) === 'false' && !(await page.locator('.panel').isVisible()) && (await launcher.getAttribute('aria-label')) === 'Cluster Assistant');
+    check('widget: the site\'s ui.theme accent wins over Bootstrap\'s', (await style(page, '.launcher', 'backgroundColor')) === 'rgb(11, 110, 79)');
+    await shadow(page, '(r) => r.querySelector(".oa").style.removeProperty("--theme-accent")');
+    check('widget: with no ui.theme accent it wears the page\'s Bootstrap primary', (await style(page, '.launcher', 'backgroundColor')) === 'rgb(111, 66, 193)');
+    await shadow(page, '(r) => r.querySelector(".oa").style.setProperty("--theme-accent", "#0b6e4f")');
+    check('widget: the page\'s Bootstrap font is inherited', (await style(page, '.oa', 'fontFamily')).startsWith('Georgia'));
+    await launcher.click();
+    await page.locator('.panel').waitFor();
+    check('widget: the button opens a labelled panel with focus in the message box', (await launcher.getAttribute('aria-expanded')) === 'true' && (await shadow<string>(page, '(r) => r.querySelector(".panel").getAttribute("role")')) === 'dialog' && (await focused(page))?.tag === 'textarea');
+    check('widget: the panel is narrow, so the list sits behind its button', (await page.locator('.list-toggle').isVisible()) && !(await page.locator('.side').isVisible()));
+    check('widget: no Dashboard link and no second main landmark in the panel', (await page.locator('.home').count()) === 0 && (await shadow<number>(page, '(r) => r.querySelectorAll("main").length')) === 0);
+
+    h.model.push({ text: `Widget answer with \`code\`.\n\n\`\`\`\nls -l\n\`\`\`\n\n${Array.from({ length: 60 }, (_, i) => `Line ${i + 1} of a long answer.`).join('\n\n')}` });
+    await ask(page, 'from the widget');
+    await page.locator('.msg-assistant', { hasText: 'Widget answer' }).waitFor();
+    await idle(page);
+    check('widget: a question is answered in the panel', (await page.locator('.msg-user', { hasText: 'from the widget' }).count()) === 1);
+    const full = (await page.locator('.full-page').getAttribute('href')) ?? '';
+    check('widget: the full-page link names the app and this conversation', full.startsWith(`${url}#`) && full.length > url.length + 10, full);
+    await axe(page, 'widget open on a Dashboard page');
+
+    await page.locator('textarea').fill('half a thought');
+    await page.keyboard.press('Escape');
+    check('widget: Escape while a message is being written leaves the panel open', await page.locator('.panel').isVisible());
+    await page.locator('textarea').fill('');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('widget: Escape closes the panel and focus goes back to the button', !(await page.locator('.panel').isVisible()) && (await focused(page))?.cls === 'launcher');
+
+    await launcher.click();
+    await page.getByText('Other page').click();
+    await page.waitForURL(/\/dashboard\/two$/);
+    await page.locator('.msg-assistant', { hasText: 'Widget answer' }).waitFor();
+    check('widget: on the next page the panel is open at the same conversation, without taking focus', (await page.locator('.panel').isVisible()) && (await focused(page))?.tag !== 'textarea');
+    await page.waitForTimeout(300);
+    const scroll = await shadow<{ top: number; max: number }>(page, '(r) => { const t = r.querySelector("ood-agent-thread"); return { top: t.scrollTop, max: t.scrollHeight - t.clientHeight }; }');
+    check('widget: the restored conversation is scrolled to its latest message', scroll.max > 200 && scroll.max - scroll.top < 50, JSON.stringify(scroll));
+    await page.locator('.code-block .open-pane').click();
+    await page.locator('.pane').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('widget: Escape in the sheet closes only the sheet', (await page.locator('.pane').count()) === 0 && (await page.locator('.panel').isVisible()));
+
+    await page.goto(full);
+    await page.locator('.bar-title').waitFor();
+    check('widget: the full-page link opens that conversation', (await page.locator('.bar-title').textContent()) === 'from the widget' && (await page.locator('.msg-assistant', { hasText: 'Widget answer' }).count()) === 1);
+  });
+
+  await section('widget: an answer still being written when the user follows a link', async () => {
+    await page.goto(`${origin}/dashboard/one`);
+    await page.locator('.panel').waitFor();
+    h.model.push({ text: 'Still writing this', hang: true });
+    await ask(page, 'slow one');
+    await page.locator('.msg-assistant[data-streaming]').waitFor();
+    await page.getByText('Other page').click();
+    await page.waitForURL(/\/dashboard\/two$/);
+    await page.locator('.msg-user', { hasText: 'slow one' }).waitFor();
+    await page.waitForTimeout(500);
+    await page.locator('.status').waitFor();
+    check('widget: on the next page the answer is still being written there, with Stop', ((await page.locator('.status').textContent()) ?? '').startsWith('Still writing an answer') && (await page.locator('.stop').isVisible()));
+    await page.locator('.stop').click();
+    await page.locator('.send').waitFor({ timeout: 5000 });
+    check('widget: Stop there ends it and the message box is ready again', !(await page.locator('.send').isDisabled()));
+  });
+
+  await section('widget: phone', async () => {
+    const phone = await open(browser, `${origin}/dashboard/one`, { viewport: { width: 390, height: 760 } });
+    await phone.page.locator('.launcher').click();
+    await phone.page.locator('.panel').waitFor();
+    const box = await phone.page.locator('.panel').evaluate((el) => el.getBoundingClientRect());
+    check('widget: on a phone the panel fills the screen', box.width === 390 && box.height === 760, `${box.width}x${box.height}`);
+    check('widget: on a phone the covered button leaves the tab order', !(await phone.page.locator('.launcher').isVisible()));
+    await phone.page.locator('.widget-close').click();
+    check('widget: its close button closes it and focus goes to the button', !(await phone.page.locator('.panel').isVisible()) && (await focused(phone.page))?.cls === 'launcher');
+    await axe(phone.page, 'widget closed on a phone');
+    check('widget: no console errors on a phone', phone.state.errors.length === 0, phone.state.errors.join(' | '));
+    await phone.context.close().catch(() => {});
+  });
+
+  check('widget: no console errors or CSP violations', state.errors.length === 0, state.errors.join(' | '));
   await context.close().catch(() => {});
 }
 
@@ -685,6 +926,7 @@ void (async () => {
     check('csp: the page has no inline script or style', !/<script(?![^>]*\bsrc=)[^>]*>|<style|\sstyle=/i.test(html));
     await fullPage(browser, h, url);
     await darkAndNarrow(browser, url);
+    await widget(browser, h, url);
   } finally {
     await browser.close();
     server.closeAllConnections();

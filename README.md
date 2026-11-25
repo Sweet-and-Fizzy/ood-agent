@@ -2,7 +2,7 @@
 
 An assistant for Open OnDemand. It runs in each user's own per-user server, answers through a model the site chooses, and uses [ood-api](https://github.com/Sweet-and-Fizzy/ood-api)'s tools to look at the user's jobs and files. Any tool that could change something, such as cancelling a job or writing a file, runs only after the user approves it on a card in the chat, and an approved change runs at most once.
 
-The app appears at `/pun/sys/ood-agent/` as a full-page chat.
+The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can also show it as a button and panel on every Dashboard page.
 
 ## Requirements
 
@@ -24,6 +24,20 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat.
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
 The app reads its settings when a user's app starts. After a change, users get it the next time their app starts, or after "Restart Web Server".
+
+## On every Dashboard page
+
+The assistant can sit in the corner of each Dashboard page as a button that opens a small panel. The panel holds the same conversations as the full page, and a link in it opens the full page at the same conversation. Whether the panel is open and which conversation it shows carry over as the user moves between Dashboard pages in the same tab.
+
+1. Copy `contrib/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
+2. Add it to a file in `/etc/ood/config/ondemand.d/`:
+
+   ```yaml
+   custom_javascript_files:
+     - ood-agent.js
+   ```
+
+The button appears only when the app is enabled and its settings load. It takes the Dashboard's Bootstrap primary colour and font unless `ui.theme` sets its own.
 
 ## Before turning it on
 
@@ -62,6 +76,8 @@ model:
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
+| `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
+| `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
@@ -74,7 +90,7 @@ With no page open, Passenger stops the app a few minutes after the last request,
 
 Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
 
-**Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
+**Conversations** can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team. Ratings follow the ACCESS agent's contract (`PUT api/threads/:id/messages/:message_id/rating` with `{ "rating": "helpful" | "not_helpful" }`), and the model never sees them. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Free-text feedback is accepted for ACCESS compatibility but not kept until the app has somewhere on the site's side to send it. They are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
 

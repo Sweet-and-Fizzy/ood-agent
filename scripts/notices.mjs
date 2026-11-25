@@ -59,6 +59,6 @@ if (missing.length > 0) {
 }
 
 const rule = `\n\n${'-'.repeat(72)}\n\n`;
-const header = `ood-agent's built files (build/server.cjs, public/app.js and public/app.css) contain code from the packages below, each under its own licence.`;
+const header = `ood-agent's built files (build/server.cjs, public/app.js, public/widget.js and public/app.css) contain code from the packages below, each under its own licence.`;
 writeFileSync('THIRD_PARTY_NOTICES', `${header}${rule}${sections.join(rule)}\n`);
 console.log(`THIRD_PARTY_NOTICES: ${sections.length} packages`);

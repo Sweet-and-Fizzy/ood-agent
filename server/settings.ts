@@ -31,7 +31,7 @@ export interface Settings {
   tools: { writes: string[] };
   limits: Limits;
   approvals: { expire_minutes: number };
-  ui: { name: string; welcome: string; starters: string[]; theme: Theme };
+  ui: { name: string; welcome: string; starters: string[]; theme: Theme; disclaimer: string; support_url?: string; privacy_url?: string };
   prompt: { file?: string };
   storage: { host_name?: string };
 }
@@ -56,7 +56,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   tools: ['writes'],
   limits: Object.keys(DEFAULT_LIMITS),
   approvals: ['expire_minutes'],
-  ui: ['name', 'welcome', 'starters', 'theme'],
+  ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
   storage: ['host_name'],
 };
@@ -105,6 +105,16 @@ function strings(value: unknown, name: string): string[] {
     fail(`${name} must be a list of strings`);
   }
   return value;
+}
+
+const DISCLAIMER = "AI can make mistakes. Don't share passwords or secrets.";
+
+/** A link the page shows: an https or http address, or a path on the portal. */
+function link(value: unknown, key: 'support_url' | 'privacy_url'): Partial<Record<typeof key, string>> {
+  if (value === undefined) return {};
+  // A browser reads a backslash as a slash, so "/\\host" would leave the portal; neither is allowed after the first slash.
+  if (typeof value === 'string' && (/^https?:\/\/[^\s\\]+$/i.test(value) || /^\/(?![/\\])[^\s\\]*$/.test(value))) return { [key]: value };
+  return fail(`ui.${key} must be an http or https address, or a path starting with /`);
 }
 
 function theme(value: unknown): Theme {
@@ -181,6 +191,10 @@ export function interpret(raw: unknown): Loaded {
         welcome: text(ui.welcome, 'ui.welcome', 'Ask about your jobs and files.'),
         starters: strings(ui.starters, 'ui.starters'),
         theme: theme(ui.theme),
+        // The ACCESS client's wording. An empty string shows none.
+        disclaimer: ui.disclaimer === undefined ? DISCLAIMER : typeof ui.disclaimer === 'string' ? ui.disclaimer.trim() : fail('ui.disclaimer must be text'),
+        ...link(ui.support_url, 'support_url'),
+        ...link(ui.privacy_url, 'privacy_url'),
       },
       prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
       storage: host === undefined ? {} : { host_name: host },
