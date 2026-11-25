@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
-import { Refusal } from '../server/agent/run.js';
+import { Refusal, validTimeZone } from '../server/agent/run.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
 const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
@@ -305,6 +305,11 @@ test('stop before any text arrives saves no empty answer', async () => {
   await pending;
   assert.equal(h.store.read(h.conversation()).messages.at(-1)?.role, 'user');
   await h.close();
+});
+
+test('a time zone is taken only as a zoneinfo name that TZ accepts', () => {
+  for (const zone of ['America/New_York', 'Asia/Kolkata', 'Etc/GMT+5', 'UTC']) assert.ok(validTimeZone(zone), zone);
+  for (const zone of ['+05:00', 'america/new_york', 'Nowhere/Land', '../etc/passwd', '', 42]) assert.ok(!validTimeZone(zone), String(zone));
 });
 
 test('each run starts its tool helper in the user\'s time zone', async () => {

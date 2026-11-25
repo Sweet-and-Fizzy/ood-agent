@@ -131,9 +131,15 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   };
 }
 
-/** Whether a value is a time zone this runtime knows, such as America/New_York. */
-function validTimeZone(zone: unknown): zone is string {
-  if (typeof zone !== 'string' || zone.length > 64) return false;
+// A zoneinfo name as TZ takes it: parts that start with a capital letter,
+// such as America/New_York or Etc/GMT+5. Intl also accepts offsets such as
+// +05:00 and names in any case, which TZ on Linux ignores, leaving the
+// helper in UTC while the prompt names the user's zone.
+const ZONE_NAME = /^[A-Z][A-Za-z0-9_+-]*(?:\/[A-Z][A-Za-z0-9_+-]*)*$/;
+
+/** Whether a value is a time zone this runtime knows and TZ accepts, such as America/New_York. */
+export function validTimeZone(zone: unknown): zone is string {
+  if (typeof zone !== 'string' || zone.length > 64 || !ZONE_NAME.test(zone)) return false;
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: zone });
     return true;
