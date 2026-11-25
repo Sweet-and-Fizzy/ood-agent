@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
-import { Refusal } from '../server/agent/run.js';
+import { Refusal, readsBefore, validTimeZone } from '../server/agent/run.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
 const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
@@ -318,6 +318,39 @@ test('identical reads are listed once, the earliest are kept, and the rest are c
   await h.close();
 });
 
+test('a read with instructions is listed first and warned of, even past the listed few', () => {
+  const read = (id: string, check?: unknown) => ({ id: `t${id}`, role: 'tool', toolCallId: id, content: id, createdAt: '', ...(check ? { check } : {}) });
+  const c = {
+    messages: [
+      { id: 'u', role: 'user', content: 'go', createdAt: '' },
+      {
+        id: 'a', role: 'assistant', content: '', createdAt: '',
+        toolCalls: [...['1', '2', '3', '4', '5', '6', '7'].map((id) => ({ id, name: 'read_file', arguments: JSON.stringify({ path: `/${id}` }) })), { id: 'w', name: 'cancel_job', arguments: '{"job_id":"7"}' }],
+      },
+      read('1', { instructions: false }), read('2', { instructions: false }), read('3', { instructions: false }),
+      read('4', { instructions: false }), read('5', { instructions: false }),
+      read('6', { failed: 'timeout' }), read('7', { instructions: true, quote: 'cancel job 7' }),
+    ],
+    calls: [{ id: 'w', merged: [], name: 'cancel_job', arguments: { job_id: '7' }, state: 'pending' }],
+  } as never;
+  const listed = readsBefore(c, (c as { calls: never[] }).calls[0]!);
+  assert.deepEqual(listed.reads.map((r) => r.arguments.path), ['/7', '/6', '/1', '/2', '/3']);
+  assert.equal(listed.instructions, true);
+  assert.equal(listed.more, 2);
+});
+
+test('reads past the ones the check covers are marked as not checked, never as clean', async () => {
+  const h = await harness({ approvals: { injection_check: true } });
+  const read = (path: string) => ({ name: 'read_file', arguments: JSON.stringify({ path }) });
+  h.model.push({ toolCalls: Array.from({ length: 11 }, (_, i) => read(`/${i + 1}`)) }, { toolCalls: [cancel('7')] });
+  for (let i = 0; i < 10; i++) h.model.push({ text: '{"contains_instructions": false, "quote": ""}' });
+  const [card] = interrupts(await h.say('go'));
+  const unchecked = card!.metadata.after.filter((r: { checkFailed?: boolean }) => r.checkFailed);
+  assert.deepEqual(unchecked.map((r: { arguments: { path: string } }) => r.arguments.path), ['/11'], 'the eleventh read is listed first, as not checked');
+  assert.equal(h.model.received.length, 12, 'only ten checks were made');
+  await h.close();
+});
+
 test('a change repeated in a later turn lists that turn\'s reads', async () => {
   const h = await harness();
   h.model.push({ toolCalls: [cancel('7')] });
@@ -375,5 +408,64 @@ test('with the injection check off, no check is made', async () => {
   const [card] = interrupts(await h.say('go'));
   assert.equal(h.model.received.length, 2);
   assert.equal(card!.metadata.after[0].instructions, undefined);
+  await h.close();
+});
+
+test('stop keeps the text already streamed, marked stopped, and the model is told it was cut short', async () => {
+  const h = await harness();
+  h.model.push({ text: 'Here is the start of an answer', hang: true });
+  const stop = new AbortController();
+  const pending = h.say('go', {}, stop.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 50));
+  stop.abort();
+  assert.deepEqual(finished(await pending).outcome, { type: 'cancelled' });
+  const saved = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.equal(saved.role, 'assistant');
+  assert.equal(saved.role === 'assistant' && saved.incomplete, 'stopped');
+  assert.equal(saved.content, 'Here is the start of an answer');
+
+  h.model.push({ text: 'Carrying on.' });
+  await h.say('continue');
+  const history = h.model.received.at(-1)!.messages;
+  assert.ok(history.some((m) => m.role === 'assistant' && /start of an answer\n\n\[This answer was cut short/.test(String(m.content))));
+  await h.close();
+});
+
+test('a model that times out mid-answer leaves its text marked failed', async () => {
+  const h = await harness({ limits: { model_seconds: 1 } });
+  h.model.push({ text: 'Half an answer', hang: true });
+  const events = await h.say('go');
+  assert.equal(events.at(-1)?.type, 'RUN_ERROR');
+  const saved = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.equal(saved.role === 'assistant' && saved.incomplete, 'failed');
+  assert.equal(saved.content, 'Half an answer');
+  await h.close();
+});
+
+test('stop before any text arrives saves no empty answer', async () => {
+  const h = await harness();
+  h.model.push({ text: '', hang: true });
+  const stop = new AbortController();
+  const pending = h.say('go', {}, stop.signal);
+  while (h.model.received.length === 0) await new Promise((r) => setTimeout(r, 10));
+  stop.abort();
+  await pending;
+  assert.equal(h.store.read(h.conversation()).messages.at(-1)?.role, 'user');
+  await h.close();
+});
+
+test('a time zone is taken only as a zoneinfo name that TZ accepts', () => {
+  for (const zone of ['America/New_York', 'Asia/Kolkata', 'Etc/GMT+5', 'UTC']) assert.ok(validTimeZone(zone), zone);
+  for (const zone of ['+05:00', 'america/new_york', 'Nowhere/Land', '../etc/passwd', '', 42]) assert.ok(!validTimeZone(zone), String(zone));
+});
+
+test('each run starts its tool helper in the user\'s time zone', async () => {
+  const h = await harness();
+  const envLog = join(h.store.root, 'tool-env.log');
+  h.toolEnv.FAKE_TOOLS_ENV_LOG = envLog;
+  h.model.push({ text: 'Hello.' });
+  await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
+  assert.match(readFileSync(envLog, 'utf8'), /^TZ=America\/New_York$/m);
   await h.close();
 });

@@ -20,7 +20,20 @@ export interface AssistantMessage {
   role: 'assistant';
   content: string;
   toolCalls?: ToolCall[];
+  /**
+   * Set when the answer ended before the model finished it: 'stopped' by
+   * the user's Stop, 'failed' by a model error or time limit, 'interrupted'
+   * when the app itself stopped, as Passenger does when no page is open.
+   * The content is what had arrived by then.
+   */
+  incomplete?: 'stopped' | 'failed' | 'interrupted';
   createdAt: string;
+  /**
+   * The user's rating of this answer, for the site's support team. Values
+   * and meaning follow the ACCESS agent's rating contract. The model never
+   * sees it.
+   */
+  rating?: Rating;
 }
 
 /**
@@ -129,6 +142,37 @@ export interface Conversation {
   /** Run ids already used, so a run id is never accepted twice. */
   runIds: string[];
   turn: Turn;
+  /** Kept at the top of the list. */
+  pinned?: boolean;
+  /** Kept out of the list until the user looks at archived conversations. */
+  archived?: boolean;
+  /** The user named it, so its first message no longer does. */
+  renamed?: boolean;
+  /** Answers the user asked to have tried again, kept for the record but no longer shown or sent to the model. */
+  replaced?: ReplacedAnswer[];
+}
+
+export type Rating = 'helpful' | 'not_helpful';
+
+/** The ids of the answers a user can rate: the last message with text in each exchange, as in ACCESS. */
+export function turnAnswerIds(c: Conversation): Set<string> {
+  const ids = new Set<string>();
+  let last: string | undefined;
+  for (const m of c.messages) {
+    if (m.role === 'user') {
+      if (last) ids.add(last);
+      last = undefined;
+    } else if (m.role === 'assistant' && m.content.trim() !== '') last = m.id;
+  }
+  if (last) ids.add(last);
+  return ids;
+}
+
+export interface ReplacedAnswer {
+  /** The id of the question it answered. */
+  after: string;
+  at: string;
+  messages: Message[];
 }
 
 /**
@@ -150,4 +194,18 @@ export interface ConversationSummary {
   id: string;
   title: string;
   updatedAt: string;
+  pinned: boolean;
+  archived: boolean;
+}
+
+/** Control, direction-changing and invisible characters, which would let a title hide what it says. */
+export const HIDDEN_IN_TITLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** A title from the first message: one line, without hidden characters, at most 60 characters. */
+export function titleFrom(text: string): string {
+  return text.replace(HIDDEN_IN_TITLE, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'New conversation';
+}
+
+export function summaryOf(c: Conversation): ConversationSummary {
+  return { id: c.id, title: c.title, updatedAt: c.updatedAt, pinned: c.pinned === true, archived: c.archived === true };
 }

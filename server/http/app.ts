@@ -7,12 +7,14 @@ import { join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
-import { Refusal, readRunInput, type Runner } from '../agent/run.js';
+import { Refusal, readRunInput, regenerateRefusal, type Runner } from '../agent/run.js';
 import type { Settings } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
 import { displayName } from '../tools/names.js';
+import { exportFileName, exportMarkdown } from '../agent/export.js';
+import { HIDDEN_IN_TITLE, summaryOf, turnAnswerIds, type Conversation } from '../../shared/conversation.js';
 
 export const CSP = [
   "default-src 'none'",
@@ -99,6 +101,38 @@ function checkSite(req: IncomingMessage, changes: boolean): void {
   if (!hosts.includes(origin)) throw new HttpError(403, 'requests from other sites are refused');
 }
 
+// The ACCESS agent's words for these, which its clients look for.
+const THREAD_NOT_FOUND = 'Thread not found';
+export const RUN_ACTIVE = 'A run is already active on this thread';
+
+const TITLE_MAX = 120;
+
+/** A conversation's ratings by answer id, so a reload shows what was chosen. */
+function ratingsOf(c: Conversation): Record<string, string> {
+  return Object.fromEntries(c.messages.flatMap((m) => (m.role === 'assistant' && m.rating ? [[m.id, m.rating]] : [])));
+}
+
+/** A change to how a conversation is filed: its name, its pin, whether it is archived. */
+function readFiling(body: unknown): { title?: string; pinned?: boolean; archived?: boolean } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'the body must be an object');
+  const filing: { title?: string; pinned?: boolean; archived?: boolean } = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (key === 'title') {
+      if (typeof value !== 'string') throw new HttpError(400, 'title must be text');
+      const title = value.replace(/\s+/g, ' ').trim();
+      // Control, direction-changing and invisible characters would let a name hide what it says.
+      if (title === '' || title.length > TITLE_MAX || new RegExp(HIDDEN_IN_TITLE.source).test(title)) {
+        throw new HttpError(400, `title must be 1 to ${TITLE_MAX} visible characters`);
+      }
+      filing.title = title;
+    } else if (key === 'pinned' || key === 'archived') {
+      if (typeof value !== 'boolean') throw new HttpError(400, `${key} must be true or false`);
+      filing[key] = value;
+    } else throw new HttpError(400, `unknown field ${key}`);
+  }
+  return filing;
+}
+
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const type = String(req.headers['content-type'] ?? '');
   if (!/^application\/json\s*(;|$)/i.test(type)) throw new HttpError(415, 'the body must be JSON');
@@ -135,13 +169,18 @@ function page(name: string): string {
 
 const ASSET_TYPES: Record<string, string> = {
   'app.js': 'text/javascript; charset=utf-8',
+  'widget.js': 'text/javascript; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
 };
 
-export function createApp(options: AppOptions): RequestListener & { activeRuns: Map<string, { runId: string; stop: AbortController }> } {
+export function createApp(options: AppOptions): RequestListener & {
+  activeRuns: Map<string, { runId: string; stop: AbortController }>;
+  stopTurns(reason: string, waitMs: number): Promise<string[]>;
+} {
   const base = options.base.replace(/\/+$/, '');
   const heartbeatMs = options.heartbeatMs ?? HEARTBEAT_MS;
   const activeRuns = new Map<string, { runId: string; stop: AbortController }>();
+  let admitting = 0;
   let probe: { at: number; result: Promise<boolean> } | undefined;
 
   const toolsAvailable = (): Promise<boolean> => {
@@ -175,6 +214,9 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       welcome: ui.welcome,
       starters: ui.starters,
       theme: ui.theme,
+      disclaimer: ui.disclaimer,
+      ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
+      ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
@@ -197,12 +239,31 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         ...(r.outcome ? { outcome: r.outcome } : {}),
       })),
       answering: activeRuns.has(id),
+      // So a page that did not start the run can still stop it.
+      ...(activeRuns.has(id) ? { runId: activeRuns.get(id)?.runId } : {}),
+      // Whether the last answer can be tried again, so the page shows the button only then.
+      retry: !activeRuns.has(id) && regenerateRefusal(c) === undefined,
+      ratings: ratingsOf(c),
     };
   };
 
   const run = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const input = readRunInput(await readJson(req));
-    const admitted = await state.runner.admit(id, input);
+    // Turns go on after their page closes, so one user could leave many
+    // running. The check comes before admission, which saves the message
+    // and any approval answers, and a place is held while admission runs,
+    // so two requests at once cannot both slip under the limit.
+    const most = state.settings.limits.turns_running;
+    if (activeRuns.size + admitting >= most) {
+      throw new HttpError(429, `${most === 1 ? 'An answer is' : `${most} answers are`} already being written in other conversations. Wait for one to finish, or open it and stop it, then send this again.`);
+    }
+    admitting++;
+    let admitted: Awaited<ReturnType<typeof state.runner.admit>>;
+    try {
+      admitted = await state.runner.admit(id, input);
+    } finally {
+      admitting--;
+    }
     const stop = new AbortController();
     activeRuns.set(id, { runId: input.runId, stop });
     res.writeHead(200, {
@@ -211,20 +272,19 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       'x-accel-buffering': 'no',
     });
     res.flushHeaders();
+    // The turn belongs to the conversation, not to this connection. When the
+    // page goes away, such as when the user follows a link from the Dashboard
+    // widget, the turn goes on and is saved as usual; the next page finds the
+    // conversation answering and reads it again. Only Stop, through the
+    // cancel endpoint, or the turn's own limits end it early.
     const write = (chunk: string): void => {
-      if (res.destroyed || res.writableEnded) {
-        stop.abort();
-        return;
-      }
-      res.write(chunk, (error) => {
-        if (error) stop.abort();
+      if (res.destroyed || res.writableEnded) return;
+      res.write(chunk, () => {
+        // A failed write means the page has gone; the turn carries on.
       });
     };
     const heartbeat = setInterval(() => write(': keepalive\n\n'), heartbeatMs);
-    // A closed connection is treated as Stop.
-    res.on('close', () => {
-      if (!res.writableFinished) stop.abort();
-    });
+    res.on('close', () => clearInterval(heartbeat));
     const emitter = new Emitter((event: BaseEvent) => write(`data: ${JSON.stringify(event)}\n\n`), id, input.runId);
     try {
       await state.runner.execute(admitted, emitter, stop.signal);
@@ -243,24 +303,41 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
     const parts = path.split('/');
-    if (parts[0] !== 'threads') throw new HttpError(404, 'not found');
+    if (parts[0] !== 'threads') throw new HttpError(404, 'Not Found');
 
     if (parts.length === 1) {
       if (method === 'GET') return send(res, 200, state.store.list());
       if (method === 'POST') {
         const c = state.store.create();
-        return send(res, 201, { id: c.id, title: c.title, updatedAt: c.updatedAt });
+        return send(res, 201, summaryOf(c));
       }
       throw new HttpError(405, 'method not allowed');
     }
 
     const id = parts[1] ?? '';
-    if (!isConversationId(id)) throw new HttpError(404, 'not found');
+    if (!isConversationId(id)) throw new HttpError(404, THREAD_NOT_FOUND);
     if (parts.length === 2) {
       if (method === 'GET') return send(res, 200, thread(state, id));
+      if (method === 'PATCH') {
+        const filing = readFiling(await readJson(req));
+        const summary = await state.store.change(
+          id,
+          (c) => {
+            if (filing.title !== undefined) {
+              c.title = filing.title;
+              c.renamed = true;
+            }
+            if (filing.pinned !== undefined) c.pinned = filing.pinned;
+            if (filing.archived !== undefined) c.archived = filing.archived;
+            return summaryOf(c);
+          },
+          false,
+        );
+        return send(res, 200, summary);
+      }
       if (method === 'DELETE') {
         const release = await state.store.runLock(id);
-        if (!release) throw new HttpError(409, 'this conversation is still answering');
+        if (!release) throw new HttpError(409, 'An answer is still being written. Try again when it finishes.');
         try {
           const reason = await state.store.delete(id, (c) => state.runner.deleteRefusal(c));
           if (reason) throw new HttpError(409, reason);
@@ -271,14 +348,52 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       }
       throw new HttpError(405, 'method not allowed');
     }
+    // Ratings follow the ACCESS agent's contract: PUT .../messages/:id/rating
+    // with { rating: "helpful" | "not_helpful", feedback? }, answered with
+    // { message_id, rating }, a later rating replacing an earlier one.
+    if (parts[2] === 'messages' && parts.length === 5 && parts[4] === 'rating' && method === 'PUT') {
+      const body = (await readJson(req)) as { rating?: unknown; feedback?: unknown } | null;
+      const rating = body?.rating;
+      if (!body || typeof body !== 'object' || (rating !== 'helpful' && rating !== 'not_helpful')) throw new HttpError(400, 'rating must be "helpful" or "not_helpful"');
+      if (body.feedback !== undefined && body.feedback !== null && (typeof body.feedback !== 'string' || body.feedback.length > 2000)) throw new HttpError(400, 'feedback must be text of at most 2000 characters');
+      // Feedback text belongs with the site's team. Until the app has a way
+      // to send it there, it is neither kept nor logged.
+      const messageId = parts[3] ?? '';
+      await state.store.change(
+        id,
+        (c) => {
+          const message = c.messages.find((m) => m.id === messageId);
+          if (message?.role !== 'assistant' || !turnAnswerIds(c).has(messageId)) throw new NotFound();
+          message.rating = rating;
+        },
+        false,
+      );
+      // For the site: the per-user server log is where an admin can count
+      // ratings. No text from the conversation is ever written here.
+      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${state.settings.model.name}\n`);
+      return send(res, 200, { message_id: messageId, rating });
+    }
+    if (parts[2] === 'ratings' && parts.length === 3 && method === 'GET') {
+      return send(res, 200, { ratings: ratingsOf(state.store.read(id)) });
+    }
+    if (parts[2] === 'export' && parts.length === 3 && method === 'GET') {
+      const conversation = state.store.read(id);
+      const name = exportFileName(conversation.title, conversation.id);
+      res.writeHead(200, {
+        'content-type': 'text/markdown; charset=utf-8',
+        'content-disposition': `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'cache-control': 'no-store',
+      });
+      return void res.end(exportMarkdown(conversation, state.settings.ui.name));
+    }
     if (parts[2] === 'runs' && parts.length === 3 && method === 'POST') return run(state, id, req, res);
     if (parts[2] === 'runs' && parts.length === 5 && parts[4] === 'cancel' && method === 'POST') {
       const active = activeRuns.get(id);
-      if (!active || active.runId !== parts[3]) throw new HttpError(404, 'that run is not active');
+      if (!active || active.runId !== parts[3]) throw new HttpError(404, 'Run not found');
       active.stop.abort();
-      return send(res, 202, { stopping: true });
+      return send(res, 200, { status: 'cancelled' });
     }
-    throw new HttpError(404, 'not found');
+    throw new HttpError(404, 'Not Found');
   };
 
   const listener = (req: IncomingMessage, res: ServerResponse): void => {
@@ -290,7 +405,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
     void (async () => {
       try {
         if (pathname === base) return send(res, 301, undefined, { location: `${base}/` });
-        if (!pathname.startsWith(`${base}/`)) throw new HttpError(404, 'not found');
+        if (!pathname.startsWith(`${base}/`)) throw new HttpError(404, 'Not Found');
         const path = pathname.slice(base.length + 1);
         if (path === '' && (req.method === 'GET' || req.method === 'HEAD')) {
           const name = options.state.enabled ? options.state.settings.ui.name : 'Assistant';
@@ -300,30 +415,40 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         if (path.startsWith('assets/') && req.method === 'GET') {
           const file = path.slice('assets/'.length);
           const type = ASSET_TYPES[file];
-          if (!type) throw new HttpError(404, 'not found');
+          if (!type) throw new HttpError(404, 'Not Found');
           let body: Buffer;
           try {
             body = readFileSync(join(options.publicDir, file));
           } catch {
-            throw new HttpError(404, 'not found');
+            throw new HttpError(404, 'Not Found');
           }
           res.writeHead(200, { 'content-type': type, 'cache-control': 'no-cache' });
           return void res.end(body);
         }
         if (path.startsWith('api/')) return await api(path.slice('api/'.length), req, res);
-        throw new HttpError(404, 'not found');
+        throw new HttpError(404, 'Not Found');
       } catch (error) {
         if (res.headersSent) {
           if (!res.writableEnded) res.end();
           return;
         }
-        if (error instanceof HttpError || error instanceof Refusal) return send(res, error.status, { error: error.message });
-        if (error instanceof NotFound) return send(res, 404, { error: error.message });
-        if (error instanceof LockTimeout) return send(res, 503, { error: 'the conversation is busy; try again' });
+        // Error bodies follow the ACCESS agent's: { detail }, with the same
+        // words for the cases its clients look for.
+        if (error instanceof HttpError || error instanceof Refusal) return send(res, error.status, { detail: error.message });
+        if (error instanceof NotFound) return send(res, 404, { detail: THREAD_NOT_FOUND });
+        if (error instanceof LockTimeout) return send(res, 503, { detail: 'The conversation is busy. Try again.' });
         process.stderr.write(`ood-agent: request failed: ${(error as Error).stack ?? String(error)}\n`);
-        return send(res, 500, { error: 'internal error' });
+        return send(res, 500, { detail: 'Internal error' });
       }
     })();
   };
-  return Object.assign(listener, { activeRuns });
+  /** Stops every running turn with this reason and waits, at most waitMs, for them to end. Returns their conversations. */
+  const stopTurns = async (reason: string, waitMs: number): Promise<string[]> => {
+    const running = [...activeRuns.entries()];
+    for (const [, active] of running) active.stop.abort(reason);
+    for (let waited = 0; waited < waitMs && running.some(([id]) => activeRuns.has(id)); waited += 50) await new Promise((r) => setTimeout(r, 50));
+    return running.map(([id]) => id);
+  };
+
+  return Object.assign(listener, { activeRuns, stopTurns });
 }
