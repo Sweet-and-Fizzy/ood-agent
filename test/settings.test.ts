@@ -11,7 +11,7 @@ const minimal = { enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', nam
 test('minimal settings fill in defaults', () => {
   const loaded = interpret(minimal);
   assert.ok(loaded.ok);
-  assert.equal(loaded.settings.limits.steps_per_turn, 8);
+  assert.equal(loaded.settings.limits.steps_per_turn, 20);
   assert.equal(loaded.settings.ood_api.command, '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio');
   assert.equal(loaded.settings.approvals.expire_minutes, 30);
 });
