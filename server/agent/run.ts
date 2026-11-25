@@ -597,6 +597,9 @@ export class Runner {
     const now = this.now();
     const expiresAt = iso(now + this.settings.approvals.expire_minutes * 60_000);
     const fresh = new Set<string>();
+    // Notes go after every tool message of this response, since chat
+    // completions needs each call's tool message straight after the calls.
+    const notes: string[] = [];
     for (const { call, tool, args } of writes) {
       const print = fingerprint(call.name, args);
       const tell = (content: string): void => {
@@ -610,7 +613,8 @@ export class Runner {
       }
       for (const older of c.calls) {
         if (older.state === 'pending' && !older.approved && older.name === call.name && !fresh.has(older.id)) {
-          this.finish(c, older, 'superseded', 'Replaced by a changed version. Nothing was changed.');
+          this.finish(c, older, 'superseded', 'Replaced by a changed version. Nothing was changed.', false);
+          notes.push(`${displayName(older.name)} ${JSON.stringify(older.arguments)}: ${older.outcome}`);
         }
       }
       c.calls.push({
@@ -629,6 +633,7 @@ export class Runner {
       fresh.add(call.id);
       tell(WAITING);
     }
+    for (const note of notes) this.note(c, note);
   }
 
   /**

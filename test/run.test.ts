@@ -248,3 +248,17 @@ test('with the helper off, the model answers without tools and is told why', asy
   assert.match(String(h.model.received[0]?.messages[0]?.content), /No tools are available/);
   await h.close();
 });
+
+test('a changed write replaces its waiting card, and the history stays valid', async () => {
+  const h = await harness();
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [first] = interrupts(await h.say('cancel job 7'));
+  h.model.push({ toolCalls: [cancel('8')] });
+  const [second] = interrupts(await h.say('no, job 8', { resume: [{ interruptId: first!.id, status: 'cancelled' }] }));
+  assert.equal(h.store.read(h.conversation()).calls[0]?.state, 'superseded');
+  h.model.push({ text: 'Left it alone.' });
+  const events = await h.answer([{ interruptId: second!.id, approve: false }]);
+  assert.equal(text(events), 'Left it alone.');
+  assert.deepEqual(h.calls(), []);
+  await h.close();
+});
