@@ -1,0 +1,144 @@
+# Makes a release a site can install by cloning its tag:
+#
+#   git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git \
+#     /var/www/ood/apps/sys/ood-agent
+#
+# Run it from the Actions tab on main, with the version to release. The
+# version must already be in package.json and have a section in
+# CHANGELOG.md, and the CI workflow's run for that commit must have passed.
+# The tag points at a commit that adds the built files to that commit; it is
+# on no branch.
+#
+# The build job installs and runs the dependencies with a read-only token.
+# The release job installs nothing and alone can write. It hands the token
+# only to the steps that run git and gh, never to the step that starts the
+# built app.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, such as 0.1.0'
+        required: true
+
+concurrency: release
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the version and write the notes
+        run: |
+          mkdir -p release
+          node scripts/release-notes.mjs "$VERSION" > release/notes.md
+
+      - name: Check the CI workflow passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --event push --limit 1 --json conclusion --jq '.[0].conclusion // "none"')
+          if [ "$conclusion" != success ]; then
+            echo "The CI workflow's latest run on $GITHUB_SHA has not passed (it is: $conclusion)"
+            exit 1
+          fi
+
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/notices.mjs
+      - run: node scripts/smoke.mjs
+
+      - name: Keep the release files
+        run: |
+          for file in $(jq -r '.[]' scripts/release-files.json); do
+            mkdir -p "release/files/$(dirname "$file")"
+            cp "$file" "release/files/$file"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Tag a commit with the built files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ runner.temp }}/release
+        run: |
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --tags "$remote" "refs/tags/v$VERSION" >/dev/null; then
+            # A re-run after a failed publish: the tag may stay only if this
+            # workflow made it from this same commit.
+            git fetch --quiet --no-tags "$remote" "refs/tags/v$VERSION:refs/tags/v$VERSION"
+            if [ "$(git rev-parse "v$VERSION^{commit}^")" != "$GITHUB_SHA" ]; then
+              echo "v$VERSION already exists and was not made from $GITHUB_SHA; release a new version instead"
+              exit 1
+            fi
+            echo "v$VERSION was already tagged from this commit; publishing its release"
+          else
+            cp -R "$RELEASE/files/." .
+            git add --force $(jq -r '.[]' scripts/release-files.json)
+            git commit --quiet --message "release: v$VERSION"
+            git tag --annotate "v$VERSION" --message "v$VERSION"
+          fi
+
+      - name: Start the tagged tree as a site would
+        run: node scripts/smoke.mjs "v$VERSION"
+
+      - name: Push the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          remote="https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          if ! git ls-remote --exit-code --tags "$remote" "refs/tags/v$VERSION" >/dev/null; then
+            git push "$remote" "refs/tags/v$VERSION"
+          fi
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE: ${{ runner.temp }}/release
+        run: |
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "The v$VERSION release already exists"
+            exit 0
+          fi
+          git archive --prefix=ood-agent/ --output "$RUNNER_TEMP/ood-agent-$VERSION.tar.gz" "v$VERSION"
+          gh release create "v$VERSION" "$RUNNER_TEMP/ood-agent-$VERSION.tar.gz" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "v$VERSION" --notes-file "$RELEASE/notes.md"

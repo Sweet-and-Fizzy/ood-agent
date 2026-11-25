@@ -29,6 +29,7 @@ const STRINGS = {
   send: 'Send',
   stop: 'Stop',
   stopped: 'Stopped before the answer finished.',
+  cut_off: 'The answer was cut off by an error before it finished.',
   stopped_announce: 'Stopped.',
   thinking: 'Working on an answer',
   answer_complete: 'Answer: %{text}',
