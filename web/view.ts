@@ -9,6 +9,8 @@ export interface ToolView {
   result?: string;
   /** running, done, failed, or a write's state: pending, claimed, unknown, declined, expired, superseded, stopped. */
   status: string;
+  /** Why the site's judge let this change run without a card. */
+  automatic?: string;
 }
 
 export type Item =
@@ -37,7 +39,11 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
       if (tool) tool.result = message.content;
     }
   }
-  for (const tool of tools.values()) tool.status = toolStatus(tool, calls, false);
+  for (const tool of tools.values()) {
+    tool.status = toolStatus(tool, calls, false);
+    const automatic = calls.find((c) => c.id === tool.id)?.automatic;
+    if (automatic) tool.automatic = automatic;
+  }
   return items;
 }
 

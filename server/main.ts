@@ -8,6 +8,7 @@ import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
 import { Store, defaultRoot } from './store/conversations.js';
+import { PreferenceStore, defaultPreferencesPath } from './store/preferences.js';
 import { ToolChild } from './tools/child.js';
 
 function state(): AppState {
@@ -23,13 +24,15 @@ function state(): AppState {
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
   const startChild = (): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, process.env, settings.limits.read_seconds * 1000);
+  const preferences = new PreferenceStore(process.env.OOD_AGENT_PREFERENCES ?? defaultPreferencesPath());
   const runner = new Runner({
     settings,
     store,
+    preferences,
     model: new ModelClient({ baseURL: settings.model.base_url, model: settings.model.name, apiKey, timeoutMs: settings.limits.model_seconds * 1000 }),
     startChild,
   });
-  return { enabled: true, settings, store, runner, probe: startChild };
+  return { enabled: true, settings, store, runner, probe: startChild, preferences };
 }
 
 const appState = state();

@@ -8,6 +8,7 @@ import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
 import { Refusal, readRunInput, type Runner } from '../agent/run.js';
+import type { PreferenceStore } from '../store/preferences.js';
 import type { Settings } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
@@ -31,7 +32,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PROBE_TTL_MS = 60_000;
 
 export type AppState =
-  | { enabled: true; settings: Settings; store: Store; runner: Runner; probe: () => Promise<ToolChild> }
+  | { enabled: true; settings: Settings; store: Store; runner: Runner; probe: () => Promise<ToolChild>; preferences: PreferenceStore }
   | { enabled: false; reason: string };
 
 export interface AppOptions {
@@ -176,6 +177,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
       starters: ui.starters,
       theme: ui.theme,
       toolsAvailable: await toolsAvailable(),
+      automaticApprovals: state.settings.approvals.judge,
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
   };
@@ -195,6 +197,7 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
         state: r.state,
         running: state.runner.stillRunning(c, r),
         ...(r.outcome ? { outcome: r.outcome } : {}),
+        ...(r.automatic ? { automatic: r.automatic } : {}),
       })),
       answering: activeRuns.has(id),
     };
@@ -242,6 +245,16 @@ export function createApp(options: AppOptions): RequestListener & { activeRuns: 
 
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
+    if (path === 'preferences') {
+      if (method === 'GET') return send(res, 200, state.preferences.read());
+      if (method === 'PUT') {
+        const body = await readJson(req);
+        const ask = (body as { askEveryTime?: unknown } | null)?.askEveryTime;
+        if (typeof ask !== 'boolean') throw new HttpError(400, 'askEveryTime must be true or false');
+        return send(res, 200, state.preferences.write({ askEveryTime: ask }));
+      }
+      throw new HttpError(405, 'method not allowed');
+    }
     const parts = path.split('/');
     if (parts[0] !== 'threads') throw new HttpError(404, 'not found');
 

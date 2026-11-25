@@ -15,6 +15,12 @@ export interface Config {
   theme: Theme;
   notice?: string;
   toolsAvailable: boolean;
+  /** The site lets a change the user plainly asked for run without a card. */
+  automaticApprovals?: boolean;
+}
+
+export interface Preferences {
+  askEveryTime: boolean;
 }
 
 export interface Summary {
@@ -63,6 +69,8 @@ export interface CallView {
   state: string;
   running: boolean;
   outcome?: string;
+  /** The judge's reason, when the change ran without a card. */
+  automatic?: string;
 }
 
 export interface Thread {
@@ -165,6 +173,8 @@ export const api = {
   thread: (id: string) => request<Thread>('GET', `api/threads/${id}`),
   remove: (id: string) => request<void>('DELETE', `api/threads/${id}`),
   cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
+  preferences: () => request<Preferences>('GET', 'api/preferences'),
+  savePreferences: (preferences: Preferences) => request<Preferences>('PUT', 'api/preferences', preferences),
 
   /**
    * Starts a run and streams its events. Resolves when the stream ends; a

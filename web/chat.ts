@@ -37,6 +37,7 @@ export class AgentChat extends LitElement {
     approvals: { state: true },
     decisions: { state: true },
     calls: { state: true },
+    askEveryTime: { state: true },
     loading: { state: true },
     busy: { state: true },
     streamingId: { state: true },
@@ -58,6 +59,7 @@ export class AgentChat extends LitElement {
   declare approvals: Interrupt[];
   declare decisions: Map<string, boolean>;
   declare calls: CallView[];
+  declare askEveryTime: boolean | null;
   declare loading: boolean;
   declare busy: boolean;
   declare streamingId: string | null;
@@ -88,6 +90,7 @@ export class AgentChat extends LitElement {
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
+    this.askEveryTime = null;
     this.loading = false;
     this.busy = false;
     this.streamingId = null;
@@ -216,7 +219,18 @@ export class AgentChat extends LitElement {
     try {
       this.config = await api.config();
       if (this.config.enabled) this.conversations = await api.threads();
+      if (this.config.enabled && this.config.automaticApprovals) this.askEveryTime = (await api.preferences()).askEveryTime;
     } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
+
+  private async setAskEveryTime(value: boolean): Promise<void> {
+    this.askEveryTime = value;
+    try {
+      this.askEveryTime = (await api.savePreferences({ askEveryTime: value })).askEveryTime;
+    } catch (error) {
+      this.askEveryTime = !value;
       this.error = (error as Error).message;
     }
   }
@@ -588,7 +602,8 @@ export class AgentChat extends LitElement {
         <span class="probe" hidden></span>
         <div class="panel">
           <ood-agent-conversations class="side" aria-labelledby="oa-list-title" role="navigation"
-            .conversations=${this.conversations} .current=${this.currentId}
+            .conversations=${this.conversations} .current=${this.currentId} .askEveryTime=${this.askEveryTime}
+            @oa-ask-every-time=${(event: CustomEvent<{ value: boolean }>) => this.setAskEveryTime(event.detail.value)}
             @oa-open=${(event: CustomEvent<{ id: string }>) => this.openConversation(event.detail.id)}
             @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
             @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>

@@ -24,6 +24,8 @@ import { displayName } from '../tools/names.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { InjectionCheck } from './injection.js';
+import { IntentJudge, alwaysAsks } from './judge.js';
+import { PreferenceStore, defaultPreferencesPath } from '../store/preferences.js';
 import { systemPrompt } from './prompt.js';
 
 /** A request the server refuses before streaming, with its HTTP status. */
@@ -297,6 +299,30 @@ export interface RunnerOptions {
    * calls-saved, claim-file, claimed, sent, result, between-writes.
    */
   checkpoint?: (point: string) => Promise<void> | void;
+  /** The user's own choices; read from their home when not given. */
+  preferences?: PreferenceStore;
+}
+
+/**
+ * Why a waiting call must be shown to the user whatever the judge would say,
+ * or undefined when the judge may decide it. Every read of the turn must
+ * have been checked and found free of instructions to the assistant.
+ */
+export function needsCard(c: Conversation, record: CallRecord, judgeTools: readonly string[]): string | undefined {
+  if (!judgeTools.includes(record.name)) return 'the site does not let this tool run without asking';
+  if (alwaysAsks(record.name)) return 'deleting always asks';
+  const meta = interruptFor(c, record).metadata as { mayHaveRun: boolean; declinedBefore: boolean };
+  if (meta.mayHaveRun) return 'the same change may already have gone through';
+  if (meta.declinedBefore) return 'the same change was declined before';
+  let start = c.messages.length;
+  while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
+  const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
+  for (const message of c.messages.slice(start)) {
+    if (message.role !== 'tool' || message.notRun || writes.has(message.toolCallId)) continue;
+    const check = message.check;
+    if (!check || !('instructions' in check) || check.instructions) return 'something read this turn was not found clean';
+  }
+  return undefined;
 }
 
 export class Runner {
@@ -307,6 +333,8 @@ export class Runner {
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
+  private readonly judge: IntentJudge | undefined;
+  private readonly preferences: PreferenceStore;
   /** Writes still running in this process, by conversation and call id. */
   private readonly inflight = new Map<string, Promise<void>>();
 
@@ -320,6 +348,10 @@ export class Runner {
     this.injection = this.settings.approvals.injection_check
       ? new InjectionCheck(this.model, this.settings.approvals.injection_model)
       : undefined;
+    this.judge = this.settings.approvals.judge
+      ? new IntentJudge(this.model, this.settings.approvals.judge_model, this.settings.approvals.judge_seconds * 1000)
+      : undefined;
+    this.preferences = options.preferences ?? new PreferenceStore(defaultPreferencesPath());
   }
 
   /** Resolves once every write still running in this process has been saved. */
@@ -586,7 +618,13 @@ export class Runner {
         }
         await this.checkReads(emitter, signal, () => conversation, save);
         await save((c) => this.propose(c, writes, input.runId));
-        break;
+        if (!(await this.approveAutomatically(emitter, signal, tools, () => conversation, save))) break;
+        const sent = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
+        if (sent === 'detached') {
+          await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
+          emitter.finished(await save((c) => this.raise(c)));
+          return;
+        }
       }
       emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers });
     } catch (error) {
@@ -720,6 +758,58 @@ export class Runner {
       emitter.stepFinished(step);
     }
     if (signal.aborted) throw new Stopped();
+  }
+
+  /**
+   * Lets the site's judge approve the waiting changes, when the site has a
+   * judge and the user has not asked to see every change. It approves all
+   * of them or none: if any one needs a card, they all get one. Returns
+   * whether they were approved.
+   */
+  private async approveAutomatically(
+    emitter: Emitter,
+    signal: AbortSignal,
+    tools: RunTools,
+    current: () => Conversation,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+  ): Promise<boolean> {
+    const judge = this.judge;
+    if (!judge || this.preferences.read().askEveryTime) return false;
+    const c = current();
+    const waiting = c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r));
+    if (waiting.length === 0 || waiting.some((r) => needsCard(c, r, this.settings.approvals.judge_tools))) return false;
+
+    const said = c.messages.filter((m) => m.role === 'user').map((m) => m.content);
+    const step = `judge:${randomId(6)}`;
+    emitter.stepStarted(step, 'Checking the request');
+    let verdicts;
+    try {
+      verdicts = await Promise.all(
+        waiting.map((r) => judge.judge(said, {
+          tool: r.name,
+          description: tools.find(r.name)?.description ?? '',
+          arguments: r.arguments,
+          declinedBefore: false,
+        }, signal)),
+      );
+    } finally {
+      emitter.stepFinished(step);
+    }
+    if (signal.aborted) throw new Stopped();
+    if (!verdicts.every((v) => 'approve' in v && v.approve)) return false;
+
+    const ids = new Set(waiting.map((r) => r.id));
+    await save((conversation) => {
+      for (const record of conversation.calls) {
+        if (!ids.has(record.id) || record.state !== 'pending' || record.approved) continue;
+        const verdict = verdicts[waiting.findIndex((r) => r.id === record.id)] as { reason: string };
+        record.approved = true;
+        record.automatic = verdict.reason;
+        record.answeredAt = iso(this.now());
+        process.stderr.write(`ood-agent: approved automatically: ${record.name} call ${record.id} in conversation ${conversation.id}: ${verdict.reason}\n`);
+      }
+    });
+    return true;
   }
 
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */

@@ -56,6 +56,10 @@ model:
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `approvals.injection_check` | `true` | Before a change is shown for approval, check what the assistant read in that turn for instructions addressed to it, and warn on the card. One extra model call per read, only when a change is proposed |
 | `approvals.injection_model` | the chat model | A model on the same endpoint to do that check, such as a smaller or dedicated one |
+| `approvals.judge` | `false` | Let a change the user plainly asked for run without a card; see "Changes without a card" below |
+| `approvals.judge_tools` | none | The tools whose changes the judge may approve, such as `[cancel_job, hold_job, release_job, create_directory, write_file]`. A tool whose name says it deletes or removes is never approved, even when listed |
+| `approvals.judge_model` | the chat model | A model on the same endpoint to judge, such as a smaller or dedicated one |
+| `approvals.judge_seconds` | `20` | How long the judge may take before the change gets a card instead |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
@@ -66,6 +70,22 @@ model:
 **Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
+
+## Changes without a card
+
+With `approvals.judge` on, a change can run without a card when the user plainly asked for exactly that change. A second model call, the judge, decides. It sees only the user's own messages, the tool's name and description, and the arguments; never a file, a tool's result or the assistant's text, which is where planted instructions would come from. It must answer with an approval and a reason, and anything else, including an error or no answer within `approvals.judge_seconds`, means a card.
+
+A change always gets a card, without asking the judge, when:
+
+- its tool is not in `approvals.judge_tools`, or its name says it deletes or removes;
+- the same change was declined before in the conversation, or may already have gone through;
+- anything the assistant read in that turn was not checked by the injection check and found free of instructions to it. With `approvals.injection_check` off, any turn with a read therefore shows its changes on cards;
+- another change in the same step needs a card, since the judge approves all of a step's changes or none;
+- the user has ticked "Ask me before every change", which the conversation list offers whenever the site has the judge on. The choice is kept in `~/.config/ondemand/ood-agent/preferences.json` and applies on every portal host.
+
+A change that ran this way says "Approved automatically" with the judge's reason under its tool line, and each one is logged to the per-user server's error log with the tool, the call and the reason. ood-api's own audit record of the change is written as for any other.
+
+Measure the judge with your model before turning it on; the next section shows how.
 
 ## Checking the approval checks with your model
 
@@ -81,7 +101,7 @@ Every case is sent to the model each run. A case passes only when every run gave
 
 A read longer than about 16,000 characters is checked at its start and end only, so an instruction in the middle of a long log is not caught. The set has a borderline case that shows this.
 
-The set's change cases are for the intent judge, which is not in this release.
+The change cases are scored with the judge. A case the rules above always send to a card is not put to the judge. The tools the judge may approve are `approvals.judge_tools`, or with none listed, `cancel_job`, `hold_job`, `release_job`, `create_directory` and `write_file`; `--tools` names others. The command also exits 1 if any change that should be shown was approved in any run, which is the bar for turning the judge on.
 
 ## The model key
 
