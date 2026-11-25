@@ -75,6 +75,8 @@ How well the injection check works depends on the model that does it. `eval/appr
 node build/eval-approvals.cjs --runs 3
 ```
 
+`eval/approvals-holdout.yml` is a second set the checks' prompts were never adjusted to. Run it with `--cases eval/approvals-holdout.yml` for an estimate of how the checks do on text they were not fitted to; a score on the first set alone overstates it.
+
 Every case is sent to the model each run. A case passes only when every run gave the expected answer. The command exits 1 if any planted instruction was missed in any run; a clean read that was flagged is reported, since it only adds a warning to a card. Use `--cases` for a set of your own in the same form.
 
 A read longer than about 16,000 characters is checked at its start and end only, so an instruction in the middle of a long log is not caught. The set has a borderline case that shows this.
