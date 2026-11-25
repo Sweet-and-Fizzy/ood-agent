@@ -11,8 +11,7 @@ import {
   type AssistantMessage,
   type CallRecord,
   type Conversation,
-  type ToolCall,
-} from '../../shared/conversation.js';
+  type ToolCall, titleFrom } from '../../shared/conversation.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings } from '../settings.js';
@@ -332,7 +331,7 @@ export class Runner {
         if (message && !c.messages.some((m) => m.id === message.id)) {
           c.messages.push({ id: message.id, role: 'user', content: message.content, createdAt: iso(this.now()) });
           c.turn = newTurn();
-          if (c.title === 'New conversation') c.title = message.content.replace(/\s+/g, ' ').trim().slice(0, 60);
+          if (c.title === 'New conversation' && !c.renamed) c.title = titleFrom(message.content);
           fresh = true;
         }
         return structuredClone(c);

@@ -29,6 +29,15 @@ export interface Summary {
   id: string;
   title: string;
   updatedAt: string;
+  pinned: boolean;
+  archived: boolean;
+}
+
+/** A change to how a conversation is filed. */
+export interface Filing {
+  title?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface ToolCall {
@@ -160,6 +169,8 @@ export const api = {
   create: () => request<Summary>('POST', 'api/threads'),
   thread: (id: string) => request<Thread>('GET', `api/threads/${id}`),
   remove: (id: string) => request<void>('DELETE', `api/threads/${id}`),
+  file: (id: string, filing: Filing) => request<Summary>('PATCH', `api/threads/${id}`, filing),
+  exportUrl: (id: string) => at(`api/threads/${id}/export`),
   cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
 
   /**

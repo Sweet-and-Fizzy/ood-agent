@@ -118,6 +118,12 @@ export interface Conversation {
   /** Run ids already used, so a run id is never accepted twice. */
   runIds: string[];
   turn: Turn;
+  /** Kept at the top of the list. */
+  pinned?: boolean;
+  /** Kept out of the list until the user looks at archived conversations. */
+  archived?: boolean;
+  /** The user named it, so its first message no longer does. */
+  renamed?: boolean;
 }
 
 /**
@@ -139,4 +145,18 @@ export interface ConversationSummary {
   id: string;
   title: string;
   updatedAt: string;
+  pinned: boolean;
+  archived: boolean;
+}
+
+/** Control, direction-changing and invisible characters, which would let a title hide what it says. */
+export const HIDDEN_IN_TITLE = /[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g;
+
+/** A title from the first message: one line, without hidden characters, at most 60 characters. */
+export function titleFrom(text: string): string {
+  return text.replace(HIDDEN_IN_TITLE, '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'New conversation';
+}
+
+export function summaryOf(c: Conversation): ConversationSummary {
+  return { id: c.id, title: c.title, updatedAt: c.updatedAt, pinned: c.pinned === true, archived: c.archived === true };
 }
