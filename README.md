@@ -29,7 +29,7 @@ The app reads its settings when a user's app starts. After a change, users get i
 
 The assistant can sit in the corner of each Dashboard page as a button that opens a small panel. The panel holds the same conversations as the full page, and a link in it opens the full page at the same conversation. Whether the panel is open and which conversation it shows carry over as the user moves between Dashboard pages in the same tab.
 
-1. Copy `dashboard/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
+1. Copy `contrib/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
 2. Add it to a file in `/etc/ood/config/ondemand.d/`:
 
    ```yaml

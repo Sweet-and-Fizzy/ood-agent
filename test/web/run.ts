@@ -129,13 +129,13 @@ async function serve(h: Harness): Promise<{ server: Server; url: string }> {
   // A stand-in for Dashboard pages on the same origin, with the Dashboard's
   // CSP, Bootstrap's variables and the site's loader from dashboard/.
   const host = (path: string): { type: string; body: string } | null => {
-    if (path === '/dashboard/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'dashboard', 'ood-agent.js'), 'utf8') };
+    if (path === '/contrib/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'contrib', 'ood-agent.js'), 'utf8') };
     if (path === '/dashboard/host.css') return { type: 'text/css', body: ':root { --bs-primary: #6f42c1; --bs-body-font-family: Georgia, serif; } body { font-family: var(--bs-body-font-family); }' };
     const page = /^\/dashboard\/(one|two)$/.exec(path)?.[1];
     if (!page) return null;
     return {
       type: 'text/html; charset=utf-8',
-      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/dashboard/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
+      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/contrib/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
     };
   };
   const server = createServer((req, res) => {
