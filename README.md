@@ -2,7 +2,7 @@
 
 An assistant for Open OnDemand. It runs in each user's own per-user server, answers through a model the site chooses, and uses [ood-api](https://github.com/Sweet-and-Fizzy/ood-api)'s tools to look at the user's jobs and files. Any tool that could change something, such as cancelling a job or writing a file, runs only after the user approves it on a card in the chat, and an approved change runs at most once.
 
-The app appears at `/pun/sys/ood-agent/` as a full-page chat.
+The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can also show it as a button and panel on every Dashboard page.
 
 ## Requirements
 
@@ -18,6 +18,20 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat.
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
 The app reads its settings when a user's app starts. After a change, users get it the next time their app starts, or after "Restart Web Server".
+
+## On every Dashboard page
+
+The assistant can sit in the corner of each Dashboard page as a button that opens a small panel. The panel holds the same conversations as the full page, and a link in it opens the full page at the same conversation. Whether the panel is open and which conversation it shows carry over as the user moves between Dashboard pages in the same tab.
+
+1. Copy `dashboard/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
+2. Add it to a file in `/etc/ood/config/ondemand.d/`:
+
+   ```yaml
+   custom_javascript_files:
+     - ood-agent.js
+   ```
+
+The button appears only when the app is enabled and its settings load. It takes the Dashboard's Bootstrap primary colour and font unless `ui.theme` sets its own.
 
 ## Before turning it on
 

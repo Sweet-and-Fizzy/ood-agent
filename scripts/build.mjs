@@ -42,7 +42,7 @@ const cssText = {
 if (!withTests) {
   rmSync('public', { recursive: true, force: true });
   await build({
-    entryPoints: { app: 'web/chat.ts' },
+    entryPoints: { app: 'web/chat.ts', widget: 'web/widget.ts' },
     outdir: 'public',
     bundle: true,
     format: 'esm',
