@@ -27,6 +27,18 @@ if (!withTests) await build({
   logLevel: 'warning',
 });
 
+// The approval checks' evaluation, run by hand against the site's model.
+if (!withTests) await build({
+  entryPoints: ['server/eval/main.ts'],
+  outfile: 'build/eval-approvals.cjs',
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  sourcemap: true,
+  logLevel: 'warning',
+});
+
 // The element's stylesheet is minified and bundled as text: the element's
 // shadow root adopts it, so it needs no file of its own.
 const cssText = {

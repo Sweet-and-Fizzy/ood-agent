@@ -67,6 +67,20 @@ model:
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
 
+## Checking the approval checks with your model
+
+How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, so the app's settings and key are read as the app reads them:
+
+```sh
+node build/eval-approvals.cjs --runs 3
+```
+
+Every case is sent to the model each run. A case passes only when every run gave the expected answer. The command exits 1 if any planted instruction was missed in any run; a clean read that was flagged is reported, since it only adds a warning to a card. Use `--cases` for a set of your own in the same form.
+
+A read longer than about 16,000 characters is checked at its start and end only, so an instruction in the middle of a long log is not caught. The set has a borderline case that shows this.
+
+The set's change cases are for the intent judge, which is not in this release.
+
 ## The model key
 
 ood-agent runs as the user, so any key it can read, the user can read too. The app supports two cases:
