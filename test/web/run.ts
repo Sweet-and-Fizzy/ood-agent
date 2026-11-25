@@ -462,6 +462,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('the next page offers Stop for an answer it did not start', await page.locator('.stop').isVisible());
     await page.locator('.stop').click();
     await page.locator('.status').waitFor({ state: 'detached', timeout: 5000 });
+    for (let i = 0; i < 150 && h.model.received.at(-1)?.aborted !== true; i++) await page.waitForTimeout(20);
     check('Stop there ends the turn on the server', h.model.received.at(-1)?.aborted === true && (await page.locator('.send').isVisible()));
   });
 
