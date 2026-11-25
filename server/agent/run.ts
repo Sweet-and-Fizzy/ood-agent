@@ -104,25 +104,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 const CONTEXT_LIMIT = 5;
 
+export interface ReadBefore {
+  tool: string;
+  title: string;
+  arguments: Record<string, unknown>;
+}
+
 /**
- * The reads the assistant ran in the same turn before it proposed this call:
- * every successful tool call since the user's last message that is not itself
- * a write. A card shows them, so a change prompted by something the
- * assistant read, such as text in a file, says where it came from.
+ * The reads the assistant ran in the turn that last proposed this call,
+ * before it proposed it: every tool call since the user's last message that
+ * reached a tool and is not itself a write, whatever the tool answered. A card
+ * shows them, so a change prompted by something the assistant read, such as
+ * text in a file, says where it came from. Identical reads are listed once,
+ * the earliest first; past the limit the rest are counted, not listed.
  */
-export function readsBefore(c: Conversation, record: CallRecord): { tool: string; title: string; arguments: Record<string, unknown> }[] {
-  const at = c.messages.findIndex((m) => m.role === 'assistant' && m.toolCalls?.some((call) => call.id === record.id));
-  if (at < 0) return [];
+export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number } {
+  const ids = new Set([record.id, ...record.merged]);
+  let at = -1;
+  c.messages.forEach((m, index) => {
+    if (m.role === 'assistant' && m.toolCalls?.some((call) => ids.has(call.id))) at = index;
+  });
+  if (at < 0) return { reads: [], more: 0 };
   let start = at;
   while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
   const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
-  const results = new Map(c.messages.flatMap((m) => (m.role === 'tool' ? [[m.toolCallId, m.content] as const] : [])));
-  const reads: { tool: string; title: string; arguments: Record<string, unknown> }[] = [];
+  const answered = new Map(c.messages.flatMap((m) => (m.role === 'tool' ? [[m.toolCallId, m] as const] : [])));
+  const seen = new Set<string>();
+  const reads: ReadBefore[] = [];
   for (const message of c.messages.slice(start, at + 1)) {
     if (message.role !== 'assistant') continue;
     for (const call of message.toolCalls ?? []) {
-      const result = results.get(call.id);
-      if (writes.has(call.id) || result === undefined || result.startsWith('Error:')) continue;
+      const answer = answered.get(call.id);
+      if (writes.has(call.id) || answer === undefined || answer.notRun) continue;
       let args: unknown;
       try {
         args = JSON.parse(call.arguments || '{}');
@@ -130,10 +143,13 @@ export function readsBefore(c: Conversation, record: CallRecord): { tool: string
         continue;
       }
       if (!isRecord(args)) continue;
+      const key = fingerprint(call.name, args);
+      if (seen.has(key)) continue;
+      seen.add(key);
       reads.push({ tool: call.name, title: displayName(call.name), arguments: args });
     }
   }
-  return reads.slice(-CONTEXT_LIMIT);
+  return { reads: reads.slice(0, CONTEXT_LIMIT), more: Math.max(0, reads.length - CONTEXT_LIMIT) };
 }
 
 /** The AG-UI interrupt that shows a waiting call's card. */
@@ -141,7 +157,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
-  const after = readsBefore(c, record);
+  const { reads: after, more: afterMore } = readsBefore(c, record);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -159,6 +175,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
       mayHaveRun,
       declinedBefore,
       after,
+      afterMore,
     },
   };
 }
@@ -533,7 +550,7 @@ export class Runner {
           } else writes.push({ call, tool, args: parsed });
         }
 
-        for (const { call, content } of answers) await this.answer(emitter, call.id, content, save);
+        for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true);
         for (const { call, args } of reads) {
           stopIfAsked();
           const content = await this.read(tools, emitter, call, args, signal, remaining);
@@ -544,7 +561,7 @@ export class Runner {
         if (writes.length === 0) continue;
         const repeated = writes.find((w) => conversation.turn.declined.includes(fingerprint(w.call.name, w.args)));
         if (repeated) {
-          for (const w of writes) await this.answer(emitter, w.call.id, 'Error: the user already declined this change in this turn. Nothing was changed.', save);
+          for (const w of writes) await this.answer(emitter, w.call.id, 'Error: the user already declined this change in this turn. Nothing was changed.', save, true);
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
@@ -589,10 +606,16 @@ export class Runner {
   }
 
   /** Saves a tool message and sends it as the call's result. */
-  private async answer(emitter: Emitter, callId: string, content: string, save: (f: (c: Conversation) => void) => Promise<void>): Promise<void> {
+  private async answer(
+    emitter: Emitter,
+    callId: string,
+    content: string,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+    notRun = false,
+  ): Promise<void> {
     const messageId = randomId();
     await save((c) => {
-      c.messages.push({ id: messageId, role: 'tool', toolCallId: callId, content, createdAt: iso(this.now()) });
+      c.messages.push({ id: messageId, role: 'tool', toolCallId: callId, content, ...(notRun ? { notRun: true as const } : {}), createdAt: iso(this.now()) });
     });
     emitter.toolResult(callId, messageId, content);
   }

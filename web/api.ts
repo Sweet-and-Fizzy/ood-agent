@@ -50,6 +50,8 @@ export interface Interrupt {
     declinedBefore?: boolean;
     /** The reads the assistant ran in the same turn before it proposed this change. */
     after?: { tool: string; title: string; arguments: Record<string, unknown> }[];
+    /** How many further reads came before it and are not listed. */
+    afterMore?: number;
   };
 }
 

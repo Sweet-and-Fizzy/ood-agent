@@ -305,6 +305,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await idle(page);
     check('card context: warns that the same change was declined earlier', (await card.locator('[data-warning="declined-before"]').count()) === 1);
     check('card context: no reads listed when none came before', (await card.locator('.approval-context').count()) === 0);
+    const describedBy = await card.getAttribute('aria-describedby');
+    check('card context: the card is described by its warnings, for screen readers', ((await page.locator(`[id="${describedBy}"]`).textContent()) ?? '').includes('declined this same change'));
     h.model.push({ text: 'Left it alone again.' });
     await card.locator('[data-answer="reject"]').click();
     await idle(page);

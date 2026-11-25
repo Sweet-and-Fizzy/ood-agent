@@ -39,6 +39,7 @@ const STRINGS = {
   approval_may_have_run: 'The same change was sent earlier and may have gone through.',
   approval_declined_before: 'You declined this same change earlier in this conversation.',
   approval_after: 'Proposed after the assistant used:',
+  approval_after_more: 'and %{count} more',
   approval_expires: 'Expires at %{time}',
   approval_will_approve: 'You chose to approve this.',
   approval_will_reject: 'You chose to reject this.',

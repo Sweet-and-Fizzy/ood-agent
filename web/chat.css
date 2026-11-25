@@ -1013,6 +1013,7 @@ ood-agent-composer {
 
 .approval-context code {
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .approval-decided {

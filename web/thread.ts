@@ -233,17 +233,22 @@ export class AgentThread extends LitElement {
     const expires = interrupt.expiresAt ? new Date(interrupt.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
     const label = `approval-${interrupt.id}`;
     return html`
-      <section class="approval" role="group" aria-labelledby=${label} data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''}>
+      <section class="approval" role="group" aria-labelledby=${label} aria-describedby=${`${label}-about`} data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''}>
         <p class="approval-kicker">${icon('alert')}${t('approval_kicker')}</p>
         <h3 id=${label}>${title}</h3>
-        ${meta.destructive !== false ? html`<p class="approval-warning" data-warning="destructive">${icon('alert')}<span>${t('approval_destructive')}</span></p>` : nothing}
-        ${meta.mayHaveRun ? html`<p class="approval-warning" data-warning="may-have-run">${icon('alert')}<span>${t('approval_may_have_run')}</span></p>` : nothing}
-        ${meta.declinedBefore ? html`<p class="approval-warning" data-warning="declined-before">${icon('alert')}<span>${t('approval_declined_before')}</span></p>` : nothing}
-        ${meta.after?.length ? html`
-          <div class="approval-context">
-            <p>${t('approval_after')}</p>
-            <ul>${meta.after.map((read) => html`<li><span class="read-title">${read.title}</span> <code>${revealedParts(readSummary(read.arguments))}</code></li>`)}</ul>
-          </div>` : nothing}
+        <div id=${`${label}-about`}>
+          ${meta.destructive !== false ? html`<p class="approval-warning" data-warning="destructive">${icon('alert')}<span>${t('approval_destructive')}</span></p>` : nothing}
+          ${meta.mayHaveRun ? html`<p class="approval-warning" data-warning="may-have-run">${icon('alert')}<span>${t('approval_may_have_run')}</span></p>` : nothing}
+          ${meta.declinedBefore ? html`<p class="approval-warning" data-warning="declined-before">${icon('alert')}<span>${t('approval_declined_before')}</span></p>` : nothing}
+          ${meta.after?.length ? html`
+            <div class="approval-context">
+              <p>${t('approval_after')}</p>
+              <ul>
+                ${meta.after.map((read) => html`<li><span class="read-title">${revealedParts(read.title)}</span> <code>${revealedParts(readSummary(read.arguments))}</code></li>`)}
+                ${meta.afterMore ? html`<li class="read-more">${t('approval_after_more', { count: meta.afterMore })}</li>` : nothing}
+              </ul>
+            </div>` : nothing}
+        </div>
         <dl class="fields">
           <dt>${t('approval_tool')}</dt><dd><code>${meta.tool ?? ''}</code></dd>
           ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${key}</dt><dd>${revealed(value)}</dd>`)}
