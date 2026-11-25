@@ -2,10 +2,10 @@
 // function of its properties; what the reader does is reported upward:
 //
 //   oa-starter { text }    oa-decide { interrupt, approve }    oa-copy { item }
-//   oa-pane { PaneItem }
+//   oa-pane { PaneItem }    oa-rate { item, rating }    oa-retry
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
-import type { Config, Interrupt } from './api.js';
+import type { Config, Interrupt, Rating } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
@@ -55,7 +55,23 @@ export class AgentThread extends LitElement {
     stopped: { attribute: false },
     copiedId: { attribute: false },
     paneKey: { attribute: false },
+    ratings: { attribute: false },
+    canRetry: { attribute: false },
   };
+
+  /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
+  private get rateable(): Set<string> {
+    const ids = new Set<string>();
+    let last: string | undefined;
+    for (const item of this.items) {
+      if (item.kind === 'user') {
+        if (last) ids.add(last);
+        last = undefined;
+      } else if (item.text.trim() !== '') last = item.id;
+    }
+    if (last && this.streamingId !== last) ids.add(last);
+    return ids;
+  }
 
   declare items: Item[];
   declare approvals: Interrupt[];
@@ -72,6 +88,9 @@ export class AgentThread extends LitElement {
   declare copiedId: string | null;
   /** What the side pane shows, if anything. */
   declare paneKey: string | null;
+  declare ratings: Record<string, Rating>;
+  /** The last answer can be tried again. */
+  declare canRetry: boolean;
   private pinned = true;
 
   constructor() {
@@ -90,6 +109,8 @@ export class AgentThread extends LitElement {
     this.stopped = false;
     this.copiedId = null;
     this.paneKey = null;
+    this.ratings = {};
+    this.canRetry = false;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -291,10 +312,20 @@ export class AgentThread extends LitElement {
 
   private actions(item: Extract<Item, { kind: 'assistant' }>) {
     const copied = this.copiedId === item.id;
+    const rating = this.ratings[item.id];
+    const last = this.items.at(-1)?.id === item.id;
+    // A rating is replaced by the other one, never cleared, as in ACCESS.
+    const rate = (value: Rating, label: string, name: 'thumbUp' | 'thumbDown') => html`
+      <button type="button" class="btn ghost icon-btn" data-act=${`rate-${value}`} aria-label=${label} title=${t('rate_hint', { label })} aria-pressed=${String(rating === value)}
+              @click=${() => { if (rating !== value) this.emit('oa-rate', { item, rating: value }); }}>${icon(name)}</button>`;
     return html`
       <div class="actions" role="group" aria-label=${t('message_actions')}>
         <button type="button" class="btn ghost icon-btn" data-act="copy" aria-label=${copied ? t('copied') : t('copy_message')} title=${copied ? t('copied') : t('copy_message')}
                 @click=${() => this.emit('oa-copy', { item })}>${icon(copied ? 'check' : 'copy')}</button>
+        ${this.rateable.has(item.id) ? html`${rate('helpful', t('rate_helpful'), 'thumbUp')}${rate('not_helpful', t('rate_not_helpful'), 'thumbDown')}` : nothing}
+        ${last && this.canRetry && !this.busy && this.approvals.length === 0 ? html`
+          <button type="button" class="btn ghost icon-btn" data-act="retry" aria-label=${t('try_again')} title=${t('try_again')}
+                  @click=${() => this.emit('oa-retry')}>${icon('retry')}</button>` : nothing}
       </div>`;
   }
 }

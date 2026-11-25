@@ -619,6 +619,50 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
   });
 
+  await section('answer actions', async () => {
+    await page.locator('.new').click();
+    h.model.push({ text: 'A first try.' });
+    await ask(page, 'rate and retry me');
+    await page.locator('.msg-assistant', { hasText: 'A first try.' }).locator('.actions').waitFor();
+    await idle(page);
+    const up = page.locator('[data-act="rate-helpful"]');
+    const down = page.locator('[data-act="rate-not_helpful"]');
+    check('rate: the buttons say who sees a rating', ((await up.getAttribute('title')) ?? '').includes("site's support team"));
+    await up.click();
+    await page.waitForTimeout(150);
+    check('rate: Helpful is pressed and the announcement says who sees it', (await up.getAttribute('aria-pressed')) === 'true' && ((await page.locator('.live').textContent()) ?? '').startsWith('Rated helpful. Your site'));
+    await up.click();
+    await page.waitForTimeout(150);
+    check('rate: pressing it again keeps the rating, as in ACCESS', (await up.getAttribute('aria-pressed')) === 'true');
+    await down.click();
+    await page.waitForTimeout(150);
+    check('rate: Not helpful replaces it', (await up.getAttribute('aria-pressed')) === 'false' && (await down.getAttribute('aria-pressed')) === 'true');
+    await page.reload();
+    await page.locator('.row', { hasText: 'rate and retry me' }).locator('.row-open').click();
+    await page.locator('.msg-assistant', { hasText: 'A first try.' }).waitFor();
+    check('rate: the rating survives a reload', (await down.getAttribute('aria-pressed')) === 'true');
+
+    const retry = page.locator('[data-act="retry"]');
+    check('try again: offered on the last answer', (await retry.count()) === 1);
+    h.model.push({ text: 'A second try.' });
+    await retry.click();
+    await page.locator('.msg-assistant', { hasText: 'A second try.' }).waitFor();
+    await idle(page);
+    check('try again: the new answer takes the old one\'s place under the same question', (await page.locator('.msg-assistant', { hasText: 'A first try.' }).count()) === 0 && (await page.locator('.msg-user', { hasText: 'rate and retry me' }).count()) === 1 && (await page.locator('.msg-assistant').count()) === 1);
+    check('try again: the new answer starts unrated, and focus is in the message box', (await down.getAttribute('aria-pressed')) === 'false' && (await focused(page))?.tag === 'textarea');
+    await axe(page, 'answer actions');
+
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"77"}' }] }, { text: 'Left job 77 alone.' });
+    await ask(page, 'cancel 77');
+    await page.locator('.approval [data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Left job 77 alone.' }).waitFor();
+    await idle(page);
+    check('try again: not offered on an answer that asked for a change', (await retry.count()) === 0);
+
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.msg-assistant .md table').waitFor();
+  });
+
   await section('site theme', async () => {
     await page.evaluate(() => {
       const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
