@@ -1006,15 +1006,87 @@ ood-agent-composer {
 
 /* ---- Additions for the agent's protocol ------------------------------------ */
 
-.row-delete {
+.row {
+  position: relative;
+}
+
+.row-more {
   flex: none;
   width: 1.75rem;
   min-height: 1.75rem;
+  color: var(--muted);
 }
 
-.row-delete:hover {
+/* The menu button shows on the row under the pointer or keyboard, on the
+   current row and while its menu is open; it is always in the tab order. */
+@media (hover: hover) {
+  .row:not(:hover, :focus-within, [data-current], [data-menu]) .row-more {
+    opacity: 0;
+  }
+}
+
+.row-more[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--fg);
+}
+
+.row-menu {
+  position: absolute;
+  z-index: 4;
+  top: calc(100% + 2px);
+  right: 0;
+  display: grid;
+  min-width: 13rem;
+  padding: var(--s-1);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+  background: var(--bg);
+  box-shadow: var(--shadow-2);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  padding: 0.375rem var(--s-2);
+  border-radius: var(--r-sm);
+  color: var(--fg);
+  font-size: var(--t-sm);
+  text-align: start;
+  text-decoration: none;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--hover);
+}
+
+.menu-item.danger {
   color: var(--danger-fg);
 }
+
+.row-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 0.3125rem var(--s-2);
+  border: 1px solid var(--accent-text);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--t-sm);
+}
+
+.archived-toggle {
+  gap: var(--s-2);
+  width: 100%;
+  margin-top: var(--s-3);
+  justify-content: flex-start;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+
 
 .approval-warning {
   display: flex;

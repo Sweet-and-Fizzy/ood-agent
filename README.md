@@ -88,7 +88,7 @@ With no page open, Passenger stops the app a few minutes after the last request,
 
 Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
 
-**Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
+**Conversations** can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. They are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
 

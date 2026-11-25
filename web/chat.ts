@@ -3,7 +3,7 @@
 // root, so ids, focus and the stylesheet live in a single scope.
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
 import styles from './chat.css';
-import { APP_URL, ApiError, api, newId, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
+import { APP_URL, ApiError, api, newId, type Filing, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
 import type { AgentComposer } from './composer.js';
 import './composer.js';
 import type { AgentConversations } from './conversations.js';
@@ -397,6 +397,24 @@ export class AgentChat extends LitElement {
   }
 
   // -- deleting -----------------------------------------------------------
+
+  /** Renames, pins or archives a conversation, then says what changed and keeps focus on its row. */
+  private async file(id: string, filing: Filing, focus = true): Promise<void> {
+    try {
+      const summary = await api.file(id, filing);
+      await this.refreshList();
+      await this.updateComplete;
+      await this.list?.updateComplete;
+      if (focus) this.list?.focusAfterFiling(id);
+      this.say(
+        filing.title !== undefined ? t('filed_renamed', { title: summary.title })
+          : filing.pinned !== undefined ? t(filing.pinned ? 'filed_pinned' : 'filed_unpinned')
+            : t(filing.archived ? 'filed_archived' : 'filed_unarchived'),
+      );
+    } catch (error) {
+      this.error = (error as Error).message;
+    }
+  }
 
   private async askDelete(id: string): Promise<void> {
     this.deleting = this.conversations.find((c) => c.id === id) ?? null;
@@ -860,6 +878,8 @@ export class AgentChat extends LitElement {
             .conversations=${this.conversations} .current=${this.currentId}
             @oa-open=${(event: CustomEvent<{ id: string }>) => this.openConversation(event.detail.id)}
             @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
+            @oa-file=${(event: CustomEvent<{ id: string; filing: Filing; focus?: boolean }>) => this.file(event.detail.id, event.detail.filing, event.detail.focus !== false)}
+            @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
             @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
           ${widget ? html`<div class="main">${body}</div>` : html`<main class="main">${body}</main>`}
           ${this.pane ? this.paneView(this.pane) : nothing}

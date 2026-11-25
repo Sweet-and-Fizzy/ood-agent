@@ -13,6 +13,8 @@ import { NotFound, isConversationId, type Store } from '../store/conversations.j
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
 import { displayName } from '../tools/names.js';
+import { exportFileName, exportMarkdown } from '../agent/export.js';
+import { HIDDEN_IN_TITLE, summaryOf } from '../../shared/conversation.js';
 
 export const CSP = [
   "default-src 'none'",
@@ -97,6 +99,29 @@ function checkSite(req: IncomingMessage, changes: boolean): void {
   const forwarded = String(req.headers['x-forwarded-host'] ?? '').split(',').at(-1);
   const hosts = [req.headers.host, forwarded].filter((h): h is string => !!h && h.trim() !== '').map(withoutDefaultPort);
   if (!hosts.includes(origin)) throw new HttpError(403, 'requests from other sites are refused');
+}
+
+const TITLE_MAX = 120;
+
+/** A change to how a conversation is filed: its name, its pin, whether it is archived. */
+function readFiling(body: unknown): { title?: string; pinned?: boolean; archived?: boolean } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'the body must be an object');
+  const filing: { title?: string; pinned?: boolean; archived?: boolean } = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (key === 'title') {
+      if (typeof value !== 'string') throw new HttpError(400, 'title must be text');
+      const title = value.replace(/\s+/g, ' ').trim();
+      // Control, direction-changing and invisible characters would let a name hide what it says.
+      if (title === '' || title.length > TITLE_MAX || new RegExp(HIDDEN_IN_TITLE.source).test(title)) {
+        throw new HttpError(400, `title must be 1 to ${TITLE_MAX} visible characters`);
+      }
+      filing.title = title;
+    } else if (key === 'pinned' || key === 'archived') {
+      if (typeof value !== 'boolean') throw new HttpError(400, `${key} must be true or false`);
+      filing[key] = value;
+    } else throw new HttpError(400, `unknown field ${key}`);
+  }
+  return filing;
 }
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
@@ -269,7 +294,7 @@ export function createApp(options: AppOptions): RequestListener & {
       if (method === 'GET') return send(res, 200, state.store.list());
       if (method === 'POST') {
         const c = state.store.create();
-        return send(res, 201, { id: c.id, title: c.title, updatedAt: c.updatedAt });
+        return send(res, 201, summaryOf(c));
       }
       throw new HttpError(405, 'method not allowed');
     }
@@ -278,6 +303,23 @@ export function createApp(options: AppOptions): RequestListener & {
     if (!isConversationId(id)) throw new HttpError(404, 'not found');
     if (parts.length === 2) {
       if (method === 'GET') return send(res, 200, thread(state, id));
+      if (method === 'PATCH') {
+        const filing = readFiling(await readJson(req));
+        const summary = await state.store.change(
+          id,
+          (c) => {
+            if (filing.title !== undefined) {
+              c.title = filing.title;
+              c.renamed = true;
+            }
+            if (filing.pinned !== undefined) c.pinned = filing.pinned;
+            if (filing.archived !== undefined) c.archived = filing.archived;
+            return summaryOf(c);
+          },
+          false,
+        );
+        return send(res, 200, summary);
+      }
       if (method === 'DELETE') {
         const release = await state.store.runLock(id);
         if (!release) throw new HttpError(409, 'this conversation is still answering');
@@ -290,6 +332,16 @@ export function createApp(options: AppOptions): RequestListener & {
         return send(res, 204);
       }
       throw new HttpError(405, 'method not allowed');
+    }
+    if (parts[2] === 'export' && parts.length === 3 && method === 'GET') {
+      const conversation = state.store.read(id);
+      const name = exportFileName(conversation.title, conversation.id);
+      res.writeHead(200, {
+        'content-type': 'text/markdown; charset=utf-8',
+        'content-disposition': `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`,
+        'cache-control': 'no-store',
+      });
+      return void res.end(exportMarkdown(conversation, state.settings.ui.name));
     }
     if (parts[2] === 'runs' && parts.length === 3 && method === 'POST') return run(state, id, req, res);
     if (parts[2] === 'runs' && parts.length === 5 && parts[4] === 'cancel' && method === 'POST') {

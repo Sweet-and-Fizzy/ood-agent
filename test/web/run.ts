@@ -566,23 +566,95 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.locator('.search').fill('');
 
     const subject = 'cancel the odd job';
-    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    const row = page.locator('.row', { hasText: subject });
+    await row.locator('.row-more').click();
+    check('menu: opens from its button with focus on the first item', (await row.locator('[role="menu"]').isVisible()) && (await focused(page))?.text === 'Rename' && (await row.locator('.row-more').getAttribute('aria-expanded')) === 'true');
+    await page.keyboard.press('ArrowUp');
+    check('menu: arrow keys move through the items and wrap', (await focused(page))?.text === 'Delete');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('menu: Escape closes it and focus goes back to its button', (await row.locator('[role="menu"]').count()) === 0 && (await focused(page))?.cls.includes('row-more') === true);
+    await row.locator('.row-more').click();
+    await row.locator('[role="menuitem"]', { hasText: 'Delete' }).click();
     const dialog = page.locator('dialog');
     check('delete: modal confirmation names the conversation, focus on Cancel', (await dialog.evaluate((d) => (d as HTMLDialogElement).open && d.matches(':modal'))) && ((await dialog.textContent()) ?? '').includes(subject) && (await focused(page))?.text === 'Cancel');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     check('delete: Escape cancels, the row is kept, focus back on the row', !(await dialog.evaluate((d) => (d as HTMLDialogElement).open)) && (await page.locator('.row', { hasText: subject }).count()) === 1 && (await focused(page))?.cls === 'row-open');
-    await page.locator('.row', { hasText: subject }).locator('.row-delete').click();
+    await page.locator('.row', { hasText: subject }).locator('.row-more').click();
+    await page.locator('.row', { hasText: subject }).locator('[role="menuitem"]', { hasText: 'Delete' }).click();
     await dialog.locator('button[value="delete"]').click();
     await page.locator('.row', { hasText: subject }).waitFor({ state: 'detached' });
     const left = (await page.evaluate(() => fetch('api/threads').then((r) => r.json()))) as Array<{ title: string }>;
     check('delete: confirmed, gone from the list and the API, focus on New conversation', !left.some((c) => c.title === subject) && ((await focused(page))?.label === 'New conversation'));
 
-    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').focus();
+    const jobs = () => page.locator('.row', { hasText: 'List my jobs' });
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    const rename = page.locator('.row-rename');
+    check('rename: Rename turns the title into a labelled box with focus in it', (await focused(page))?.cls === 'row-rename' && (await rename.getAttribute('aria-label')) === 'New name for List my jobs');
+    await rename.fill('Throwaway name');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('rename: Escape keeps the old name and focus comes back to the row', (await jobs().count()) === 1 && (await page.locator('.row', { hasText: 'Throwaway name' }).count()) === 0 && (await focused(page))?.cls === 'row-open');
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    await page.locator('.search').click();
+    await page.waitForTimeout(150);
+    check('rename: clicking elsewhere leaves the name and keeps focus where the click went', (await focused(page))?.cls === 'search' && (await jobs().count()) === 1);
+    await jobs().locator('.row-more').click();
+    await page.locator('.side-head').click({ position: { x: 2, y: 2 } });
+    await page.waitForTimeout(100);
+    check('menu: a click outside closes it', (await page.locator('[role="menu"]').count()) === 0);
+    await jobs().locator('.row-more').click();
+    await page.keyboard.press('Enter');
+    await rename.fill('  My   job list ');
+    await page.keyboard.press('Enter');
+    const mine = () => page.locator('.row', { hasText: 'My job list' });
+    await mine().waitFor();
+    check('rename: Enter saves the tidied name, says so, and leaves focus on the row', ((await page.locator('.live').textContent()) ?? '').includes('Renamed to My job list') && (await focused(page))?.cls.includes('row-more') === true);
+
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Pin' }).click();
+    await page.locator('.group', { hasText: 'Pinned' }).locator('.row', { hasText: 'My job list' }).waitFor();
+    check('pin: the row moves to a Pinned group at the top, focus follows it', (await page.locator('.group h3').first().textContent()) === 'Pinned' && (await focused(page))?.cls.includes('row-more') === true);
+
+    const exported = await page.evaluate(async (id) => {
+      const r = await fetch(`api/threads/${id}/export`);
+      return { type: r.headers.get('content-type'), text: await r.text() };
+    }, await mine().getAttribute('data-id'));
+    const link = mine().locator('.row-more');
+    await link.click();
+    const href = await mine().locator('a[role="menuitem"]').getAttribute('href');
+    check('export: the menu links to the Markdown file of the conversation', (href ?? '').endsWith('/export') && (await mine().locator('a[role="menuitem"]').getAttribute('download')) !== null && (exported.type ?? '').startsWith('text/markdown') && exported.text.startsWith('# My job list'));
+    await page.keyboard.press('Escape');
+
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Archive' }).click();
+    await mine().waitFor({ state: 'detached' });
+    const toggle = page.locator('.archived-toggle');
+    check('archive: the row leaves the list, an Archived button counts it, focus is not lost', (await toggle.textContent())?.trim() === 'Archived (1)' && (await focused(page))?.cls === 'search');
+    await toggle.click();
+    await mine().waitFor();
+    check('archive: the archived view lists it, says so, and its button says how to go back', (await page.locator('.group h3').allTextContents()).join() === 'Archived' && (await toggle.textContent())?.trim() === 'Back to conversations' && ((await page.locator('.live').textContent()) ?? '') === 'Showing archived conversations.');
+    await page.locator('.search').fill('job');
+    check('archive: search works inside the archived view', (await page.locator('.row-title').allTextContents()).join() === 'My job list');
+    await page.locator('.search').fill('');
+    await axe(page, 'archived view with a row menu');
+    await mine().locator('.row-more').click();
+    await mine().locator('[role="menuitem"]', { hasText: 'Move out of the archive' }).click();
+    await mine().waitFor({ state: 'detached' });
+    await toggle.click();
+    await mine().waitFor();
+    check('archive: moved out, it is back where it was, still pinned', (await page.locator('.group', { hasText: 'Pinned' }).locator('.row', { hasText: 'My job list' }).count()) === 1);
+
+    await mine().locator('.row-open').focus();
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
-    check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
+    check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await mine().getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
     check('a stored conversation renders its markdown and tool line', (await page.locator('.tool[data-status="done"]').count()) === 1 && (await page.locator('.md .link-host').count()) === 2);
+    // Later sections find this conversation by its first name.
+    await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
   });
 
   await section('site theme', async () => {
