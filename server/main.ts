@@ -3,8 +3,8 @@
 // and the reason goes to the log.
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Runner, SHUTDOWN, type StartServer } from './agent/run.js';
-import { Connections, serverEnv } from './connect.js';
+import { Runner, SHUTDOWN } from './agent/run.js';
+import { Connections, startServerFor } from './connect.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
@@ -25,15 +25,10 @@ function state(): AppState {
   store.cleanUp();
   const connections = new Connections();
   const timeoutMs = settings.limits.read_seconds * 1000;
-  // ood-api keeps the agent's whole environment. Any other server gets only
-  // the names in serverEnv, and its token, read now, on descriptor 3.
-  const startServer: StartServer = async (name, env = {}) => {
-    if (name === '') return ToolChild.start(settings.ood_api.command, [], { ...process.env, ...env }, timeoutMs);
-    const server = settings.servers[name];
-    if (!server) throw new Error(`there is no tool server ${name}`);
-    const token = server.connect ? connections.get(server.connect.kind) : undefined;
-    return ToolChild.start(server.command, server.args, serverEnv(server, process.env, env), timeoutMs, token);
-  };
+  // ood-api keeps the agent's whole environment.
+  const startServer = startServerFor(settings, connections, timeoutMs, (env) =>
+    ToolChild.start(settings.ood_api.command, [], { ...process.env, ...env }, timeoutMs),
+  );
   const runner = new Runner({
     settings,
     store,

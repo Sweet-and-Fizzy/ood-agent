@@ -1,7 +1,9 @@
 // Connections to services that tool servers reach on the user's behalf, and
 // the environment an extra tool server's child gets. A token is held only
 // here, in memory, and handed to its server's child on an inherited pipe.
-import type { ToolServer } from './settings.js';
+import type { StartServer } from './agent/run.js';
+import type { Settings, ToolServer } from './settings.js';
+import { ToolChild } from './tools/child.js';
 
 export type ConnectionKind = 'xdmod';
 
@@ -43,10 +45,32 @@ export function serverEnv(server: ToolServer, agentEnv: NodeJS.ProcessEnv, runEn
     const value = agentEnv[name];
     if (value !== undefined) env[name] = value;
   }
-  if (runEnv.TZ !== undefined) env.TZ = runEnv.TZ;
   for (const name of server.env) {
     const value = agentEnv[name];
     if (value !== undefined) env[name] = value;
   }
+  // The run's TZ wins over one the site lists.
+  if (runEnv.TZ !== undefined) env.TZ = runEnv.TZ;
   return env;
+}
+
+/**
+ * Starts a run's tool servers: `''` with `startOodApi`, which keeps ood-api's
+ * environment as it is, and any other name with that server's command and
+ * args, serverEnv, and its token, read when the child starts.
+ */
+export function startServerFor(
+  settings: Settings,
+  connections: Connections,
+  timeoutMs: number,
+  startOodApi: (env: Record<string, string>) => Promise<ToolChild>,
+  agentEnv: NodeJS.ProcessEnv = process.env,
+): StartServer {
+  return async (name, env = {}) => {
+    if (name === '') return startOodApi(env);
+    const server = settings.servers[name];
+    if (!server) throw new Error(`there is no tool server ${name}`);
+    const token = server.connect ? connections.get(server.connect.kind) : undefined;
+    return ToolChild.start(server.command, server.args, serverEnv(server, agentEnv, env), timeoutMs, token);
+  };
 }

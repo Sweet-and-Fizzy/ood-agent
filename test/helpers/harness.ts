@@ -9,7 +9,7 @@ import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { Emitter } from '../../server/agent/emitter.js';
 import { Runner, readRunInput, type StartServer } from '../../server/agent/run.js';
-import { Connections, serverEnv } from '../../server/connect.js';
+import { Connections, startServerFor } from '../../server/connect.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret, type Settings } from '../../server/settings.js';
 import { Store } from '../../server/store/conversations.js';
@@ -63,12 +63,9 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     return child;
   };
   const connections = new Connections();
-  const startServer: StartServer = async (name, env = {}) => {
-    if (name === '') return startChild(env);
-    const server = settings.servers[name];
-    if (!server) throw new Error(`there is no tool server ${name}`);
-    const token = server.connect ? connections.get(server.connect.kind) : undefined;
-    const child = await ToolChild.start(server.command, server.args, serverEnv(server, process.env, env), 10_000, token);
+  const start = startServerFor(settings, connections, 10_000, startChild);
+  const startServer: StartServer = async (name, env) => {
+    const child = await start(name, env);
     children.add(child);
     return child;
   };

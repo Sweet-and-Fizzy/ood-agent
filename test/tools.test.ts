@@ -128,14 +128,13 @@ test('the child is started with the arguments it is given', async () => {
 test('a token reaches the child on descriptor 3, never in its arguments or environment', async () => {
   const { command, log } = fakeToolsCommand('xdmod');
   const dir = join(log, '..');
-  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_ENV_LOG: join(dir, 'env.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
+  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
   const child = await ToolChild.start(command, ['serve'], { ...process.env, ...logs }, 10_000, 't0k');
   try {
-    assert.equal(readFileSync(logs.FAKE_TOOLS_TOKEN_LOG, 'utf8'), 'token=t0k\n');
+    assert.equal(readFileSync(logs.FAKE_TOOLS_TOKEN_LOG, 'utf8'), 'token=t0k\ntoken-in-env=no\n');
     const argv = JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[];
     assert.deepEqual(argv.slice(-2), ['--token-fd', '3']);
     assert.ok(!argv.some((a) => a.includes('t0k')));
-    assert.ok(!readFileSync(logs.FAKE_TOOLS_ENV_LOG, 'utf8').includes('t0k'));
     const names = (await child.listTools(5000)).map((t) => t.name).sort();
     assert.deepEqual(names, ['describe_xdmod', 'find_my_job']);
   } finally {
@@ -151,6 +150,17 @@ test('a child started without a token is given no token descriptor', async () =>
   try {
     assert.ok(!(JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[]).includes('--token-fd'));
     assert.ok(!existsSync(logs.FAKE_TOOLS_TOKEN_LOG));
+  } finally {
+    child.close();
+  }
+});
+
+test('the fake reports a token that is also in its environment', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const tokenLog = join(log, '..', 'token.log');
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_TOKEN_LOG: tokenLog, XDMOD_TOKEN: 't0k' }, 10_000, 't0k');
+  try {
+    assert.equal(readFileSync(tokenLog, 'utf8'), 'token=t0k\ntoken-in-env=yes\n');
   } finally {
     child.close();
   }
