@@ -809,6 +809,12 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await field.fill('t0k-warn');
     await dialog.locator('button[type="submit"]').click();
     await dialog.locator('button', { hasText: 'Connect anyway' }).waitFor();
+    await field.fill('t0k-other');
+    check('connect: editing the field after a warning takes the warning away and the button is Connect again',
+      (await dialog.locator('.connect-message').count()) === 0 && ((await dialog.locator('button[type="submit"]').textContent()) ?? '').trim() === 'Connect');
+    await field.fill('t0k-warn');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator('button', { hasText: 'Connect anyway' }).waitFor();
     await dialog.locator('button', { hasText: 'Cancel' }).click();
     await page.waitForTimeout(100);
     check('connect: Cancel after a warning closes the dialog and empties the field', !(await isOpen()) && (await field.inputValue()) === '');
@@ -819,6 +825,31 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     check('connect: Escape closes the dialog, empties the field and returns focus to the bar', !(await isOpen()) && (await field.inputValue()) === '' && (await focused(page))?.cls.includes('connect-open') === true);
+
+    // The check's warning is held back until the dialog has been closed, so it
+    // arrives for a dialog that is no longer asking.
+    let release = (): void => {};
+    const holding = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/connect/xdmod', async (route) => {
+      if (route.request().method() === 'PUT') await holding;
+      await route.continue();
+    });
+    await opener.click();
+    await field.fill('t0k-warn');
+    await dialog.locator('button[type="submit"]').click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    const late = page.waitForResponse((r) => /\/api\/connect\/xdmod$/.test(r.url()) && r.request().method() === 'PUT');
+    release();
+    check('connect: the held check answered with its warning', (await late).status() === 409);
+    await page.unroute('**/api/connect/xdmod');
+    await page.waitForTimeout(100);
+    await opener.click();
+    check('connect: a warning that arrives after the dialog closed is not shown when it opens again',
+      (await dialog.locator('.connect-message').count()) === 0 && ((await dialog.locator('button[type="submit"]').textContent()) ?? '').trim() === 'Connect' && (await field.inputValue()) === '');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+
     await opener.click();
     await field.fill('t0k-ok');
     await page.keyboard.press('Enter');

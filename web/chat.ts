@@ -493,6 +493,17 @@ export class AgentChat extends LitElement {
     }
   }
 
+  /** Bumped on every close, so an answer that arrives after it changes nothing in the dialog. */
+  private connectAttempt = 0;
+
+  // A warning is about the token that was checked; once the field changes,
+  // Connect anyway would skip the check's warning for a token it never saw.
+  private connectEdited(): void {
+    if (!this.connectWarned && !this.connectMessage) return;
+    this.connectWarned = false;
+    this.connectMessage = '';
+  }
+
   private closeConnect(): void {
     this.find<HTMLDialogElement>('dialog.connect')?.close();
   }
@@ -500,6 +511,7 @@ export class AgentChat extends LitElement {
   // On every close, however it happened, nothing typed is kept and focus
   // goes back to the bar's button.
   private async connectClosed(): Promise<void> {
+    this.connectAttempt++;
     const field = this.find<HTMLInputElement>('.connect-token');
     if (field) field.value = '';
     this.connectMessage = '';
@@ -517,9 +529,16 @@ export class AgentChat extends LitElement {
     const field = this.find<HTMLInputElement>('.connect-token');
     if (!field || this.connectBusy) return;
     const acceptWarning = this.connectWarned;
+    const attempt = this.connectAttempt;
     this.connectBusy = true;
     try {
       const result = await api.connect.set(field.value, acceptWarning);
+      // Closed while the check ran: the close already emptied the field and
+      // the dialog, and only what the server now holds is kept.
+      if (attempt !== this.connectAttempt) {
+        if (!('warning' in result)) this.setConnected(true);
+        return;
+      }
       if ('warning' in result) {
         this.connectWarned = true;
         this.connectMessage = result.warning;
@@ -532,6 +551,7 @@ export class AgentChat extends LitElement {
         this.say(t('connect_done', { name: this.config?.connect?.display ?? '' }));
       }
     } catch (error) {
+      if (attempt !== this.connectAttempt) return;
       field.value = '';
       this.connectWarned = false;
       this.connectMessage = (error as Error).message;
@@ -591,6 +611,7 @@ export class AgentChat extends LitElement {
           <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
           <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
           <input id="oa-connect-token" class="connect-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
+                 ?readonly=${this.connectBusy} @input=${this.connectEdited}
                  aria-describedby=${this.connectMessage ? 'oa-connect-message' : nothing} aria-invalid=${this.connectMessage && !this.connectWarned ? 'true' : nothing}>
           ${message}
           <div class="confirm-actions">
