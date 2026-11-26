@@ -9,6 +9,8 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 import { createApp } from '../../server/http/app.js';
+import type { Settings } from '../../server/settings.js';
+import { fakeCheckCommand } from '../helpers/fake-check-command.js';
 import { harness, type Harness } from '../helpers/harness.js';
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -120,11 +122,18 @@ async function open(browser: Browser, url: string, options: Parameters<Browser['
 
 const runPosts = (state: Tracked) => state.posts.filter((p) => /\/runs$/.test(p.url)).map((p) => JSON.parse(p.body ?? '{}') as { resume?: Array<{ status: string; payload?: { approve: boolean } }>; messages: unknown[] });
 
-async function serve(h: Harness): Promise<{ server: Server; url: string }> {
+/** The harness's settings with an XDMoD server to connect, whose check is the fake check. */
+function withXdmod(h: Harness): Settings {
+  const { command } = fakeCheckCommand();
+  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token'], url: 'https://xdmod.example.edu/' } };
+  return { ...h.settings, servers: { xdmod } };
+}
+
+async function serve(h: Harness, settings: Settings = h.settings): Promise<{ server: Server; url: string }> {
   const app = createApp({
     base: BASE_PATH,
     publicDir: join(ROOT, 'public'),
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
+    state: { enabled: true, settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
   });
   // A stand-in for Dashboard pages on the same origin, with the Dashboard's
   // CSP, Bootstrap's variables and the site's loader from dashboard/.
@@ -659,7 +668,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('menu: Escape closes it and focus goes back to its button', (await row.locator('[role="menu"]').count()) === 0 && (await focused(page))?.cls.includes('row-more') === true);
     await row.locator('.row-more').click();
     await row.locator('[role="menuitem"]', { hasText: 'Delete' }).click();
-    const dialog = page.locator('dialog');
+    const dialog = page.locator('dialog.confirm');
     check('delete: modal confirmation names the conversation, focus on Cancel', (await dialog.evaluate((d) => (d as HTMLDialogElement).open && d.matches(':modal'))) && ((await dialog.textContent()) ?? '').includes(subject) && (await focused(page))?.text === 'Cancel');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
@@ -741,6 +750,72 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 3 && (await page.locator('.md .link-host').count()) === 4);
     // Later sections find this conversation by its first name.
     await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
+  });
+
+  await section('connect', async () => {
+    const opener = page.locator('.connect-open');
+    const dialog = page.locator('dialog.connect');
+    const field = dialog.locator('input');
+    const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
+    const puts = () => state.posts.filter((p) => /\/api\/connect\/xdmod$/.test(p.url));
+    check('connect: the bar offers Connect XDMoD when a server to connect is configured', (await opener.textContent())?.trim() === 'Connect XDMoD');
+    await opener.click();
+    const text = (await dialog.textContent()) ?? '';
+    check('connect: a modal dialog, focus in the token field', (await dialog.evaluate((d) => d.matches(':modal'))) && (await focused(page))?.tag === 'input');
+    check('connect: the field is a labelled password field without autocomplete',
+      (await field.getAttribute('type')) === 'password' && (await field.getAttribute('autocomplete')) === 'off' && (await dialog.getByLabel('XDMoD API token').count()) === 1);
+    check('connect: the dialog says what connecting allows, the one-token rule, the password rule and the restart rule',
+      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /for Jupyter/.test(text) && /whole center/.test(text) && /like a password/.test(text) && /until the assistant restarts/.test(text), text.slice(0, 400));
+    const link = dialog.locator('a');
+    check('connect: it links to XDMoD in a new tab, without an opener or referrer',
+      (await link.getAttribute('href')) === 'https://xdmod.example.edu/' && (await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')) === 'noopener noreferrer');
+    await axe(page, 'connect dialog');
+
+    await field.fill('t0k-nope');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator('.connect-message').waitFor();
+    check('connect: a refused token shows the check\'s error, the field is emptied, the dialog stays open',
+      ((await dialog.locator('.connect-message').textContent()) ?? '').includes('XDMoD refused the token') && (await field.inputValue()) === '' && (await isOpen()));
+
+    await field.fill('t0k-warn');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator('button', { hasText: 'Connect anyway' }).waitFor();
+    check('connect: a token for another user shows the warning and Connect anyway, the field is emptied',
+      ((await dialog.locator('.connect-message').textContent()) ?? '').includes('belongs to otheruser') && (await field.inputValue()) === '' && (await isOpen()));
+    await axe(page, 'connect dialog, warning');
+    await field.fill('t0k-warn');
+    await dialog.locator('button', { hasText: 'Connect anyway' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const sent = puts().map((p) => JSON.parse(p.body ?? '{}') as { token: string; accept_warning?: boolean });
+    check('connect: Connect anyway sends the token again with accept_warning, and only then',
+      sent.length === 3 && sent[1]?.accept_warning === undefined && sent[2]?.token === 't0k-warn' && sent[2]?.accept_warning === true, JSON.stringify(sent.map((b) => b.accept_warning)));
+    check('connect: success closes the dialog, the bar says XDMoD connected and focus is on it',
+      (await opener.textContent())?.trim() === 'XDMoD connected' && (await focused(page))?.cls.includes('connect-open') === true);
+    const status = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
+    check('connect: the server holds the token', status.connected);
+
+    await opener.click();
+    check('disconnect: the dialog says the token stays valid in XDMoD until revoked there or it expires',
+      /stays valid in XDMoD until you revoke it there or it expires/.test((await dialog.textContent()) ?? ''));
+    await axe(page, 'disconnect dialog');
+    await dialog.locator('button', { hasText: 'Disconnect' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    const after = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
+    check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await opener.textContent())?.trim() === 'Connect XDMoD');
+
+    await opener.click();
+    await field.fill('t0k-ok');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('connect: Escape closes the dialog, empties the field and returns focus to the bar', !(await isOpen()) && (await field.inputValue()) === '' && (await focused(page))?.cls.includes('connect-open') === true);
+    await opener.click();
+    await field.fill('t0k-ok');
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({ state: 'hidden' });
+    check('connect: a good token connects from the keyboard', (await opener.textContent())?.trim() === 'XDMoD connected');
+    const bodies = state.posts.map((p) => p.body ?? '').join(' ');
+    check('connect: no token reaches the console', !/t0k/.test([...state.errors, ...state.warnings].join(' ')) && /t0k-ok/.test(bodies));
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
   });
 
   await section('answer actions', async () => {
@@ -855,8 +930,9 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
 
   const csp = state.errors.filter((e) => e.startsWith('CSP violation') || e.includes('Content Security Policy'));
   check('csp: no Content-Security-Policy violations on the page', csp.length === 0, csp.join(' | '));
-  // The 404 and 409 answers are the ones the stale-card and 409 checks provoke.
-  const unexpected = state.errors.filter((e) => !/status of (404|409)/.test(e));
+  // The 404 and 409 answers are the ones the stale-card, 409 and connect checks
+  // provoke, and the 400 is the refused token.
+  const unexpected = state.errors.filter((e) => !/status of (400|404|409)/.test(e));
   check('page: no console errors or page errors beyond the refusals provoked above', unexpected.length === 0, unexpected.join(' | '));
   await context.close().catch(() => {});
 }
@@ -951,6 +1027,16 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
   await context.close().catch(() => {});
 }
 
+/** A site with no server to connect shows no Connect button and no dialog for it. */
+async function unconfigured(browser: Browser, url: string): Promise<void> {
+  const { context, page } = await open(browser, url);
+  await section('connect: not configured', async () => {
+    await page.locator('.starter').first().waitFor();
+    check('connect: no Connect button or dialog without a server to connect', (await page.locator('.connect-open').count()) === 0 && (await page.locator('dialog.connect').count()) === 0);
+  });
+  await context.close().catch(() => {});
+}
+
 async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
   await section('dark', async () => {
     const { context, page, state } = await open(browser, url, { colorScheme: 'dark' });
@@ -1025,20 +1111,24 @@ void (async () => {
     limits: { write_seconds: 1 },
     approvals: { injection_check: true },
   });
-  const { server, url } = await serve(h);
+  const { server, url } = await serve(h, withXdmod(h));
+  const plain = await serve(h);
   const browser = await chromium.launch();
   try {
     const page = await fetch(url);
     check('csp: the page is served with the full CSP and nosniff', /default-src 'none'/.test(page.headers.get('content-security-policy') ?? '') && page.headers.get('x-content-type-options') === 'nosniff');
     const html = await page.text();
     check('csp: the page has no inline script or style', !/<script(?![^>]*\bsrc=)[^>]*>|<style|\sstyle=/i.test(html));
+    await unconfigured(browser, plain.url);
     await fullPage(browser, h, url);
     await darkAndNarrow(browser, url);
     await widget(browser, h, url);
   } finally {
     await browser.close();
-    server.closeAllConnections();
-    server.close();
+    for (const s of [server, plain.server]) {
+      s.closeAllConnections();
+      s.close();
+    }
     await h.close();
   }
   const summary = `\n${results.filter((r) => r.startsWith('PASS')).length} passed, ${failures} failed`;

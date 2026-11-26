@@ -99,6 +99,9 @@ export class AgentChat extends LitElement {
     stopped: { state: true },
     pane: { state: true },
     paneWide: { state: true },
+    connectMessage: { state: true },
+    connectWarned: { state: true },
+    connectBusy: { state: true },
   };
 
   /** page: the app's own full page. widget: a button and panel on another page. */
@@ -131,6 +134,11 @@ export class AgentChat extends LitElement {
   /** The one item shown in the side pane, beside the thread. */
   declare pane: PaneItem | null;
   declare paneWide: boolean;
+  /** The connect dialog's error or warning; never the token. */
+  declare connectMessage: string;
+  /** The last token sent works but is not the user's, so Connect anyway is offered. */
+  declare connectWarned: boolean;
+  declare connectBusy: boolean;
 
   /** How often the conversation is read again while a change runs. */
   pollMs = 10_000;
@@ -173,6 +181,9 @@ export class AgentChat extends LitElement {
     this.paneWide = false;
     this.mode = 'page';
     this.widgetOpen = false;
+    this.connectMessage = '';
+    this.connectWarned = false;
+    this.connectBusy = false;
   }
 
   private get widget(): boolean {
@@ -435,14 +446,14 @@ export class AgentChat extends LitElement {
   private async askDelete(id: string): Promise<void> {
     this.deleting = this.conversations.find((c) => c.id === id) ?? null;
     await this.updateComplete;
-    const dialog = this.find<HTMLDialogElement>('dialog');
+    const dialog = this.find<HTMLDialogElement>('dialog.confirm');
     if (!dialog) return;
     dialog.returnValue = 'cancel';
     dialog.showModal();
   }
 
   private async deleteAnswered(): Promise<void> {
-    const dialog = this.find<HTMLDialogElement>('dialog');
+    const dialog = this.find<HTMLDialogElement>('dialog.confirm');
     const conversation = this.deleting;
     if (dialog?.returnValue !== 'delete' || !conversation) {
       this.list?.focusRow(conversation?.id ?? null);
@@ -457,6 +468,132 @@ export class AgentChat extends LitElement {
       this.error = error instanceof ApiError && error.status === 409 ? t('delete_refused') : (error as Error).message;
     }
     this.find<HTMLElement>('.new')?.focus();
+  }
+
+  // -- connecting an account ------------------------------------------------
+
+  private setConnected(connected: boolean): void {
+    if (this.config?.connect) this.config = { ...this.config, connect: { ...this.config.connect, connected } };
+  }
+
+  private async openConnect(): Promise<void> {
+    const dialog = this.find<HTMLDialogElement>('dialog.connect');
+    if (!dialog) return;
+    dialog.showModal();
+    // Another tab may have connected or disconnected since the page loaded.
+    try {
+      const status = await api.connect.status();
+      if (dialog.open && status.connected !== this.config?.connect?.connected) {
+        this.setConnected(status.connected);
+        await this.updateComplete;
+        this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
+      }
+    } catch {
+      // The dialog works from what the page last knew.
+    }
+  }
+
+  private closeConnect(): void {
+    this.find<HTMLDialogElement>('dialog.connect')?.close();
+  }
+
+  // On every close, however it happened, nothing typed is kept and focus
+  // goes back to the bar's button.
+  private async connectClosed(): Promise<void> {
+    const field = this.find<HTMLInputElement>('.connect-token');
+    if (field) field.value = '';
+    this.connectMessage = '';
+    this.connectWarned = false;
+    await this.updateComplete;
+    this.find<HTMLElement>('.connect-open')?.focus();
+  }
+
+  // The token is read from the field, which is emptied at once, and lives only
+  // in this call; it is never kept on the element or written to the console.
+  private async submitToken(event: Event): Promise<void> {
+    event.preventDefault();
+    const field = this.find<HTMLInputElement>('.connect-token');
+    if (!field || this.connectBusy) return;
+    const acceptWarning = this.connectWarned;
+    const token = field.value;
+    field.value = '';
+    this.connectBusy = true;
+    try {
+      const result = await api.connect.set(token, acceptWarning);
+      if ('warning' in result) {
+        this.connectWarned = true;
+        this.connectMessage = result.warning;
+      } else {
+        this.setConnected(true);
+        this.closeConnect();
+        this.say(t('connect_done', { name: this.config?.connect?.display ?? '' }));
+      }
+    } catch (error) {
+      this.connectMessage = (error as Error).message;
+    } finally {
+      this.connectBusy = false;
+    }
+    if (this.find<HTMLDialogElement>('dialog.connect')?.open) {
+      await this.updateComplete;
+      field.focus();
+    }
+  }
+
+  private async disconnect(): Promise<void> {
+    this.connectBusy = true;
+    try {
+      await api.connect.clear();
+      this.setConnected(false);
+      this.closeConnect();
+      this.say(t('disconnect_done', { name: this.config?.connect?.display ?? '' }));
+    } catch (error) {
+      this.connectMessage = (error as Error).message;
+    } finally {
+      this.connectBusy = false;
+    }
+  }
+
+  private connectButton() {
+    const connect = this.config?.connect;
+    if (!connect || this.widget) return nothing;
+    return html`
+      <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} aria-haspopup="dialog" ?data-connected=${connect.connected}
+              @click=${this.openConnect}>${connect.connected ? html`${icon('check')}${t('connect_connected', { name: connect.display })}` : t('connect_open', { name: connect.display })}</button>`;
+  }
+
+  private connectDialog() {
+    const connect = this.config?.connect;
+    if (!connect || this.widget) return nothing;
+    const name = connect.display;
+    const message = this.connectMessage
+      ? html`<div id="oa-connect-message" class="connect-message" role="alert" ?data-warning=${this.connectWarned}>
+          ${icon('alert')}<p>${this.connectMessage}${this.connectWarned ? html` ${t('connect_warning_again')}` : nothing}</p></div>`
+      : nothing;
+    const content = connect.connected ? html`
+        <h3 id="oa-connect-title">${t('disconnect_title', { name })}</h3>
+        <p>${t('disconnect_body', { name })}</p>
+        ${message}
+        <div class="confirm-actions">
+          <button type="button" class="btn" autofocus @click=${this.closeConnect}>${t('close')}</button>
+          <button type="button" class="btn danger" ?disabled=${this.connectBusy} @click=${this.disconnect}>${t('disconnect')}</button>
+        </div>` : html`
+        <form class="connect-form" @submit=${this.submitToken}>
+          <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
+          <p>${t('connect_allows', { name })}</p>
+          <p>${t('connect_one_token', { name })}</p>
+          <p>${t('connect_password', { name })}</p>
+          <p>${t('connect_memory')}</p>
+          <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
+          <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
+          <input id="oa-connect-token" class="connect-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
+                 aria-describedby=${this.connectMessage ? 'oa-connect-message' : nothing} aria-invalid=${this.connectMessage && !this.connectWarned ? 'true' : nothing}>
+          ${message}
+          <div class="confirm-actions">
+            <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+            <button type="submit" class="btn primary" ?disabled=${this.connectBusy}>${this.connectWarned ? t('connect_anyway') : t('connect')}</button>
+          </div>
+        </form>`;
+    return html`<dialog class="connect" aria-labelledby="oa-connect-title" @close=${this.connectClosed}>${content}</dialog>`;
   }
 
   // -- runs ---------------------------------------------------------------
@@ -873,7 +1010,7 @@ export class AgentChat extends LitElement {
   }
 
   private onKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || event.defaultPrevented || this.find<HTMLDialogElement>('dialog')?.open) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || this.find('dialog[open]')) return;
     const fromComposer = event.composedPath().some((node) => node instanceof Element && node.localName === 'ood-agent-composer');
     if (this.listOpen && this.narrow) void this.toggleList(false);
     else if (this.pane) {
@@ -910,6 +1047,7 @@ export class AgentChat extends LitElement {
         <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
         ${toggle}
         <h1 id="oa-title" class="bar-heading">${title}</h1>
+        ${this.connectButton()}
         ${fresh}
       </div>`;
   }
@@ -980,6 +1118,7 @@ export class AgentChat extends LitElement {
             </div>
           </form>
         </dialog>
+        ${this.connectDialog()}
       </div>`;
   }
 }
