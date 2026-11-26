@@ -9,6 +9,7 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can als
 - Open OnDemand with Node 22 in the per-user server.
 - An ood-api release that includes `bin/mcp-stdio`, installed as a system app.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway.
+- For XDMoD, optionally, xdmod-mcp 0.1 or later; see [More tool servers](#more-tool-servers).
 
 ## Install
 
@@ -72,7 +73,7 @@ model:
 | `servers.<name>.display` | | The name shown to users, such as `XDMoD` |
 | `servers.<name>.connect.kind` | none | Lets users connect an account to this server; only `xdmod` is supported, and only one server may set `connect` |
 | `servers.<name>.connect.check_args` | | Arguments that check a token, as a non-empty list; required with `connect` |
-| `servers.<name>.connect.url` | | The `https://` address where users get a token; required with `connect` |
+| `servers.<name>.connect.url` | | The site's XDMoD address, which the page links to for getting a token, as `https://`; required with `connect` |
 | `limits.model_seconds` | `120` | One model response |
 | `limits.read_seconds` | `60` | One read; a slower read is stopped |
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
@@ -131,6 +132,38 @@ Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (s
 
 The probe exits 0 when every check passes and 1 when any fails. A gateway that refuses `max_tokens` skips the last check rather than failing it, since the app does not depend on that parameter. A key file the app would refuse, such as one others can read, stops the probe before it sends anything. Run it again after changing the model or the server's settings.
 
+## More tool servers
+
+ood-api's tools are always offered. A site can add other MCP servers that speak stdio under `servers`, and each run starts every server it lists. [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) is one, for questions about the site's Open XDMoD:
+
+```yaml
+servers:
+  xdmod:
+    command: /opt/xdmod-mcp/bin/xdmod-mcp
+    args: [serve, --config, /etc/xdmod-mcp/site.toml]
+    display: XDMoD
+    connect:
+      kind: xdmod
+      check_args: [check-token, --config, /etc/xdmod-mcp/site.toml]
+      url: https://xdmod.example.edu
+```
+
+**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off.
+
+**Environment.** ood-api gets the per-user server's whole environment, as before. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
+
+A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
+
+**Where xdmod-mcp goes.** Install it on the OnDemand host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its README has the steps. Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
+
+### Connect XDMoD
+
+With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check_args` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
+
+The token is kept only in the memory of the user's per-user server. It is never written to disk, the conversation store, a conversation, the log or a response, and the model never sees it. Each run hands it to xdmod-mcp on an inherited pipe (`--token-fd 3`), never in its arguments or environment, since the user's other processes can read both from `/proc`. When the per-user server stops, the token is gone and the page asks for it again. Disconnecting drops it from memory; it stays valid in XDMoD until the user revokes it there or it expires.
+
+XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. On XDMoD 11.0, any token can download the whole center's job records, with usernames, through the raw-data export, not only its holder's. The page says so and tells users to treat the token like a password. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
+
 ## Checking the approval checks with your model
 
 How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, from the app's directory, so the app's settings and key are read as the app reads them:
@@ -173,6 +206,8 @@ npx tsc --noEmit
 ```
 
 The integration tests run the agent against ood-api's real stdio helper. Point `OOD_AGENT_TEST_API` at an ood-api checkout with its gems installed and run `npm test`; without it they are skipped.
+
+The XDMoD integration tests run xdmod-mcp's real server against a test XDMoD. Set `OOD_AGENT_TEST_XDMOD` to the `xdmod-mcp` command and `OOD_AGENT_TEST_XDMOD_CONFIG` to its site file; the server is started with `--insecure`, for a test XDMoD with a self-signed certificate. The connected tests also need `OOD_AGENT_TEST_XDMOD_TOKEN_COMMAND`, a command that prints a fresh token for a test account that is not yours. The tests keep the token in memory and never print it. With `OOD_AGENT_TEST_API` set too, ood-api's real helper runs beside it.
 
 To run the server locally:
 

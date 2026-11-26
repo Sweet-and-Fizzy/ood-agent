@@ -14,3 +14,5 @@ All notable changes to ood-agent are recorded here. The format follows
 - Conversations saved per user on each portal host, with list, open, delete and stop.
 - Settings in `/etc/ood/config/apps/ood-agent/config.yml` that leave the app off unless `enabled: true` is set and everything in them is understood.
 - A model probe, `node build/probe-model.mjs`, that checks an endpoint does what the app needs before the site relies on it: streaming, tool calls, answering from a tool result, reasoning the app can remove, and a reply cut off at its length limit. A release now holds it and the approval evaluation, so both run on the portal host.
+- More tool servers beside ood-api, such as xdmod-mcp, under `servers` in the settings. Their tools are offered as `<server>__<tool>`, each gets only the environment the site lists, and one that cannot start leaves the others running.
+- Connect XDMoD on the chat page: a user pastes an XDMoD API token, the app checks it with xdmod-mcp and warns when it is for another account, and the token is kept only in the per-user server's memory and handed to xdmod-mcp on a pipe.
