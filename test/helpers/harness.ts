@@ -3,6 +3,7 @@
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after } from 'node:test';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
@@ -32,6 +33,17 @@ export interface Harness {
   close(): Promise<void>;
 }
 
+// A test that fails before it reaches `await h.close()` would leave the fake
+// model's server and any tool child it started open, and the suite would never
+// exit. Everything a harness opens is closed here once the file's tests end.
+const open = new Set<Harness>();
+const children = new Set<ToolChild>();
+after(async () => {
+  for (const child of children) child.close();
+  children.clear();
+  await Promise.all([...open].map((h) => h.close()));
+});
+
 export async function harness(settingsOverrides: Record<string, unknown> = {}, now?: () => number): Promise<Harness> {
   const model = await startFakeModel();
   const { command, log } = fakeToolsCommand();
@@ -41,7 +53,11 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
-  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
+  const startChild = async (env: Record<string, string> = {}): Promise<ToolChild> => {
+    const child = await ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
+    children.add(child);
+    return child;
+  };
   const runner = new Runner({
     settings,
     store,
@@ -60,7 +76,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     return events;
   };
 
-  return {
+  const h: Harness = {
     model,
     store,
     runner,
@@ -82,10 +98,13 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
         ...extra,
       }),
     close: async () => {
+      open.delete(h);
       await runner.settled();
       await model.close();
     },
   };
+  open.add(h);
+  return h;
 }
 
 export function finished(events: BaseEvent[]): Record<string, any> {

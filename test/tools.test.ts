@@ -40,12 +40,15 @@ test('read_file is held to 1 MiB', () => {
 test('the helper lists tools and runs a read', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  const names = (await child.listTools(5000)).map((t) => t.name).sort();
-  assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
-  const result = await child.read('list_jobs', {}, 5000);
-  assert.equal(result.isError, false);
-  assert.match(result.text, /job 101/);
-  child.close();
+  try {
+    const names = (await child.listTools(5000)).map((t) => t.name).sort();
+    assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
+    const result = await child.read('list_jobs', {}, 5000);
+    assert.equal(result.isError, false);
+    assert.match(result.text, /job 101/);
+  } finally {
+    child.close();
+  }
 });
 
 test('the child negotiates the current protocol with a server that offers it', async () => {
@@ -72,29 +75,40 @@ test('the child falls back to the 2025 protocol for a server that only offers it
 test('close waits for a read in flight, since a v2 server drops requests still in flight', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  const read = child.read('list_jobs', { delay_ms: 300 }, 5000);
-  await waitFor(() => lines(log).some((l) => l.startsWith('received list_jobs')));
-  child.close();
-  const result = await read;
-  assert.match(result.text, /job 101/);
+  try {
+    const read = child.read('list_jobs', { delay_ms: 300 }, 5000);
+    await waitFor(() => lines(log).some((l) => l.startsWith('received list_jobs')));
+    child.close();
+    const result = await read;
+    assert.match(result.text, /job 101/);
+  } finally {
+    child.close();
+  }
 });
 
 test('a write in flight is never cut off by close, and its child refuses more calls', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  const write = child.write('cancel_job', { job_id: '7', delay_ms: 500 });
-  await waitFor(() => lines(log).includes('received cancel_job {"job_id":"7","delay_ms":500}'));
-  child.close();
-  assert.throws(() => child.kill(), ChildBusy);
-  await assert.rejects(child.read('list_jobs', {}, 1000), ChildBusy);
-  const result = await write;
-  assert.equal(result.text, 'cancelled 7');
-  assert.ok(lines(log).includes('finished cancel_job'));
+  try {
+    const write = child.write('cancel_job', { job_id: '7', delay_ms: 500 });
+    await waitFor(() => lines(log).includes('received cancel_job {"job_id":"7","delay_ms":500}'));
+    child.close();
+    assert.throws(() => child.kill(), ChildBusy);
+    await assert.rejects(child.read('list_jobs', {}, 1000), ChildBusy);
+    const result = await write;
+    assert.equal(result.text, 'cancelled 7');
+    assert.ok(lines(log).includes('finished cancel_job'));
+  } finally {
+    child.close();
+  }
 });
 
 test('a read past its limit fails, and the child can then be stopped', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
-  child.kill();
+  try {
+    await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
+  } finally {
+    child.kill();
+  }
 });
