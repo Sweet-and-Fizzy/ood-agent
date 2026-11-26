@@ -32,7 +32,7 @@ function state(): AppState {
       model: settings.model.name,
       apiKey,
       timeoutMs: settings.limits.model_seconds * 1000,
-      maxTokens: settings.context.reply_tokens,
+      maxTokens: settings.context.max_tokens,
     }),
     startChild,
   });

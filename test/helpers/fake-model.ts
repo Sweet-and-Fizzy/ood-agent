@@ -23,6 +23,8 @@ export interface Step {
   delayMs?: number;
   /** Answers with this HTTP status and no stream. */
   status?: number;
+  /** The error message sent with `status`. */
+  error?: string;
   /** Sends the text and then never ends, until the client goes away. */
   hang?: boolean;
   /** Reports this prompt size in a usage chunk, when the request asked for usage. */
@@ -109,7 +111,7 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
       });
       if (options.refuseStreamOptions && raw.stream_options !== undefined) {
         response.writeHead(400, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: { message: 'unknown field stream_options' } }));
+        response.end(JSON.stringify({ error: { message: "unknown field 'stream_options'" } }));
         return;
       }
       const problem = historyProblem(raw.messages);
@@ -122,7 +124,7 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
       if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
       if (step.status) {
         response.writeHead(step.status, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: { message: 'scripted failure' } }));
+        response.end(JSON.stringify({ error: { message: step.error ?? 'scripted failure' } }));
         return;
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });

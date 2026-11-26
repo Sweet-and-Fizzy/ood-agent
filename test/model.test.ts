@@ -94,9 +94,9 @@ test('the fake model refuses a tool call with no tool message', async () => {
   await model.close();
 });
 
-test('the reply carries the prompt size when the endpoint reports usage, and max_tokens is sent', async () => {
+test('the reply carries the prompt size when the endpoint reports usage, and max_tokens is sent only when given', async () => {
   const model = await startFakeModel();
-  model.push({ text: 'hi', promptTokens: 1234 }, { text: 'again' });
+  model.push({ text: 'hi', promptTokens: 1234 }, { text: 'again' }, { text: 'plain' });
   const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000, maxTokens: 8192 });
   const reply = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
   assert.equal(reply.text, 'hi');
@@ -105,12 +105,14 @@ test('the reply carries the prompt size when the endpoint reports usage, and max
   assert.equal(model.received[0]?.maxTokens, 8192);
   const plain = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
   assert.equal(plain.promptTokens, undefined, 'an endpoint that sends no usage leaves it out');
+  await new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 }).reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.equal(model.received[2]?.maxTokens, undefined, 'no max_tokens unless given');
   await model.close();
 });
 
-test('an endpoint that refuses stream_options is asked again without it, and not asked for usage after', async () => {
+test('an endpoint that refuses stream_options is asked again without it, and that model is not asked for usage after', async () => {
   const model = await startFakeModel({ refuseStreamOptions: true });
-  model.push({ text: 'first' }, { text: 'second' });
+  model.push({ text: 'first' }, { text: 'second' }, { text: 'other' });
   const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
   const first = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
   assert.equal(first.text, 'first');
@@ -118,15 +120,28 @@ test('an endpoint that refuses stream_options is asked again without it, and not
   const second = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
   assert.equal(second.text, 'second');
   assert.deepEqual(model.received.map((r) => r.askedUsage), [true, false, false]);
+  const other = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}, 'checker');
+  assert.equal(other.text, 'other');
+  assert.deepEqual(model.received.slice(3).map((r) => r.askedUsage), [true, false], 'another model on the endpoint is asked first');
   await model.close();
 });
 
-test('a refusal about something else still fails, and usage is still asked for', async () => {
+test('an unrelated 400 is sent once and fails, and usage is still asked for', async () => {
   const model = await startFakeModel();
-  model.push({ status: 400 }, { status: 400 }, { text: 'ok' });
+  model.push({ status: 400, error: 'bad request' }, { text: 'ok' });
   const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
-  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => /400/.test(e.message));
+  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => /400/.test(e.message) && !e.tooLong);
+  assert.equal(model.received.length, 1, 'sent once');
   await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
-  assert.deepEqual(model.received.map((r) => r.askedUsage), [true, false, true]);
+  assert.deepEqual(model.received.map((r) => r.askedUsage), [true, true]);
+  await model.close();
+});
+
+test('a refusal as too long for the context is reported as such', async () => {
+  const model = await startFakeModel();
+  model.push({ status: 400, error: "This model's maximum context length is 32768 tokens. However, your messages resulted in 40000 tokens." });
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => e.tooLong && e.kind === 'failed');
+  assert.equal(model.received.length, 1);
   await model.close();
 });

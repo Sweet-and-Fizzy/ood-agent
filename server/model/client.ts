@@ -1,8 +1,8 @@
 // The site's chat completions endpoint. The library's retries are off and the
 // whole call, stream included, is held to the model limit, so a retry is
 // always a step the run takes and shows. The one exception is a request
-// refused while asking for token usage, which is sent again once without
-// that request.
+// refused because it asked for token usage, which is sent again once
+// without asking.
 import OpenAI, { APIError } from 'openai';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { ThinkFilter } from './think.js';
@@ -36,28 +36,31 @@ export class ModelError extends Error {
   constructor(
     readonly kind: ModelFailure,
     message: string,
+    /** The endpoint refused the request as too long for the model's context. */
+    readonly tooLong = false,
   ) {
     super(message);
   }
 }
+
+/** How endpoints word a refusal of a prompt longer than the model's context. */
+const TOO_LONG = /context.?length|maximum context|context window|tokens/i;
+/** How endpoints word a refusal of the usage request. */
+const USAGE_REFUSED = /stream_options|include_usage/i;
 
 export interface ModelOptions {
   baseURL: string;
   model: string;
   apiKey?: string | undefined;
   timeoutMs: number;
-  /** Sent as max_tokens, the most the reply may use. */
+  /** Sent as max_tokens, the most the reply may use; not sent when unset. */
   maxTokens?: number | undefined;
 }
 
 export class ModelClient {
   private readonly client: OpenAI;
-  /**
-   * Whether streaming requests ask for token usage. It is turned off for
-   * this client's lifetime when an endpoint refuses a request that asked
-   * and accepts the same request without asking.
-   */
-  private askUsage = true;
+  /** Models whose endpoint refused a request for token usage; requests for them no longer ask. */
+  private readonly usageRefused = new Set<string>();
 
   constructor(private readonly options: ModelOptions) {
     this.client = new OpenAI({
@@ -86,7 +89,8 @@ export class ModelClient {
       if (signal.aborted) return new ModelError('stopped', 'stopped');
       if (limit.aborted) return new ModelError('timeout', `the model did not finish within ${this.options.timeoutMs / 1000} s`);
       if (error instanceof APIError && error.status !== undefined) {
-        return new ModelError('failed', `the model endpoint answered ${error.status}`);
+        const tooLong = (error.status === 400 || error.status === 413 || error.status === 422) && TOO_LONG.test(error.message);
+        return new ModelError('failed', `the model endpoint answered ${error.status}${tooLong ? ': the request is too long for the model' : ''}`, tooLong);
       }
       return new ModelError('failed', `the model endpoint could not be reached (${(error as Error).message})`);
     };
@@ -119,16 +123,15 @@ export class ModelClient {
           },
           { signal: both },
         );
+      const askUsage = !this.usageRefused.has(model);
       let stream: Awaited<ReturnType<typeof request>>;
       try {
-        stream = await request(this.askUsage);
+        stream = await request(askUsage);
       } catch (error) {
-        if (!this.askUsage || !(error instanceof APIError) || (error.status !== 400 && error.status !== 422) || both.aborted) throw error;
-        // An endpoint that does not know stream_options may refuse it. If the
-        // same request without it is refused too, the refusal was about
-        // something else, and usage stays asked for.
+        const refused = error instanceof APIError && (error.status === 400 || error.status === 422) && USAGE_REFUSED.test(error.message);
+        if (!askUsage || !refused || both.aborted) throw error;
+        this.usageRefused.add(model);
         stream = await request(false);
-        this.askUsage = false;
       }
       let lastIndex = -1;
       for await (const chunk of stream) {

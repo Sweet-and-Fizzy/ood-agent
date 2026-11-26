@@ -56,12 +56,13 @@ test('the context settings have defaults, and inconsistent ones turn the app off
   });
   const refused: [Record<string, unknown>, RegExp][] = [
     [{ reply_tokens: 131072 }, /reply_tokens must be less than context.window_tokens/],
-    [{ window_tokens: 50000 }, /clear_after_tokens must be less than/],
     [{ clear_after_tokens: 122880 }, /clear_after_tokens must be less than/],
     [{ step_tokens: 122880 }, /step_tokens must be less than/],
-    [{ window_tokens: 16000, reply_tokens: 4000, clear_after_tokens: 6000 }, /step_tokens must be less than/],
+    [{ window_tokens: 16000, reply_tokens: 8000, clear_after_tokens: 2000 }, /step_tokens must be less than/],
     [{ keep_results: 0 }, /context.keep_results must be a positive whole number/],
-    [{ chars_per_token: 2.5 }, /context.chars_per_token must be a positive whole number/],
+    [{ chars_per_token: 0.5 }, /context.chars_per_token must be a number of at least 1/],
+    [{ chars_per_token: '3' }, /context.chars_per_token must be a number of at least 1/],
+    [{ reply_tokens: 1.5 }, /context.reply_tokens must be a positive whole number/],
     [{ summarise: true }, /unknown setting context.summarise/],
   ];
   for (const [context, reason] of refused) {
@@ -70,6 +71,24 @@ test('the context settings have defaults, and inconsistent ones turn the app off
     assert.match((loaded as { reason: string }).reason, reason);
   }
   assert.ok(interpret({ ...minimal, context: { window_tokens: 32768, reply_tokens: 4096, clear_after_tokens: 12000, step_tokens: 16000 } }).ok);
+});
+
+test('unset thresholds scale with the window, a decimal chars_per_token is accepted, and max_tokens is sent only when set', () => {
+  const small = interpret({ ...minimal, context: { window_tokens: 32768, chars_per_token: 2.5 } });
+  assert.ok(small.ok);
+  assert.deepEqual(small.settings.context, {
+    window_tokens: 32768,
+    reply_tokens: 8192,
+    clear_after_tokens: 11250,
+    keep_results: 4,
+    step_tokens: 17500,
+    chars_per_token: 2.5,
+  });
+  assert.equal(small.settings.context.max_tokens, undefined, 'the default reply room is not sent');
+  const set = interpret({ ...minimal, context: { reply_tokens: 4096 } });
+  assert.ok(set.ok);
+  assert.equal(set.settings.context.max_tokens, 4096);
+  assert.equal(set.settings.context.reply_tokens, 4096);
 });
 
 test('theme colours are accepted', () => {

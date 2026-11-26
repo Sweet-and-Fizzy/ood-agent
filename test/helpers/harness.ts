@@ -45,7 +45,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const runner = new Runner({
     settings,
     store,
-    model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.reply_tokens }),
+    model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
     startChild,
     ...(now ? { now } : {}),
   });
