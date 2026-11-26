@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ContextView, OUT_OF_DATE, TOO_LONG, shortArguments, type ResultInfo } from '../server/agent/context.js';
+import type { Conversation } from '../shared/conversation.js';
+import { ContextView, OUT_OF_DATE, PROMPT_TOO_LARGE, TOO_LONG, resultInfo, shortArguments, type ResultInfo } from '../server/agent/context.js';
 import { exportMarkdown } from '../server/agent/export.js';
-import { aguiMessages } from '../server/agent/history.js';
+import { WAITING, aguiMessages } from '../server/agent/history.js';
+import { OUT_OF_ROOM } from '../server/agent/run.js';
 import type { ChatMessage } from '../server/model/client.js';
 import { interpret, type ContextSettings } from '../server/settings.js';
 import { finished, harness, interrupts, text } from './helpers/harness.js';
@@ -14,17 +16,23 @@ function sized(path: string, size: number): string {
   return out.slice(0, size);
 }
 
+const bytes = (s: string): number => Buffer.byteLength(s, 'utf8');
+/** No half of a surrogate pair stands alone. */
+const wellFormed = (s: string): boolean => !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
 const read = (path: string, size: number, extra: Record<string, unknown> = {}) => ({ name: 'read_file', arguments: JSON.stringify({ path, size, ...extra }) });
 const cancel = (job: string) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job }) });
+const placeholder = (args: string, size: string) => `[Earlier result of read_file ${args} (${size}) removed to save space. Call the tool again if you need it.]`;
+const CUT = /\n\[\d+ (KB|bytes) of \d+ (KB|bytes) were cut from the middle to save space\. Call read_file again (if you need that part|with a narrower range to see that part)\.\]\n/;
 
 type Sent = Array<Record<string, unknown>>;
 
-/** The tool messages of a request, by the path their call read. */
+/** The tool messages of a request, by the path or job their call named. */
 function byPath(messages: Sent): Map<string, string> {
   const paths = new Map<string, string>();
   for (const m of messages) {
-    for (const call of (m.tool_calls as Array<{ id: string; function: { arguments: string } }> | undefined) ?? []) {
-      paths.set(call.id, String(JSON.parse(call.function.arguments).path));
+    for (const call of (m.tool_calls as Array<{ id: string; function: { name: string; arguments: string } }> | undefined) ?? []) {
+      const args = JSON.parse(call.function.arguments);
+      paths.set(call.id, String(args.path ?? (args.job_id ? `job ${args.job_id}` : call.function.name)));
     }
   }
   const out = new Map<string, string>();
@@ -42,14 +50,14 @@ function paired(messages: Sent): boolean {
   return true;
 }
 
-function settings(context: Partial<ContextSettings> = {}): ContextSettings {
+function settings(context: Record<string, unknown> = {}): ContextSettings {
   const loaded = interpret({ enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', name: 'm' }, context });
   if (!loaded.ok) throw new Error(loaded.reason);
   return loaded.settings.context;
 }
 
-/** A history of one step per entry, each with reads of the given sizes, all from an earlier turn unless current. */
-function history(steps: { sizes: number[]; current?: boolean }[]): { messages: ChatMessage[]; info: Map<string, ResultInfo> } {
+/** A history of one step per entry, each with reads of the given bodies or sizes, from an earlier turn unless current. */
+function history(steps: { sizes: (number | string)[]; current?: boolean }[]): { messages: ChatMessage[]; info: Map<string, ResultInfo> } {
   const messages: ChatMessage[] = [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'go' }];
   const info = new Map<string, ResultInfo>();
   steps.forEach((step, s) => {
@@ -60,37 +68,88 @@ function history(steps: { sizes: number[]; current?: boolean }[]): { messages: C
       tool_calls: ids.map((id, r) => ({ id, type: 'function' as const, function: { name: 'read_file', arguments: JSON.stringify({ path: `/${s}/${r}` }) } })),
     });
     ids.forEach((id, r) => {
-      messages.push({ role: 'tool', tool_call_id: id, content: sized(`/${s}/${r}`, step.sizes[r]!) });
+      const body = step.sizes[r]!;
+      messages.push({ role: 'tool', tool_call_id: id, content: typeof body === 'string' ? body : sized(`/${s}/${r}`, body) });
       info.set(id, { name: 'read_file', arguments: JSON.stringify({ path: `/${s}/${r}` }), read: true, current: step.current ?? false });
     });
   });
   return { messages, info };
 }
 
-function tools(messages: ChatMessage[]): string[] {
+function contents(messages: ChatMessage[]): string[] {
   return messages.flatMap((m) => (m.role === 'tool' && typeof m.content === 'string' ? [m.content] : []));
 }
 
-test('a placeholder names the call with a short form of its arguments', () => {
+test('a placeholder names the call with a short form of its arguments, never splitting a character', () => {
   assert.equal(shortArguments('{"path":"/home/u/run.log","max_size":4096,"filter":{"a":1}}'), 'path=/home/u/run.log max_size=4096');
   assert.equal(shortArguments('not json'), '');
   assert.match(shortArguments(JSON.stringify({ text: 'x'.repeat(500) })), /^text=x{60}…$/);
+  const emoji = shortArguments(JSON.stringify({ text: '😀'.repeat(100) }));
+  assert.ok(wellFormed(emoji));
+  assert.equal(emoji, `text=${'😀'.repeat(60)}…`);
+});
+
+test('a tool\'s answer is a read whatever it says, and only the agent\'s own answers are left alone', () => {
+  const at = '2026-01-01T00:00:00.000Z';
+  const conversation = {
+    messages: [
+      { id: 'u', role: 'user', content: 'go', createdAt: at },
+      {
+        id: 'a',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'file', name: 'read_file', arguments: '{"path":"/x"}' },
+          { id: 'failed', name: 'read_file', arguments: '{"path":"/y"}' },
+          { id: 'bad', name: 'nope', arguments: '{}' },
+          { id: 'write', name: 'cancel_job', arguments: '{"job_id":"7"}' },
+        ],
+        createdAt: at,
+      },
+      { id: 't1', role: 'tool', toolCallId: 'file', content: 'Error: this file starts like an error', createdAt: at },
+      { id: 't2', role: 'tool', toolCallId: 'failed', content: 'Error: read_file failed', createdAt: at },
+      { id: 't3', role: 'tool', toolCallId: 'bad', content: 'Error: There is no tool named nope.', notRun: true, createdAt: at },
+      { id: 't4', role: 'tool', toolCallId: 'write', content: WAITING, createdAt: at },
+    ],
+    calls: [{ id: 'write', merged: [] }],
+  } as unknown as Conversation;
+  const info = resultInfo(conversation);
+  assert.deepEqual(
+    ['file', 'failed', 'bad', 'write'].map((id) => info.get(id)?.read),
+    [true, true, false, false],
+  );
 });
 
 test('one step\'s reads share a budget, smallest first, and the rest keep their start and end', () => {
   const { messages, info } = history([{ sizes: [1000, 30000, 40000], current: true }]);
   const view = new ContextView(settings({ step_tokens: 10000 })).build(messages, info, []);
   assert.ok(view.ok);
-  const [small, middle, large] = tools(view.messages);
+  const [small, middle, large] = contents(view.messages);
   assert.equal(small, sized('/0/0', 1000), 'the smallest fits and stays whole');
+  assert.ok(bytes(small!) + bytes(middle!) + bytes(large!) <= 30000, 'together they keep to the budget');
   for (const [cut, path, size] of [[middle!, '/0/1', 30000], [large!, '/0/2', 40000]] as const) {
     const whole = sized(path, size);
-    assert.ok(cut.length < 16000, 'each gets about half of what is left');
     assert.ok(cut.startsWith(whole.slice(0, 5000)), 'the start is kept');
     assert.ok(cut.endsWith(whole.slice(-2000)), 'the end is kept');
-    assert.match(cut, new RegExp(`\\[\\d+ of ${size} characters were cut from the middle to save space\\. Call read_file again if you need that part\\.\\]`));
+    assert.match(cut, CUT);
   }
-  assert.equal(tools(messages)[1], sized('/0/1', 30000), 'the messages passed in are not changed');
+  assert.equal(contents(messages)[1], sized('/0/1', 30000), 'the messages passed in are not changed');
+});
+
+test('the step budget counts the out-of-date marks and cut markers', () => {
+  const { messages, info } = history([{ sizes: [20000, 20000] }]);
+  const view = new ContextView(settings({ step_tokens: 10000 })).build(messages, info, []);
+  assert.ok(view.ok);
+  const sent = contents(view.messages);
+  for (const content of sent) assert.ok(content.startsWith(`${OUT_OF_DATE}\n`));
+  assert.ok(sent.reduce((sum, c) => sum + bytes(c), 0) <= 30000);
+});
+
+test('a result is never cut to something longer than it was whole', () => {
+  const { messages, info } = history([{ sizes: [100, 100], current: true }]);
+  const view = new ContextView(settings({ step_tokens: 30 })).build(messages, info, []);
+  assert.ok(view.ok);
+  assert.deepEqual(contents(view.messages), [sized('/0/0', 100), sized('/0/1', 100)]);
 });
 
 test('a cut result suggests a narrower range when the tool takes one', () => {
@@ -99,46 +158,84 @@ test('a cut result suggests a narrower range when the tool takes one', () => {
     { name: 'read_file', parameters: { type: 'object', properties: { path: {}, offset: {}, limit: {} } } },
   ]);
   assert.ok(view.ok);
-  assert.match(tools(view.messages)[0]!, /Call read_file again with a narrower range to see that part\./);
+  assert.match(contents(view.messages)[0]!, /Call read_file again with a narrower range to see that part\./);
 });
 
-test('a reported prompt size corrects later estimates, within bounds', () => {
+test('sizes count UTF-8 bytes, so 120,000 CJK characters are cut to the budget, whole characters only', () => {
+  const cjk = '漢'.repeat(120_000);
+  const { messages, info } = history([{ sizes: [cjk], current: true }]);
+  const context = settings();
+  const view = new ContextView(context).build(messages, info, []);
+  assert.ok(view.ok);
+  const sent = contents(view.messages)[0]!;
+  assert.match(sent, CUT);
+  assert.ok(wellFormed(sent));
+  assert.ok(bytes(sent) <= context.step_tokens * context.chars_per_token, 'within the step budget');
+  assert.ok(view.tokens <= context.window_tokens - context.reply_tokens);
+
+  const emoji = history([{ sizes: ['😀'.repeat(50_000)], current: true }]);
+  const cut = new ContextView(settings({ step_tokens: 10000 })).build(emoji.messages, emoji.info, []);
+  assert.ok(cut.ok);
+  assert.match(contents(cut.messages)[0]!, CUT);
+  for (const m of cut.messages) assert.ok(typeof m.content !== 'string' || wellFormed(m.content), 'no surrogate pair is split');
+});
+
+test('a reported prompt size corrects later estimates, within bounds, and a refusal raises it', () => {
   const { messages, info } = history([{ sizes: [6000, 6000] }, { sizes: [6000], current: true }]);
   const view = new ContextView(settings({ clear_after_tokens: 7000, keep_results: 1 }));
   const first = view.build(messages, info, []);
   assert.ok(first.ok);
-  assert.ok(!tools(first.messages)[0]!.startsWith('[Earlier result'), 'under the threshold, nothing is set aside');
+  assert.ok(!contents(first.messages)[0]!.startsWith('[Earlier result'), 'under the threshold, nothing is set aside');
   view.observe(undefined);
   assert.equal(view.correction, 1, 'no usage, no correction');
   view.observe(first.tokens * 100);
   assert.equal(view.correction, 3, 'the correction is held to 3');
   const second = view.build(messages, info, []);
   assert.ok(second.ok);
-  assert.match(tools(second.messages)[0]!, /^\[Earlier result of read_file path=\/0\/0 \(6 KB\) removed/);
+  assert.equal(contents(second.messages)[0], placeholder('path=/0/0', '6 KB'));
+  assert.equal(view.raise(), false, 'at the bound, raising changes nothing');
   view.observe(1);
   assert.equal(view.correction, 0.5, 'and to 0.5');
+  assert.equal(view.raise(), true);
+  assert.equal(view.correction, 1);
+  assert.equal(new ContextView(settings(), 2).correction, 2, 'a view starts from the conversation\'s correction');
 });
 
-test('a request that cannot fit is refused rather than built', () => {
-  const messages: ChatMessage[] = [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'x'.repeat(60000) }];
-  const view = new ContextView(settings({ window_tokens: 16000, reply_tokens: 4000, clear_after_tokens: 6000, step_tokens: 8000 })).build(messages, new Map(), []);
-  assert.equal(view.ok, false);
-  assert.equal((view as { reason: string }).reason, TOO_LONG);
+test('a request whose fixed part cannot fit says so, apart from one whose history cannot', () => {
+  const small = settings({ window_tokens: 16000, reply_tokens: 4000, clear_after_tokens: 6000, step_tokens: 8000 });
+  const big: ChatMessage[] = [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'x'.repeat(60000) }];
+  const fixed = new ContextView(small).build(big, new Map(), []);
+  assert.deepEqual([fixed.ok, (fixed as { reason: string }).reason, (fixed as { fixed: boolean }).fixed], [false, PROMPT_TOO_LARGE, true]);
+
+  const long: ChatMessage[] = [{ role: 'system', content: 'prompt' }];
+  for (let i = 0; i < 10; i++) long.push({ role: 'user', content: 'y'.repeat(6000) }, { role: 'assistant', content: 'ok' });
+  long.push({ role: 'user', content: 'and now?' });
+  const history = new ContextView(small).build(long, new Map(), []);
+  assert.deepEqual([history.ok, (history as { reason: string }).reason, (history as { fixed: boolean }).fixed], [false, TOO_LONG, false]);
 });
 
-test('to fit, current-turn reads go too, except the latest step\'s, which are cut instead', () => {
-  const { messages, info } = history([{ sizes: [9000], current: true }, { sizes: [9000], current: true }, { sizes: [30000], current: true }]);
-  const view = new ContextView(settings({ window_tokens: 12000, reply_tokens: 2000, clear_after_tokens: 4000, step_tokens: 9000 })).build(messages, info, []);
+test('to fit, this turn\'s earlier steps are set aside, and its latest step is cut instead', () => {
+  const { messages, info } = history([{ sizes: [9000], current: true }, { sizes: [9000], current: true }, { sizes: [40000], current: true }]);
+  const view = new ContextView(settings({ window_tokens: 12000, reply_tokens: 2000, clear_after_tokens: 4000, step_tokens: 9500 })).build(messages, info, []);
   assert.ok(view.ok);
-  const [first, second, latest] = tools(view.messages);
-  assert.match(first!, /^\[Earlier result of read_file path=\/0\/0/);
-  assert.match(second!, /^\[Earlier result of read_file path=\/1\/0/);
-  assert.match(latest!, /characters were cut from the middle/);
+  const [first, second, latest] = contents(view.messages);
+  assert.equal(first, placeholder('path=/0/0', '9 KB'));
+  assert.equal(second, placeholder('path=/1/0', '9 KB'));
+  const whole = sized('/2/0', 40000);
+  assert.match(latest!, CUT, 'the latest step is cut, not set aside');
+  assert.ok(latest!.startsWith(whole.slice(0, 1000)) && latest!.endsWith(whole.slice(-500)));
   assert.ok(view.tokens <= 10000);
 });
 
-test('one step with fourteen reads of 9,000 characters completes, and every result is kept whole', async () => {
-  const h = await harness();
+test('on a new turn\'s first request, nothing from the turn before is protected as the latest step', () => {
+  const { messages, info } = history([{ sizes: [9000] }, { sizes: [16000] }]);
+  const view = new ContextView(settings({ window_tokens: 6000, reply_tokens: 1000, clear_after_tokens: 4000, step_tokens: 4999, keep_results: 4 })).build(messages, info, []);
+  assert.ok(view.ok);
+  assert.deepEqual(contents(view.messages), [placeholder('path=/0/0', '9 KB'), placeholder('path=/1/0', '16 KB')]);
+});
+
+test('one step with fourteen reads of 9,000 characters completes within the step budget, and every stored result is whole', async () => {
+  const h = await harness({ context: { step_tokens: 30000 } });
   h.model.push({ toolCalls: Array.from({ length: 14 }, (_, i) => read(`/data/${i}.csv`, 9000)) }, { text: 'Read them all.' });
   const events = await h.say('read the fourteen files');
   assert.equal(text(events), 'Read them all.');
@@ -146,8 +243,10 @@ test('one step with fourteen reads of 9,000 characters completes, and every resu
   const stored = h.store.read(h.conversation()).messages.filter((m) => m.role === 'tool');
   assert.equal(stored.length, 14);
   stored.forEach((m, i) => assert.equal(m.content, sized(`/data/${i}.csv`, 9000)));
-  const seen = byPath(h.model.received[1]!.messages);
-  for (let i = 0; i < 14; i++) assert.equal(seen.get(`/data/${i}.csv`), sized(`/data/${i}.csv`, 9000), 'the model saw each whole');
+  const seen = [...byPath(h.model.received[1]!.messages).values()];
+  assert.equal(seen.length, 14);
+  assert.ok(seen.every((c) => CUT.test(c)), 'the model saw each cut to its share');
+  assert.ok(seen.reduce((sum, c) => sum + bytes(c), 0) <= 90000, 'within 30,000 tokens at 3 bytes each');
   await h.close();
 });
 
@@ -164,9 +263,7 @@ test('past the threshold the oldest earlier results are placeholders, the most r
   const sent = h.model.received[2]!.messages;
   assert.ok(paired(sent), 'every tool call still has its tool message');
   const next = byPath(sent);
-  for (const p of paths.slice(0, 2)) {
-    assert.equal(next.get(p), `[Earlier result of read_file path=${p} size=6000 (6 KB) removed to save space. Call the tool again if you need it.]`);
-  }
+  for (const p of paths.slice(0, 2)) assert.equal(next.get(p), placeholder(`path=${p} size=6000`, '6 KB'));
   for (const p of paths.slice(2)) assert.equal(next.get(p), `${OUT_OF_DATE}\n${sized(p, 6000)}`);
 
   const c = h.store.read(h.conversation());
@@ -180,10 +277,12 @@ test('past the threshold the oldest earlier results are placeholders, the most r
   await h.close();
 });
 
-test('earlier-turn reads are marked as possibly out of date, and writes and notes are not', async () => {
+test('earlier-turn reads are marked as possibly out of date, errors from tools included, and writes and notes are not', async () => {
   const h = await harness();
-  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }, cancel('7')] });
-  const [card] = interrupts(await h.say('list my jobs and cancel 7'));
+  h.model.push({
+    toolCalls: [{ name: 'list_jobs', arguments: '{}' }, read('/err.txt', 50, { text: 'Error: this is a file\n' }), read('/fail', 1, { fail: true }), cancel('7')],
+  });
+  const [card] = interrupts(await h.say('list my jobs, read two files and cancel 7'));
   h.model.push({ text: 'Cancelled.' });
   await h.answer([{ interruptId: card!.id, approve: true }]);
   const sameTurn = h.model.received.at(-1)!.messages.filter((m) => m.role === 'tool').map((m) => String(m.content));
@@ -192,23 +291,122 @@ test('earlier-turn reads are marked as possibly out of date, and writes and note
   h.model.push({ text: 'Two jobs.' });
   await h.say('and now?');
   const sent = h.model.received.at(-1)!.messages;
-  const tool = sent.filter((m) => m.role === 'tool').map((m) => String(m.content));
-  assert.equal(tool[0], `${OUT_OF_DATE}\njob 101 running\njob 102 queued`);
-  assert.ok(!tool[1]!.startsWith(OUT_OF_DATE), 'the write\'s tool message is not marked');
+  const tool = byPath(sent);
+  assert.equal(tool.get('list_jobs'), `${OUT_OF_DATE}\njob 101 running\njob 102 queued`);
+  assert.ok(tool.get('/err.txt')!.startsWith(`${OUT_OF_DATE}\nError: this is a file`), 'a file that starts with "Error:" is a read');
+  assert.equal(tool.get('/fail'), `${OUT_OF_DATE}\nError: read_file failed`, 'a tool\'s error result is a read');
+  assert.equal(tool.get('job 7'), WAITING, 'the write\'s tool message is not marked');
   const note = sent.find((m) => m.role === 'user' && String(m.content).includes('cancelled 7'));
   assert.ok(note && !String(note.content).includes(OUT_OF_DATE), 'the write\'s outcome is not marked');
   await h.close();
 });
 
-test('a request too large to send stops the turn with the reason, and the model is not called', async () => {
+test('a request whose fixed part is too large stops the turn with that reason, logs it, and calls no model', async () => {
   const h = await harness({ context: { window_tokens: 8000, reply_tokens: 1000, clear_after_tokens: 3000, step_tokens: 3000 } });
-  const events = await h.say('x'.repeat(30000));
-  assert.equal(text(events), TOO_LONG);
+  const logged: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string) => (logged.push(String(chunk)), true)) as typeof process.stderr.write;
+  let events;
+  try {
+    events = await h.say('x'.repeat(30000));
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.equal(text(events), PROMPT_TOO_LARGE);
   assert.deepEqual(finished(events).outcome, { type: 'success' });
   assert.equal(h.model.received.length, 0, 'nothing was sent');
-  const last = h.store.read(h.conversation()).messages.at(-1)!;
-  assert.equal(last.role, 'assistant');
-  assert.equal(last.content, TOO_LONG, 'the reason is saved');
+  assert.equal(h.store.read(h.conversation()).messages.at(-1)!.content, PROMPT_TOO_LARGE, 'the reason is saved');
+  assert.ok(logged.some((line) => /system prompt, tools and latest message/.test(line)), 'the operator is told');
+  await h.close();
+});
+
+test('a refusal as too long for the context is built again with a higher estimate and sent once more', async () => {
+  const h = await harness({ context: { window_tokens: 9000, reply_tokens: 1000, clear_after_tokens: 7000, step_tokens: 7000, keep_results: 1 } });
+  h.model.push({ toolCalls: [read('/a/1', 6000), read('/a/2', 6000)] }, { text: 'Read.' });
+  await h.say('read both');
+  h.model.push({ status: 400, error: "This model's maximum context length is 8192 tokens. However, you requested 9500 tokens." }, { text: 'Answered.' });
+  const events = await h.say('what do they say?');
+  assert.equal(text(events), 'Answered.');
+  assert.equal(h.model.received.length, 4);
+  assert.equal(byPath(h.model.received[2]!.messages).get('/a/1'), `${OUT_OF_DATE}\n${sized('/a/1', 6000)}`, 'the refused request had it whole');
+  assert.equal(byPath(h.model.received[3]!.messages).get('/a/1'), placeholder('path=/a/1 size=6000', '6 KB'), 'the retry set it aside');
+  await h.close();
+});
+
+test('a second refusal as too long stops the turn with the reason', async () => {
+  const h = await harness();
+  const tooLong = { status: 400, error: 'Input is too long: maximum context length exceeded' };
+  h.model.push(tooLong, tooLong);
+  const events = await h.say('hello');
+  assert.equal(text(events), TOO_LONG);
+  assert.equal(h.model.received.length, 2, 'sent twice, then stopped');
+  assert.equal(h.store.read(h.conversation()).messages.at(-1)!.content, TOO_LONG);
+  await h.close();
+});
+
+test('a reported prompt size carries over to the conversation\'s next turn', async () => {
+  const h = await harness({ context: { clear_after_tokens: 5000, keep_results: 1 } });
+  h.model.push({ toolCalls: [read('/b/1.log', 3000), read('/b/2.log', 3000)] }, { text: 'Read.', promptTokens: 1_000_000 });
+  await h.say('read both');
+  assert.ok(h.model.received[1]!.askedUsage, 'usage was asked for');
+  h.model.push({ text: 'Done.' });
+  await h.say('what did they say?');
+  const next = byPath(h.model.received[2]!.messages);
+  assert.equal(next.get('/b/1.log'), placeholder('path=/b/1.log size=3000', '3 KB'), 'the reported size set the oldest aside');
+  assert.equal(next.get('/b/2.log'), `${OUT_OF_DATE}\n${sized('/b/2.log', 3000)}`, 'the most recent is kept');
+  await h.close();
+});
+
+test('a reply cut off by the length limit is saved as cut short, and one with no text says it ran out of room', async () => {
+  const h = await harness();
+  h.model.push({ text: 'The first part', finish: 'length' });
+  await h.say('explain');
+  const saved = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.deepEqual([saved.content, saved.role === 'assistant' && saved.incomplete], ['The first part', 'length']);
+
+  h.model.push({ think: 'a very long chain of thought', finish: 'length' }, { text: 'ok' });
+  const events = await h.say('again');
+  assert.equal(text(events), OUT_OF_ROOM);
+  const empty = h.store.read(h.conversation()).messages.at(-1)!;
+  assert.deepEqual([empty.content, empty.role === 'assistant' && empty.incomplete], [OUT_OF_ROOM, 'length']);
+
+  await h.say('and then?');
+  const told = h.model.received.at(-1)!.messages.find((m) => m.role === 'assistant' && String(m.content).startsWith('The first part'));
+  assert.match(String(told!.content), /\[This answer was cut short before it finished\.\]$/);
+  await h.close();
+});
+
+test('after an approval in a long conversation, the threshold still applies and the outcome reaches the model', async () => {
+  const h = await harness({ context: { clear_after_tokens: 4000, keep_results: 1 } });
+  h.model.push({ toolCalls: [read('/r/1', 6000), read('/r/2', 6000)] }, { text: 'Read.' });
+  await h.say('read them');
+  h.model.push({ toolCalls: [read('/r/3', 6000), cancel('7')] });
+  const [card] = interrupts(await h.say('read the third and cancel 7'));
+  h.model.push({ text: 'Cancelled.' });
+  await h.answer([{ interruptId: card!.id, approve: true }]);
+  const sent = h.model.received.at(-1)!.messages;
+  assert.ok(paired(sent));
+  const tool = byPath(sent);
+  assert.equal(tool.get('/r/1'), placeholder('path=/r/1 size=6000', '6 KB'));
+  assert.equal(tool.get('/r/2'), placeholder('path=/r/2 size=6000', '6 KB'));
+  assert.equal(tool.get('/r/3'), sized('/r/3', 6000), 'this turn\'s read is whole and unmarked');
+  assert.ok(sent.some((m) => m.role === 'user' && String(m.content).includes('cancelled 7')), 'the outcome is there');
+  await h.close();
+});
+
+test('a waiting write\'s tool message survives a final-fit cut', async () => {
+  const h = await harness({ context: { window_tokens: 7000, reply_tokens: 500, clear_after_tokens: 3000, step_tokens: 6000 } });
+  h.model.push({ toolCalls: [read('/s/1', 9000), cancel('7')] });
+  const [card] = interrupts(await h.say('read and cancel'));
+  h.model.push({ toolCalls: [read('/s/2', 20000)] }, { text: 'Read.' });
+  await h.say('read a big one', { resume: [{ interruptId: card!.id, status: 'cancelled' }] });
+  const sent = h.model.received.at(-1)!.messages;
+  assert.ok(paired(sent));
+  const tool = byPath(sent);
+  assert.equal(tool.get('job 7'), WAITING, 'the stand-in is whole');
+  assert.equal(tool.get('/s/1'), placeholder('path=/s/1 size=9000', '9 KB'));
+  assert.match(tool.get('/s/2')!, CUT);
+  assert.ok(bytes(tool.get('/s/2')!) < 18000, 'cut below its step share to fit');
   await h.close();
 });
 
@@ -237,17 +435,15 @@ test('the injection check sees a whole read after the model\'s view of it was se
   await h.close();
 });
 
-test('a reported prompt size makes clearing start sooner within a turn, and a reply without one changes nothing', async () => {
-  const h = await harness({ context: { clear_after_tokens: 5000, keep_results: 2 } });
-  h.model.push({ toolCalls: [read('/b/1.log', 3000), read('/b/2.log', 3000)] }, { text: 'Read.' });
-  await h.say('read both');
-  h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }], promptTokens: 1_000_000 }, { text: 'Done.' });
-  await h.say('now list my jobs');
-  const before = byPath(h.model.received[2]!.messages);
-  assert.equal(before.get('/b/1.log'), `${OUT_OF_DATE}\n${sized('/b/1.log', 3000)}`, 'under the estimate, nothing is set aside');
-  assert.ok(h.model.received[2]!.askedUsage, 'usage was asked for');
-  const after = byPath(h.model.received[3]!.messages);
-  assert.match(after.get('/b/1.log')!, /^\[Earlier result of read_file path=\/b\/1.log/, 'the reported size set the oldest aside');
-  assert.equal(after.get('/b/2.log'), `${OUT_OF_DATE}\n${sized('/b/2.log', 3000)}`, 'the most recent is kept');
+test('120,000 CJK characters read in one step are cut to fit, and the model is sent whole characters', async () => {
+  const h = await harness({ limits: { tool_result_bytes: 400_000 } });
+  h.model.push({ toolCalls: [read('/zh.txt', 0, { text: '漢', repeat: 120_000 })] }, { text: '读完了。' });
+  const events = await h.say('read it');
+  assert.equal(text(events), '读完了。');
+  const sent = byPath(h.model.received[1]!.messages).get('/zh.txt')!;
+  assert.match(sent, CUT);
+  assert.ok(wellFormed(sent));
+  assert.ok(bytes(sent) <= 70000 * 3, 'within the step budget, counted in bytes');
+  assert.equal(h.store.read(h.conversation()).messages.find((m) => m.role === 'tool')!.content, '漢'.repeat(120_000));
   await h.close();
 });

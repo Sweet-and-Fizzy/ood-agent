@@ -54,6 +54,7 @@ const STRINGS = {
   stop: 'Stop',
   stopped: 'Stopped before the answer finished.',
   cut_off: 'The answer was cut off by an error before it finished.',
+  cut_length: 'The answer reached the length limit before it finished.',
   interrupted: 'The answer was cut off because the assistant stopped before it finished. Ask again to continue.',
   stopped_announce: 'Stopped.',
   thinking: 'Working on an answer',

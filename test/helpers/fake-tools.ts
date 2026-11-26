@@ -32,7 +32,7 @@ function handler(name: string, answer: (args: Record<string, unknown>) => string
 /**
  * `size` characters of numbered lines naming the path, so each result is
  * different and its start and end can be told apart. With `text` as well,
- * they follow the text.
+ * they follow the text; `text` with `repeat` is that text repeated.
  */
 function sized(path: string, size: number): string {
   let text = '';
@@ -65,9 +65,10 @@ server.registerTool(
 );
 server.registerTool(
   'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
   handler('read_file', (args) => {
     const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
+    if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
     if (typeof args.text === 'string') return args.text + padding;
     return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
   }),

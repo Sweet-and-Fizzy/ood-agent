@@ -23,10 +23,11 @@ export interface AssistantMessage {
   /**
    * Set when the answer ended before the model finished it: 'stopped' by
    * the user's Stop, 'failed' by a model error or time limit, 'interrupted'
-   * when the app itself stopped, as Passenger does when no page is open.
-   * The content is what had arrived by then.
+   * when the app itself stopped, as Passenger does when no page is open,
+   * 'length' when the reply reached the model's length limit. The content
+   * is what had arrived by then.
    */
-  incomplete?: 'stopped' | 'failed' | 'interrupted';
+  incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length';
   createdAt: string;
   /**
    * The user's rating of this answer, for the site's support team. Values

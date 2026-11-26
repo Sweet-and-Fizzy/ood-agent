@@ -13,7 +13,7 @@ export interface ToolView {
 
 export type Item =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' };
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length' };
 
 /** A tool line's status from its result and, for a write, its call record. */
 export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {

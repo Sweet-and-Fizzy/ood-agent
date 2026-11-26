@@ -9,6 +9,9 @@
 // Only the messages built for one request change. The stored conversation,
 // and everything read from it, such as the page, the export and the
 // injection check, keeps every result whole.
+//
+// Sizes are UTF-8 bytes, which track tokens more closely than string length
+// across scripts: a CJK character is three bytes and usually about a token.
 import type { Conversation } from '../../shared/conversation.js';
 import type { ChatMessage, ModelTool } from '../model/client.js';
 import type { ContextSettings } from '../settings.js';
@@ -18,23 +21,31 @@ export const OUT_OF_DATE = '[Result from an earlier turn, so it may be out of da
 export const TOO_LONG =
   'I stopped here because this conversation has grown too long for the model to read, even with earlier tool results set aside. Start a new conversation to carry on.';
 
+export const PROMPT_TOO_LARGE =
+  "This request can't fit the model's context even without earlier messages; the site's prompt or tools may be too large for this model.";
+
 /** What the view needs to know about a tool message, by its call id. */
 export interface ResultInfo {
   name: string;
   /** The call's arguments, as the model sent them. */
   arguments: string;
-  /** A read that ran and answered: the only kind of result that is cut, set aside or marked. */
+  /** The answer came from a tool: the only kind of result that is cut, set aside or marked. */
   read: boolean;
   /** From the turn now running, since the user's last message. */
   current: boolean;
 }
 
-/** The smallest excerpt a result is cut to when the request must still shrink. */
-const MIN_KEPT_CHARS = 1000;
+/** The smallest excerpt, in bytes, a result is cut to when the request must still shrink. */
+const MIN_KEPT_BYTES = 1000;
 /** Counted for each message's role and framing. */
 const MESSAGE_TOKENS = 4;
+/** Room for the digits of a cut marker, which vary with what was cut. */
+const MARKER_SLACK = 16;
 /** Argument names that let a tool return part of what it reads. */
 const RANGE_ARGUMENT = /^(offset|start|end|start_line|end_line|first_line|last_line|line|lines|range|head|tail|from|to|skip)$/i;
+/** The correction's bounds. */
+const MIN_RATIO = 0.5;
+const MAX_RATIO = 3;
 
 /** The call behind each tool message of a stored conversation. */
 export function resultInfo(conversation: Conversation): Map<string, ResultInfo> {
@@ -51,11 +62,42 @@ export function resultInfo(conversation: Conversation): Map<string, ResultInfo> 
     if (m.role !== 'tool') continue;
     const call = calls.get(m.toolCallId);
     if (!call) continue;
-    // Errors, refusals and the stand-ins for writes are short, and stay whole.
-    const read = !m.notRun && !writes.has(m.toolCallId) && !m.content.startsWith('Error: ');
-    info.set(m.toolCallId, { ...call, read });
+    // The agent's own answers, to a call it did not run or to a write, are
+    // short and stay whole. Whatever a tool answered, errors included, is
+    // treated alike.
+    info.set(m.toolCallId, { ...call, read: !m.notRun && !writes.has(m.toolCallId) });
   }
   return info;
+}
+
+function bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8');
+}
+
+/** The longest start of `text` within `limit` UTF-8 bytes, never splitting a character. */
+export function headWithin(text: string, limit: number): string {
+  if (limit <= 0) return '';
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= limit) return text;
+  let end = limit;
+  while (end > 0 && (buffer[end]! & 0xc0) === 0x80) end--;
+  return buffer.subarray(0, end).toString('utf8');
+}
+
+/** The longest end of `text` within `limit` UTF-8 bytes, never splitting a character. */
+export function tailWithin(text: string, limit: number): string {
+  if (limit <= 0) return '';
+  const buffer = Buffer.from(text, 'utf8');
+  if (buffer.length <= limit) return text;
+  let start = buffer.length - limit;
+  while (start < buffer.length && (buffer[start]! & 0xc0) === 0x80) start++;
+  return buffer.subarray(start).toString('utf8');
+}
+
+/** At most `count` characters of `text`, counting a surrogate pair as one. */
+function clip(text: string, count: number): string {
+  const characters = Array.from(text);
+  return characters.length > count ? `${characters.slice(0, count).join('')}…` : text;
 }
 
 /** A short form of a call's arguments for a placeholder, such as `path=/home/u/run.log`. */
@@ -70,16 +112,13 @@ export function shortArguments(raw: string): string {
   const parts: string[] = [];
   for (const [key, value] of Object.entries(args)) {
     if (value === null || typeof value === 'object') continue;
-    const text = String(value).replace(/\s+/g, ' ');
-    parts.push(`${key}=${text.length > 60 ? `${text.slice(0, 60)}…` : text}`);
+    parts.push(`${key}=${clip(String(value).replace(/\s+/g, ' '), 60)}`);
   }
-  const joined = parts.join(' ');
-  return joined.length > 160 ? `${joined.slice(0, 160)}…` : joined;
+  return clip(parts.join(' '), 160);
 }
 
-function size(text: string): string {
-  const bytes = Buffer.byteLength(text, 'utf8');
-  return bytes < 1024 ? `${bytes} bytes` : `${Math.round(bytes / 1024)} KB`;
+function size(count: number): string {
+  return count < 1024 ? `${count} bytes` : `${Math.round(count / 1024)} KB`;
 }
 
 interface Result {
@@ -89,63 +128,87 @@ interface Result {
   step: number;
   info: ResultInfo;
   body: string;
+  bodyBytes: number;
   state: 'whole' | 'cut' | 'cleared';
-  /** Characters of the body kept when it is cut. */
+  /** Bytes of the body kept when it is cut. */
   kept: number;
   ranged: boolean;
 }
 
 function placeholder(r: Result): string {
   const args = shortArguments(r.info.arguments);
-  return `[Earlier result of ${r.info.name}${args ? ` ${args}` : ''} (${size(r.body)}) removed to save space. Call the tool again if you need it.]`;
+  return `[Earlier result of ${r.info.name}${args ? ` ${args}` : ''} (${size(r.bodyBytes)}) removed to save space. Call the tool again if you need it.]`;
 }
 
-function excerpt(r: Result): string {
-  const head = Math.ceil((r.kept * 2) / 3);
-  const tail = r.kept - head;
-  const left = r.body.length - r.kept;
+function excerpt(r: Result, kept: number): string {
+  const head = headWithin(r.body, Math.ceil((kept * 2) / 3));
+  const tail = tailWithin(r.body, kept - bytes(head));
   const again = r.ranged ? `Call ${r.info.name} again with a narrower range to see that part.` : `Call ${r.info.name} again if you need that part.`;
-  return `${r.body.slice(0, head)}\n[${left} of ${r.body.length} characters were cut from the middle to save space. ${again}]\n${tail > 0 ? r.body.slice(-tail) : ''}`;
+  const cut = r.bodyBytes - bytes(head) - bytes(tail);
+  return `${head}\n[${size(cut)} of ${size(r.bodyBytes)} were cut from the middle to save space. ${again}]\n${tail}`;
 }
 
-function render(r: Result): string {
-  if (r.state === 'cleared') return placeholder(r);
-  const content = r.state === 'cut' ? excerpt(r) : r.body;
+function render(r: Result, state = r.state, kept = r.kept): string {
+  if (state === 'cleared') return placeholder(r);
+  const content = state === 'cut' ? excerpt(r, kept) : r.body;
   return r.info.read && !r.info.current ? `${OUT_OF_DATE}\n${content}` : content;
 }
 
-function contentChars(message: ChatMessage): number {
-  let chars = 0;
+/** Bytes a result takes when cut, beyond the part of its body that is kept. */
+function cutOverhead(r: Result): number {
+  return bytes(render(r, 'cut', 0)) + MARKER_SLACK;
+}
+
+function contentBytes(message: ChatMessage): number {
+  let count = 0;
   const content = (message as { content?: unknown }).content;
-  if (typeof content === 'string') chars += content.length;
-  else if (Array.isArray(content)) for (const part of content) chars += typeof part?.text === 'string' ? part.text.length : 0;
+  if (typeof content === 'string') count += bytes(content);
+  else if (Array.isArray(content)) for (const part of content) count += typeof part?.text === 'string' ? bytes(part.text) : 0;
   if (message.role === 'assistant') {
     for (const call of message.tool_calls ?? []) {
-      if (call.type === 'function') chars += call.function.name.length + call.function.arguments.length;
+      if (call.type === 'function') count += bytes(call.function.name) + bytes(call.function.arguments);
     }
   }
-  return chars;
+  return count;
 }
 
 export type View =
   | { ok: true; messages: ChatMessage[]; tokens: number }
-  | { ok: false; tokens: number; reason: string };
+  /** `fixed` when the prompt, tools and latest message alone are too large, which is the site's to fix. */
+  | { ok: false; tokens: number; reason: string; fixed: boolean };
 
 /**
- * Fits one turn's requests to the model's context. Within the turn, the
- * endpoint's reported prompt size corrects later estimates.
+ * Fits a conversation's requests to the model's context. The endpoint's
+ * reported prompt size corrects later estimates; the runner keeps the
+ * correction for the conversation from one turn to the next.
  */
 export class ContextView {
-  /** Reported tokens over estimated tokens, from the last reply that reported them. */
-  private ratio = 1;
+  /** Reported tokens over estimated tokens. */
+  private ratio: number;
   private lastRaw = 0;
 
-  constructor(private readonly settings: ContextSettings) {}
+  constructor(
+    private readonly settings: ContextSettings,
+    ratio = 1,
+  ) {
+    this.ratio = ratio;
+  }
 
   /** Records the prompt size the endpoint reported for the last request this view built. */
   observe(promptTokens: number | undefined): void {
     if (promptTokens === undefined || promptTokens <= 0 || this.lastRaw <= 0) return;
-    this.ratio = Math.min(3, Math.max(0.5, promptTokens / this.lastRaw));
+    this.ratio = Math.min(MAX_RATIO, Math.max(MIN_RATIO, promptTokens / this.lastRaw));
+  }
+
+  /**
+   * Raises the correction after the endpoint refused a request as too long.
+   * Returns false when it is already at its bound, so building again would
+   * change nothing.
+   */
+  raise(): boolean {
+    if (this.ratio >= MAX_RATIO) return false;
+    this.ratio = Math.min(MAX_RATIO, Math.max(this.ratio * 1.5, this.ratio + 0.5));
+    return true;
   }
 
   /** The correction now applied to estimates. */
@@ -158,6 +221,15 @@ export class ContextView {
     const { window_tokens, reply_tokens, clear_after_tokens, keep_results, step_tokens, chars_per_token } = this.settings;
     const room = window_tokens - reply_tokens;
     const ranged = new Map(tools.map((t) => [t.name, Object.keys((t.parameters.properties as object | undefined) ?? {}).some((k) => RANGE_ARGUMENT.test(k))]));
+    const toolBytes = tools.length > 0 ? bytes(JSON.stringify(tools)) : 0;
+    const bytesFor = (tokens: number): number => Math.floor((tokens * chars_per_token) / this.ratio);
+
+    // The part no clearing can shrink: the prompt, the tools and the latest message.
+    const system = messages.find((m) => m.role === 'system');
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+    const minimalBytes = (system ? contentBytes(system) : 0) + (lastUser ? contentBytes(lastUser) : 0) + toolBytes;
+    const minimal = Math.ceil((Math.ceil(minimalBytes / chars_per_token) + MESSAGE_TOKENS * 2) * this.ratio);
+    if (minimal > room) return { ok: false, tokens: minimal, reason: PROMPT_TOO_LARGE, fixed: true };
 
     const results: Result[] = [];
     let step = -1;
@@ -166,52 +238,52 @@ export class ContextView {
       if (m.role !== 'tool' || typeof m.content !== 'string') return;
       const known = info.get(m.tool_call_id);
       if (!known) return;
-      results.push({ at, step, info: known, body: m.content, state: 'whole', kept: m.content.length, ranged: ranged.get(known.name) ?? false });
+      const bodyBytes = bytes(m.content);
+      results.push({ at, step, info: known, body: m.content, bodyBytes, state: 'whole', kept: bodyBytes, ranged: ranged.get(known.name) ?? false });
     });
 
     // Everything but the results' bodies is counted once.
     const counted = new Set(results.map((r) => r.at));
-    const fixed =
-      messages.reduce((sum, m, at) => sum + (counted.has(at) ? 0 : contentChars(m)), 0) +
-      (tools.length > 0 ? JSON.stringify(tools).length : 0);
-    const rendered = new Map(results.map((r) => [r, render(r).length]));
+    const fixed = messages.reduce((sum, m, at) => sum + (counted.has(at) ? 0 : contentBytes(m)), 0) + toolBytes;
+    const rendered = new Map(results.map((r) => [r, bytes(render(r))]));
     let bodies = [...rendered.values()].reduce((a, b) => a + b, 0);
-    const rawTokens = (): number => Math.ceil((fixed + bodies) / chars_per_token) + MESSAGE_TOKENS * messages.length;
-    const estimate = (): number => Math.ceil(rawTokens() * this.ratio);
-    const update = (r: Result): void => {
-      const length = render(r).length;
+    const raw = (): number => Math.ceil((fixed + bodies) / chars_per_token) + MESSAGE_TOKENS * messages.length;
+    const estimate = (): number => Math.ceil(raw() * this.ratio);
+    const set = (r: Result, state: Result['state'], kept = r.kept): void => {
+      r.state = state;
+      r.kept = kept;
+      const length = bytes(render(r));
       bodies += length - rendered.get(r)!;
       rendered.set(r, length);
     };
-    const charsFor = (tokens: number): number => Math.floor((tokens * chars_per_token) / this.ratio);
+    /** Cuts a result so it takes at most `limit` bytes, if that is smaller than it takes now. */
+    const cutTo = (r: Result, limit: number): void => {
+      const overhead = cutOverhead(r);
+      const kept = Math.max(0, limit - overhead);
+      if (kept + overhead < rendered.get(r)! && kept < r.bodyBytes) set(r, 'cut', kept);
+    };
     const clear = (candidates: Result[], limit: number): void => {
       for (const r of candidates) {
         if (estimate() <= limit) return;
-        r.state = 'cleared';
-        update(r);
+        set(r, 'cleared');
       }
     };
 
-    // One step's reads share step_tokens, smallest first.
+    // One step's reads share step_tokens, smallest first, counting what
+    // each takes as sent, marks included.
     const reads = results.filter((r) => r.info.read);
     const steps = new Map<number, Result[]>();
     for (const r of reads) steps.set(r.step, [...(steps.get(r.step) ?? []), r]);
-    const stepChars = charsFor(step_tokens);
+    const stepBytes = bytesFor(step_tokens);
     for (const group of steps.values()) {
-      if (group.reduce((sum, r) => sum + r.body.length, 0) <= stepChars) continue;
-      let left = stepChars;
+      if (group.reduce((sum, r) => sum + rendered.get(r)!, 0) <= stepBytes) continue;
+      let left = stepBytes;
       let count = group.length;
-      for (const r of [...group].sort((a, b) => a.body.length - b.body.length)) {
+      for (const r of [...group].sort((a, b) => rendered.get(a)! - rendered.get(b)!)) {
         const share = Math.floor(left / count);
         count--;
-        if (r.body.length <= share) {
-          left -= r.body.length;
-          continue;
-        }
-        r.state = 'cut';
-        r.kept = Math.max(0, share);
-        left -= share;
-        update(r);
+        if (rendered.get(r)! > share) cutTo(r, share);
+        left -= rendered.get(r)!;
       }
     }
 
@@ -220,22 +292,19 @@ export class ContextView {
     const recent = new Set(reads.slice(-keep_results));
     clear(reads.filter((r) => !r.info.current && !recent.has(r)), clear_after_tokens);
 
-    // To fit at all, any read but the latest step's may go, and then the
-    // remaining bodies are cut, oldest first.
-    const latest = results.at(-1)?.step;
+    // To fit at all, any read but those of this turn's latest step may go,
+    // and then the remaining bodies are cut, oldest first.
+    const latest = reads.filter((r) => r.info.current).at(-1)?.step;
     clear(reads.filter((r) => r.state !== 'cleared' && r.step !== latest), room);
     for (const r of reads) {
       if (estimate() <= room) break;
       if (r.state === 'cleared') continue;
-      const kept = Math.max(MIN_KEPT_CHARS, r.kept - charsFor(estimate() - room) - 200);
-      if (kept >= r.kept) continue;
-      r.state = 'cut';
-      r.kept = kept;
-      update(r);
+      const excess = bytesFor(estimate() - room) + Math.ceil(chars_per_token);
+      cutTo(r, Math.max(MIN_KEPT_BYTES + cutOverhead(r), rendered.get(r)! - excess));
     }
 
-    this.lastRaw = rawTokens();
-    if (estimate() > room) return { ok: false, tokens: estimate(), reason: TOO_LONG };
+    this.lastRaw = raw();
+    if (estimate() > room) return { ok: false, tokens: estimate(), reason: TOO_LONG, fixed: false };
     const out = messages.slice();
     for (const r of results) {
       const content = render(r);
