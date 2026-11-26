@@ -1,6 +1,8 @@
 // The site's chat completions endpoint. The library's retries are off and the
 // whole call, stream included, is held to the model limit, so a retry is
-// always a step the run takes and shows.
+// always a step the run takes and shows. The one exception is a request
+// refused while asking for token usage, which is sent again once without
+// that request.
 import OpenAI, { APIError } from 'openai';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { ThinkFilter } from './think.js';
@@ -24,6 +26,8 @@ export interface ModelReply {
   toolCalls: ModelToolCall[];
   /** The response ended at the model's length limit, so any tool call in it may be truncated. */
   cutOff: boolean;
+  /** The prompt's size in tokens, when the endpoint reports usage. */
+  promptTokens?: number;
 }
 
 export type ModelFailure = 'timeout' | 'stopped' | 'failed';
@@ -42,10 +46,18 @@ export interface ModelOptions {
   model: string;
   apiKey?: string | undefined;
   timeoutMs: number;
+  /** Sent as max_tokens, the most the reply may use. */
+  maxTokens?: number | undefined;
 }
 
 export class ModelClient {
   private readonly client: OpenAI;
+  /**
+   * Whether streaming requests ask for token usage. It is turned off for
+   * this client's lifetime when an endpoint refuses a request that asked
+   * and accepts the same request without asking.
+   */
+  private askUsage = true;
 
   constructor(private readonly options: ModelOptions) {
     this.client = new OpenAI({
@@ -83,6 +95,7 @@ export class ModelClient {
     const calls: { name: string; arguments: string }[] = [];
     let text = '';
     let finish: string | null | undefined;
+    let promptTokens: number | undefined;
     const emit = (piece: string): void => {
       if (piece === '') return;
       text += piece;
@@ -94,18 +107,34 @@ export class ModelClient {
         type: 'function',
         function: { name: tool.name, ...(tool.description ? { description: tool.description } : {}), parameters: tool.parameters },
       }));
-      const stream = await this.client.chat.completions.create(
-        {
-          model,
-          messages,
-          stream: true,
-          ...(toolList.length > 0 ? { tools: toolList } : {}),
-        },
-        { signal: both },
-      );
+      const request = (askUsage: boolean) =>
+        this.client.chat.completions.create(
+          {
+            model,
+            messages,
+            stream: true,
+            ...(askUsage ? { stream_options: { include_usage: true } } : {}),
+            ...(this.options.maxTokens !== undefined ? { max_tokens: this.options.maxTokens } : {}),
+            ...(toolList.length > 0 ? { tools: toolList } : {}),
+          },
+          { signal: both },
+        );
+      let stream: Awaited<ReturnType<typeof request>>;
+      try {
+        stream = await request(this.askUsage);
+      } catch (error) {
+        if (!this.askUsage || !(error instanceof APIError) || (error.status !== 400 && error.status !== 422) || both.aborted) throw error;
+        // An endpoint that does not know stream_options may refuse it. If the
+        // same request without it is refused too, the refusal was about
+        // something else, and usage stays asked for.
+        stream = await request(false);
+        this.askUsage = false;
+      }
       let lastIndex = -1;
       for await (const chunk of stream) {
-        const choice = chunk.choices[0];
+        const tokens = chunk.usage?.prompt_tokens;
+        if (typeof tokens === 'number' && tokens > 0) promptTokens = tokens;
+        const choice = chunk.choices?.[0];
         if (!choice) continue;
         if (choice.finish_reason) finish = choice.finish_reason;
         const delta = choice.delta;
@@ -132,6 +161,7 @@ export class ModelClient {
       text,
       toolCalls: calls.filter((call): call is ModelToolCall => call !== undefined),
       cutOff: finish === 'length',
+      ...(promptTokens !== undefined ? { promptTokens } : {}),
     };
   }
 }

@@ -93,3 +93,40 @@ test('the fake model refuses a tool call with no tool message', async () => {
   await assert.rejects(client.reply(history, [], new AbortController().signal, () => {}), (e: ModelError) => /400/.test(e.message));
   await model.close();
 });
+
+test('the reply carries the prompt size when the endpoint reports usage, and max_tokens is sent', async () => {
+  const model = await startFakeModel();
+  model.push({ text: 'hi', promptTokens: 1234 }, { text: 'again' });
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000, maxTokens: 8192 });
+  const reply = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.equal(reply.text, 'hi');
+  assert.equal(reply.promptTokens, 1234);
+  assert.equal(model.received[0]?.askedUsage, true);
+  assert.equal(model.received[0]?.maxTokens, 8192);
+  const plain = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.equal(plain.promptTokens, undefined, 'an endpoint that sends no usage leaves it out');
+  await model.close();
+});
+
+test('an endpoint that refuses stream_options is asked again without it, and not asked for usage after', async () => {
+  const model = await startFakeModel({ refuseStreamOptions: true });
+  model.push({ text: 'first' }, { text: 'second' });
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  const first = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.equal(first.text, 'first');
+  assert.equal(first.promptTokens, undefined);
+  const second = await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.equal(second.text, 'second');
+  assert.deepEqual(model.received.map((r) => r.askedUsage), [true, false, false]);
+  await model.close();
+});
+
+test('a refusal about something else still fails, and usage is still asked for', async () => {
+  const model = await startFakeModel();
+  model.push({ status: 400 }, { status: 400 }, { text: 'ok' });
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => /400/.test(e.message));
+  await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  assert.deepEqual(model.received.map((r) => r.askedUsage), [true, false, true]);
+  await model.close();
+});

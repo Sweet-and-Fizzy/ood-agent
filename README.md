@@ -74,6 +74,12 @@ model:
 | `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; another question waits until one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
+| `context.window_tokens` | `131072` | The model's context size, in tokens |
+| `context.reply_tokens` | `8192` | Room kept for the reply, sent as each request's `max_tokens` |
+| `context.clear_after_tokens` | `45000` | Past this size, results of reads from earlier turns are set aside, oldest first |
+| `context.keep_results` | `4` | The most recent read results, which stay whole however long the conversation |
+| `context.step_tokens` | `70000` | Shared by the reads the model asks for at once; when they come to more, the longest are cut to their share |
+| `context.chars_per_token` | `3` | Characters counted as one token when estimating a request's size |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `approvals.injection_check` | `true` | Before a change is shown for approval, check what the assistant read in that turn for instructions addressed to it, and warn on the card. One extra model call per read, only when a change is proposed |
 | `approvals.injection_model` | the chat model | A model on the same endpoint to do that check, such as a smaller or dedicated one |
@@ -84,7 +90,9 @@ model:
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
-`limits.write_seconds` must be less than `limits.turn_seconds`.
+`limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
+
+**Long conversations** are fitted to the model's context on every request. Set `context.window_tokens` and `context.reply_tokens` to match the model behind `model.base_url`, such as `32768` and `4096` for a smaller self-hosted model, and scale `clear_after_tokens` and `step_tokens` with them. Read results take most of the room, so they are what is made smaller: a set-aside result is replaced by a line naming the call and saying the assistant can run it again, a cut one keeps its start and end, and a result from an earlier turn that is kept is marked as possibly out of date. Nothing is summarised. The conversation the user sees and exports, and the check for instructions in what was read, always have every result whole. Sizes are estimated from character counts, and corrected within a turn by the prompt size the endpoint reports, when it reports one. A conversation that cannot fit even then stops with a message saying so, and the user starts a new one.
 
 A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
 

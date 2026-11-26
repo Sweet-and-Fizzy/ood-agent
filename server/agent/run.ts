@@ -23,6 +23,7 @@ import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
 import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
+import { ContextView, resultInfo } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { InjectionCheck } from './injection.js';
@@ -624,6 +625,7 @@ export class Runner {
       }
       stopIfAsked();
 
+      const context = new ContextView(this.settings.context);
       for (;;) {
         stopIfAsked();
         if (conversation.turn.steps >= limits.steps_per_turn) {
@@ -639,10 +641,15 @@ export class Runner {
         const modelTools = tools.available
           ? tools.tools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> }))
           : [];
+        const view = context.build(modelHistory(conversation, prompt), resultInfo(conversation), modelTools);
+        if (!view.ok) {
+          await this.say(emitter, view.reason, save);
+          break;
+        }
         let streamed = '';
         let reply: Awaited<ReturnType<ModelClient['reply']>>;
         try {
-          reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => {
+          reply = await this.model.reply(view.messages, modelTools, signal, (piece) => {
             streamed += piece;
             emitter.text(piece, messageId);
           });
@@ -658,6 +665,7 @@ export class Runner {
           throw error;
         }
         emitter.endText();
+        context.observe(reply.promptTokens);
         const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
         const assistant: AssistantMessage = {
           id: messageId,

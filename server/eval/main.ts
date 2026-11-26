@@ -29,6 +29,7 @@ async function main(): Promise<number> {
     model: settings.model.name,
     apiKey: readModelKey(settings),
     timeoutMs: settings.limits.model_seconds * 1000,
+    maxTokens: settings.context.reply_tokens,
   });
   const checkModel = settings.approvals.injection_model ?? settings.model.name;
   const check = new InjectionCheck(model, settings.approvals.injection_model);

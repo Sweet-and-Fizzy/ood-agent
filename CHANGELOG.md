@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
+- Long conversations fit the model's context. Read results from earlier turns are set aside past `context.clear_after_tokens`, the reads of one step share `context.step_tokens`, and a kept result from an earlier turn is marked as possibly out of date. Only the model's view changes; the stored conversation, the page, the export and the injection check keep every result whole. Requests send `max_tokens` from `context.reply_tokens` and ask for token usage, which corrects the size estimates within a turn.
 - A full-page chat at `/pun/sys/ood-agent/` that runs in each user's per-user server and answers through one OpenAI-compatible model endpoint the site configures.
 - ood-api's tools through its stdio helper. A tool runs without asking only when its hint, its name and the site's `tools.writes` all say it is read-only; anything else is shown to the user on a card, and an approved change runs at most once, including across restarts.
 - Conversations saved per user on each portal host, with list, open, delete and stop.
