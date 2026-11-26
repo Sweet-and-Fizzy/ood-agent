@@ -148,11 +148,7 @@ export interface ReadBefore {
  * hidden past the limit, where the rest are counted, not listed.
  * `instructions` says whether any read, listed or not, holds instructions.
  */
-export function readsBefore(
-  c: Conversation,
-  record: CallRecord,
-  title: (name: string) => string = displayName,
-): { reads: ReadBefore[]; more: number; instructions: boolean } {
+export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number; instructions: boolean } {
   const ids = new Set([record.id, ...record.merged]);
   let at = -1;
   c.messages.forEach((m, index) => {
@@ -183,7 +179,7 @@ export function readsBefore(
       const check = answer.check;
       reads.push({
         tool: call.name,
-        title: title(call.name),
+        title: displayName(call.name),
         arguments: args,
         ...(check && 'instructions' in check && check.instructions ? { instructions: true as const, ...(check.quote ? { quote: check.quote } : {}) } : {}),
         ...(check && 'failed' in check ? { checkFailed: true as const } : {}),
@@ -199,16 +195,13 @@ export function readsBefore(
   };
 }
 
-/**
- * The AG-UI interrupt that shows a waiting call's card. A run names tools by
- * their titles; outside a run, by their display names.
- */
-export function interruptFor(c: Conversation, record: CallRecord, title: (name: string) => string = displayName): Interrupt {
+/** The AG-UI interrupt that shows a waiting call's card. */
+export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
-  const { reads: after, more: afterMore, instructions } = readsBefore(c, record, title);
-  const name = title(record.name);
+  const { reads: after, more: afterMore, instructions } = readsBefore(c, record);
+  const name = displayName(record.name);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -409,11 +402,6 @@ export class RunTools {
 
   find(name: string): Offered | undefined {
     return this.offered.get(name);
-  }
-
-  /** The page's name for a tool: its MCP title, or its display name. */
-  title(name: string): string {
-    return this.find(name)?.tool.title ?? displayName(name);
   }
 
   check(name: string, tool: Tool, args: Record<string, unknown>): string | undefined {
@@ -719,7 +707,7 @@ export class Runner {
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
-        emitter.finished(await save((c) => this.raise(c, tools)));
+        emitter.finished(await save((c) => this.raise(c)));
         return;
       }
       stopIfAsked();
@@ -871,7 +859,7 @@ export class Runner {
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
-      emitter.finished(await save((c) => this.raise(c, tools)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
+      emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
       await this.end(id, emitter, error, input.runId);
     } finally {
@@ -948,7 +936,7 @@ export class Runner {
     remaining: () => number,
   ): Promise<string> {
     const step = `tool:${call.id}`;
-    emitter.stepStarted(step, tools.title(call.name));
+    emitter.stepStarted(step, displayName(call.name));
     const limitMs = Math.max(1000, Math.min(this.settings.limits.read_seconds * 1000, remaining()));
     try {
       const child = await tools.idle(server);
@@ -1074,7 +1062,7 @@ export class Runner {
    * Ends cards that have expired and raises every card still waiting under a
    * fresh interrupt id. Returns the run's outcome.
    */
-  private raise(c: Conversation, tools: RunTools): { type: 'success' } | { type: 'interrupt'; interrupts: Interrupt[] } {
+  private raise(c: Conversation): { type: 'success' } | { type: 'interrupt'; interrupts: Interrupt[] } {
     const interrupts: Interrupt[] = [];
     for (const record of c.calls) {
       if (record.state !== 'pending' || record.approved) continue;
@@ -1083,7 +1071,7 @@ export class Runner {
         continue;
       }
       record.interruptId = randomId();
-      interrupts.push(interruptFor(c, record, (name) => tools.title(name)));
+      interrupts.push(interruptFor(c, record));
     }
     return interrupts.length > 0 ? { type: 'interrupt', interrupts } : { type: 'success' };
   }
@@ -1112,7 +1100,7 @@ export class Runner {
       if (signal.aborted) throw new Stopped();
       const record = current().calls.find((r) => r.id === callId)!;
       const step = `tool:${record.id}`;
-      emitter.stepStarted(step, tools.title(record.name));
+      emitter.stepStarted(step, displayName(record.name));
 
       // Check.
       const found = tools.available ? tools.find(record.name) : undefined;

@@ -7,7 +7,7 @@
 // instead. FAKE_TOOLS_ARGV_LOG records its arguments, FAKE_TOOLS_ENV_LOG its
 // TZ and the sorted names (never the values) of its environment, and given
 // `--token-fd N` it reads descriptor N to its end, as xdmod-mcp does, and
-// writes `token=<value>` and `token-in-env=<yes|no>` to FAKE_TOOLS_TOKEN_LOG. Tests pass fake tokens only.
+// appends `token=<value>` and `token-in-env=<yes|no>` to FAKE_TOOLS_TOKEN_LOG, one pair per start. Tests pass fake tokens only.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -25,7 +25,7 @@ if (tokenFd !== -1) {
   const token = readFileSync(Number(process.argv[tokenFd + 1]), 'utf8').replace(/\n$/, '');
   // Whether the token is also in the environment, checked here so no value is written.
   const inEnv = Object.values(process.env).some((v) => v !== undefined && v.includes(token));
-  if (process.env.FAKE_TOOLS_TOKEN_LOG) writeFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\ntoken-in-env=${inEnv ? 'yes' : 'no'}\n`);
+  if (process.env.FAKE_TOOLS_TOKEN_LOG) appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\ntoken-in-env=${inEnv ? 'yes' : 'no'}\n`);
 }
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');

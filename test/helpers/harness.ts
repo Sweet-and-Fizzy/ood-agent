@@ -124,11 +124,13 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   });
   const id = store.create().id;
 
+  // A body's threadId runs another conversation of the same store.
   const run = async (body: Record<string, unknown>, signal = new AbortController().signal): Promise<BaseEvent[]> => {
-    const input = readRunInput({ threadId: id, runId: randomId(), messages: [], ...body });
-    const admitted = await runner.admit(id, input);
+    const thread = typeof body.threadId === 'string' ? body.threadId : id;
+    const input = readRunInput({ threadId: thread, runId: randomId(), messages: [], ...body });
+    const admitted = await runner.admit(thread, input);
     const events: BaseEvent[] = [];
-    await runner.execute(admitted, new Emitter((e) => events.push(e), id, input.runId), signal);
+    await runner.execute(admitted, new Emitter((e) => events.push(e), thread, input.runId), signal);
     await lastValueFrom(from(events).pipe(verifyEvents(), toArray()));
     return events;
   };

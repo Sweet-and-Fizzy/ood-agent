@@ -487,8 +487,8 @@ test('an extra server\'s tools are offered with its prefix and its reads run on 
   assert.deepEqual(h.calls('xdmod'), ['received find_my_job {"job_id":"1"}', 'finished find_my_job']);
   assert.doesNotMatch(h.calls().join('\n'), /find_my_job/);
   assert.match(results(events)[0] ?? '', /job 1 in XDMoD/);
-  // The step is labelled with the tool's own MCP title.
-  assert.ok(stepLabels(events).includes('Find my job'));
+  // The step is labelled with the tool's words and the server's display name.
+  assert.ok(stepLabels(events).includes('find my job (XDMoD)'));
   await h.close();
 });
 
@@ -508,7 +508,12 @@ test('a site-listed write on an extra server gets a card and is sent to its own 
   h.model.push({ toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"2"}' }] });
   const [card] = interrupts(await h.say('find job 2'));
   assert.equal(card?.metadata.tool, 'xdmod__find_my_job');
-  assert.equal(card?.metadata.title, 'Find my job');
+  assert.equal(card?.metadata.title, 'find my job (XDMoD)');
+  assert.equal(card?.message, 'find my job (XDMoD): approve this change?');
+  // The card reads the same when the page reloads it, outside the run.
+  const [reloaded] = h.runner.waiting(h.store.read(h.conversation()));
+  assert.equal(reloaded?.metadata?.title, 'find my job (XDMoD)');
+  assert.equal(reloaded?.message, 'find my job (XDMoD): approve this change?');
   assert.deepEqual(h.calls('xdmod'), []);
   h.model.push({ text: 'Found it.' });
   const events = await h.answer([{ interruptId: card!.id, approve: true }]);
@@ -564,6 +569,7 @@ test('a saved approval card for an ood-api tool still resolves and runs', async 
   assert.equal(card?.metadata.tool, 'cancel_job');
   assert.equal(card?.metadata.title, 'Cancel a job');
   assert.match(card?.message ?? '', /^Cancel a job: approve this change\?$/);
+  assert.equal(h.runner.waiting(h.store.read(h.conversation()))[0]?.metadata?.title, 'Cancel a job');
   const saved = h.store.read(h.conversation()).calls;
   assert.deepEqual(saved.map((r) => r.name), ['cancel_job']);
   h.model.push({ text: 'Job 7 is cancelled.' });
@@ -639,4 +645,30 @@ test('an extra server\'s tool is shown with its own words and the server\'s disp
   assert.equal(displayName('xdmod__find_my_job'), 'find my job (XDMoD)');
   assert.equal(displayName('cancel_job'), 'Cancel a job');
   assert.equal(displayName('other__thing'), 'other__thing');
+});
+
+test('a run keeps the token its XDMoD child started with, and a run started after a new token gets the new one', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
+  h.connections.set('xdmod', 't0k1');
+  const other = h.store.create().id;
+  // Run A reads, slowly, then reads again on the same child after run B has started.
+  h.model.push(
+    { toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{"delay_ms":1500}' }] },
+    { text: 'B done.' },
+    { toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"3"}' }] },
+    { text: 'A done.' },
+  );
+  const a = h.say('run A');
+  while (!h.calls('xdmod').includes('received describe_xdmod {"delay_ms":1500}')) await new Promise((r) => setTimeout(r, 20));
+  h.connections.set('xdmod', 't0k2');
+  const b = await h.run({ threadId: other, messages: [{ id: 'mb', role: 'user', content: 'run B' }] });
+  assert.equal(text(b), 'B done.');
+  assert.ok(!h.calls('xdmod').includes('finished describe_xdmod'), 'run B started while run A\'s read was in flight');
+  const done = await a;
+  assert.equal(text(done), 'A done.');
+  assert.match(results(done)[1] ?? '', /job 3 in XDMoD/);
+  // Two children were started, one per run: A's with the first token, B's with the second.
+  assert.equal(readFileSync(h.servers.xdmod!.tokenLog, 'utf8'), 'token=t0k1\ntoken-in-env=no\ntoken=t0k2\ntoken-in-env=no\n');
+  assert.equal(readFileSync(h.servers.xdmod!.envLog, 'utf8').match(/^TZ=/gm)?.length, 2);
+  await h.close();
 });
