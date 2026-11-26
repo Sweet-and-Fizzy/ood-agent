@@ -858,6 +858,20 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const bodies = state.posts.map((p) => p.body ?? '').join(' ');
     check('connect: no token reaches the console', !/t0k/.test([...state.errors, ...state.warnings].join(' ')) && /t0k-ok/.test(bodies));
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
+
+    // Another window disconnects while this one's token is being checked.
+    await opener.click();
+    await field.fill('t0k-slow');
+    await dialog.locator('button[type="submit"]').click();
+    await page.waitForTimeout(300);
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
+    await dialog.locator('.connect-message').waitFor();
+    check('connect: a token checked while another window disconnected is not used, and the dialog says so',
+      /while this token was being checked/.test((await dialog.locator('.connect-message').textContent()) ?? '') && (await field.inputValue()) === ''
+        && (await isOpen()) && (await opener.textContent())?.trim() === 'Connect XDMoD');
+    await axe(page, 'connect dialog, superseded');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
   });
 
   await section('answer actions', async () => {

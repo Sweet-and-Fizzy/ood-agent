@@ -13,6 +13,9 @@ const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL'];
 
 export class Connections {
   readonly #tokens = new Map<ConnectionKind, string>();
+  // Bumped by every set and clear, so a token checked while the connection
+  // changed is not set over that change.
+  readonly #generations = new Map<ConnectionKind, number>();
 
   get(kind: ConnectionKind): string | undefined {
     return this.#tokens.get(kind);
@@ -20,10 +23,28 @@ export class Connections {
 
   set(kind: ConnectionKind, token: string): void {
     this.#tokens.set(kind, token);
+    this.#bump(kind);
   }
 
   clear(kind: ConnectionKind): void {
     this.#tokens.delete(kind);
+    this.#bump(kind);
+  }
+
+  /** The connection's current generation, to pass to setIf after a check. */
+  generation(kind: ConnectionKind): number {
+    return this.#generations.get(kind) ?? 0;
+  }
+
+  /** Sets the token only if nothing set or cleared it since `generation`; says whether it did. */
+  setIf(kind: ConnectionKind, token: string, generation: number): boolean {
+    if (this.generation(kind) !== generation) return false;
+    this.set(kind, token);
+    return true;
+  }
+
+  #bump(kind: ConnectionKind): void {
+    this.#generations.set(kind, this.generation(kind) + 1);
   }
 
   connected(kind: ConnectionKind): boolean {

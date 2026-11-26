@@ -57,6 +57,19 @@ test('Connections hold a token in memory and never serialize it', () => {
   c.clear('xdmod'); assert.equal(c.get('xdmod'), undefined);
 });
 
+test('Connections set a checked token only if nothing changed while it was checked', () => {
+  const c = new Connections();
+  const before = c.generation('xdmod');
+  c.clear('xdmod');
+  assert.equal(c.setIf('xdmod', 't0k-a', before), false, 'a disconnect in between wins');
+  assert.equal(c.connected('xdmod'), false);
+  const now = c.generation('xdmod');
+  assert.equal(c.setIf('xdmod', 't0k-b', now), true);
+  assert.equal(c.setIf('xdmod', 't0k-a', now), false, 'a token set in between wins');
+  assert.equal(c.get('xdmod'), 't0k-b');
+  assert.equal(JSON.stringify({ c }), '{"c":{}}', 'the generation is not serialized either');
+});
+
 function checkServer(command: string) {
   return { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token', '--config', '/site.toml'], url: 'https://x/' } };
 }

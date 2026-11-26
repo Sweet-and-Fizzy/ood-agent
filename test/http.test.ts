@@ -405,3 +405,48 @@ test('the connect route refuses changes from other sites, and is not there witho
     await h.close();
   }
 });
+
+/** Waits until the fake check has been started `count` times. */
+async function checksStarted(argsLog: string, count: number): Promise<void> {
+  while (readFileSync(argsLog, 'utf8').split('\n').filter(Boolean).length < count) await new Promise((r) => setTimeout(r, 10));
+}
+
+test('a disconnect while a token is being checked wins, and the PUT says it was not used', async () => {
+  const h = await harness();
+  const { settings, argsLog } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  try {
+    const pending = put(url, origin, { token: 't0k-slow' });
+    await checksStarted(argsLog, 1);
+    assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE', headers: { origin } })).status, 204);
+    const late = await pending;
+    assert.equal(late.status, 409);
+    const body = (await late.json()) as { error: string; connected: boolean };
+    assert.equal(body.connected, false);
+    assert.match(body.error, /not used/);
+    assert.ok(!JSON.stringify(body).includes('t0k-slow'));
+    assert.equal(h.connections.connected('xdmod'), false, 'the token checked before the disconnect is not held');
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
+test('of two overlapping connects, the one sent later wins even when it finishes first', async () => {
+  const h = await harness();
+  const { settings, argsLog } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  try {
+    const first = put(url, origin, { token: 't0k-slow-first' });
+    await checksStarted(argsLog, 1);
+    const second = await put(url, origin, { token: 't0k-ok' });
+    assert.equal(second.status, 200);
+    const late = await first;
+    assert.equal(late.status, 409);
+    assert.equal(((await late.json()) as { connected: boolean }).connected, true);
+    assert.equal(h.connections.get('xdmod'), 't0k-ok');
+  } finally {
+    server.close();
+    await h.close();
+  }
+});

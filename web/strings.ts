@@ -133,6 +133,7 @@ const STRINGS = {
   connect: 'Connect',
   connect_anyway: 'Connect anyway',
   connect_done: '%{name} connected.',
+  connect_superseded: '%{name} was connected or disconnected in another window while this token was being checked, so this token was not used.',
   disconnect_title: '%{name} is connected',
   disconnect_body: 'Disconnecting removes the token from the assistant. The token stays valid in %{name} until you revoke it there or it expires.',
   disconnect: 'Disconnect',

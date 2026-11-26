@@ -212,17 +212,20 @@ export const api = {
     /**
      * Sends a token to check and hold. A token that works but is not the
      * signed-in user's answers with its warning, to send again with
-     * acceptWarning; a refused token rejects with an ApiError.
+     * acceptWarning; a token that another window's connect or disconnect
+     * overtook while it was checked answers superseded, with what the server
+     * now holds; a refused token rejects with an ApiError.
      */
-    async set(token: string, acceptWarning = false): Promise<{ connected: true } | { warning: string }> {
+    async set(token: string, acceptWarning = false): Promise<{ connected: true } | { warning: string } | { superseded: true; connected: boolean }> {
       const response = await fetch(at('api/connect/xdmod'), {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, ...(acceptWarning ? { accept_warning: true } : {}) }),
       });
       if (response.status === 409) {
-        const body = (await response.clone().json().catch(() => ({}))) as { warning?: unknown };
+        const body = (await response.clone().json().catch(() => ({}))) as { warning?: unknown; connected?: unknown };
         if (typeof body.warning === 'string') return { warning: body.warning };
+        if (typeof body.connected === 'boolean') return { superseded: true, connected: body.connected };
       }
       if (!response.ok) throw await failure(response);
       return { connected: true };

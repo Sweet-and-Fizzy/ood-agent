@@ -337,11 +337,18 @@ export function createApp(options: AppOptions): RequestListener & {
     if (method !== 'PUT') throw new HttpError(405, 'method not allowed');
     const input = readToken(await readJson(req));
     if ('error' in input) return send(res, 400, { error: input.error });
+    // A disconnect, or another token, while this one is checked wins over it.
+    const generation = state.connections.generation(kind);
     const result = await checkToken(server, input.token, options.username ?? userInfo().username, state.settings.limits.read_seconds * 1000);
     if (result.status !== 'ok') process.stderr.write(`ood-agent: ${kind} token check ${result.status}: ${result.message}\n`);
     if (result.status === 'error') return send(res, 400, { error: result.message });
     if (result.status === 'warning' && !input.acceptWarning) return send(res, 409, { warning: result.message });
-    state.connections.set(kind, input.token);
+    if (!state.connections.setIf(kind, input.token, generation)) {
+      return send(res, 409, {
+        error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
+        connected: state.connections.connected(kind),
+      });
+    }
     return send(res, 200, { connected: true });
   };
 

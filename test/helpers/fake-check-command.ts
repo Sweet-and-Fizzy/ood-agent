@@ -1,7 +1,7 @@
 // Makes a shell script that stands in for `xdmod-mcp check-token`: it reads
 // the token from standard input and answers by its value, as the real check
 // does. t0k-ok passes, t0k-warn is a token for another user (exit 3),
-// t0k-hang never answers, and anything else is refused (exit 1). A token that
+// t0k-hang never answers, t0k-slow... passes after a second, and anything else is refused (exit 1). A token that
 // reaches its argv or environment makes it fail with "token leaked", so a
 // test expecting ok sees the leak. Each call records its argv in `argsLog`.
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -24,6 +24,7 @@ case "$token" in
   t0k-ok) echo ok; exit 0;;
   t0k-warn) echo "this token belongs to otheruser, not the expected user"; exit 3;;
   t0k-hang) exec sleep 30;;
+  t0k-slow*) sleep 1; echo ok; exit 0;;
   *) echo "XDMoD refused the token" >&2; exit 1;;
 esac
 `,

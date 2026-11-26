@@ -536,10 +536,18 @@ export class AgentChat extends LitElement {
       // Closed while the check ran: the close already emptied the field and
       // the dialog, and only what the server now holds is kept.
       if (attempt !== this.connectAttempt) {
-        if (!('warning' in result)) this.setConnected(true);
+        if ('superseded' in result) this.setConnected(result.connected);
+        else if (!('warning' in result)) this.setConnected(true);
         return;
       }
-      if ('warning' in result) {
+      if ('superseded' in result) {
+        // Another window changed the connection during the check: show what
+        // the server now holds, and say this token was not used.
+        field.value = '';
+        this.connectWarned = false;
+        this.setConnected(result.connected);
+        this.connectMessage = t('connect_superseded', { name: this.config?.connect?.display ?? '' });
+      } else if ('warning' in result) {
         this.connectWarned = true;
         this.connectMessage = result.warning;
       } else {
