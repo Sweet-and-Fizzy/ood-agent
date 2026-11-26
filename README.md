@@ -66,6 +66,13 @@ model:
 | `model.api_key_file` | none | A key file in the user's home, such as `~/.config/ondemand/ood-agent/key`; see [The model key](#the-model-key) |
 | `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
 | `tools.writes` | `[]` | Tool names to treat as changes, needing approval, whatever the tool says about itself |
+| `servers.<name>.command` | none | Adds a tool server, such as xdmod-mcp. The name is lowercase letters and digits, at most 16, and not `ood`; its tools are offered as `<name>__<tool>`. The command is an absolute path |
+| `servers.<name>.args` | `[]` | Arguments passed to the command |
+| `servers.<name>.env` | `[]` | Names of environment variables passed through to the server, each matching `^[A-Z_][A-Z0-9_]*$` and not starting with `OOD_API_` |
+| `servers.<name>.display` | | The name shown to users, such as `XDMoD` |
+| `servers.<name>.connect.kind` | none | Lets users connect an account to this server; only `xdmod` is supported, and only one server may set `connect` |
+| `servers.<name>.connect.check_args` | | Arguments that check a token, as a non-empty list; required with `connect` |
+| `servers.<name>.connect.url` | | The `https://` address where users get a token; required with `connect` |
 | `limits.model_seconds` | `120` | One model response |
 | `limits.read_seconds` | `60` | One read; a slower read is stopped |
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |

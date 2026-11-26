@@ -43,10 +43,19 @@ export interface Theme {
   text?: string;
 }
 
+export interface ToolServer {
+  command: string;
+  args: string[];
+  env: string[];
+  display: string;
+  connect?: { kind: 'xdmod'; check_args: string[]; url: string };
+}
+
 export interface Settings {
   model: { base_url: string; name: string; api_key_file?: string };
   ood_api: { command: string };
   tools: { writes: string[] };
+  servers: Record<string, ToolServer>;
   limits: Limits;
   context: ContextSettings;
   approvals: {
@@ -88,6 +97,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   model: ['base_url', 'name', 'api_key_file'],
   ood_api: ['command'],
   tools: ['writes'],
+  servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
   approvals: ['expire_minutes', 'injection_check', 'injection_model'],
@@ -190,6 +200,59 @@ function theme(value: unknown): Theme {
   return result;
 }
 
+const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
+const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
+const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect'];
+const CONNECT_KEYS = ['kind', 'check_args', 'url'];
+
+function connect(value: unknown, where: string): NonNullable<ToolServer['connect']> {
+  if (!isRecord(value)) fail(`${where} must be a mapping`);
+  for (const key of Object.keys(value)) {
+    if (!CONNECT_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
+  }
+  if (value.kind !== 'xdmod') fail(`${where}.kind must be xdmod`);
+  const checkArgs = strings(value.check_args, `${where}.check_args`);
+  if (checkArgs.length === 0) fail(`${where}.check_args must be a non-empty list of strings`);
+  const address = text(value.url, `${where}.url`);
+  if (!/^https:\/\/[^\s\\]+$/i.test(address)) fail(`${where}.url must be an https address`);
+  return { kind: 'xdmod', check_args: checkArgs, url: address };
+}
+
+function servers(value: unknown): Record<string, ToolServer> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) fail('servers must be a mapping');
+  const result: Record<string, ToolServer> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const where = `servers.${name}`;
+    if (!SERVER_NAME.test(name) || name === 'ood') {
+      fail(`${where}: a server name is lowercase letters and digits, at most 16 characters, and not ood`);
+    }
+    if (!isRecord(entry)) fail(`${where} must be a mapping`);
+    for (const key of Object.keys(entry)) {
+      if (!SERVER_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
+    }
+    const command = text(entry.command, `${where}.command`);
+    if (!isAbsolute(command)) fail(`${where}.command must be an absolute path`);
+    const env = strings(entry.env, `${where}.env`);
+    for (const variable of env) {
+      if (!ENV_NAME.test(variable) || variable.startsWith('OOD_API_')) {
+        fail(`${where}.env names must be environment variable names and not start with OOD_API_ (${variable})`);
+      }
+    }
+    result[name] = {
+      command,
+      args: strings(entry.args, `${where}.args`),
+      env,
+      display: text(entry.display, `${where}.display`),
+      ...(entry.connect === undefined ? {} : { connect: connect(entry.connect, `${where}.connect`) }),
+    };
+  }
+  if (Object.values(result).filter((server) => server.connect !== undefined).length > 1) {
+    fail('at most one server may have connect');
+  }
+  return result;
+}
+
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 
 function hostName(value: unknown): string | undefined {
@@ -242,6 +305,7 @@ export function interpret(raw: unknown): Loaded {
       },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
       tools: { writes: strings(tools.writes, 'tools.writes') },
+      servers: servers(raw.servers),
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
       ) as unknown as Limits,
@@ -265,6 +329,11 @@ export function interpret(raw: unknown): Loaded {
       storage: host === undefined ? {} : { host_name: host },
     };
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
+    for (const entry of settings.tools.writes) {
+      if (entry.includes('__') && !Object.keys(settings.servers).some((name) => entry.startsWith(`${name}__`))) {
+        fail(`tools.writes entry ${entry} does not start with a configured server name and __`);
+      }
+    }
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
     }
