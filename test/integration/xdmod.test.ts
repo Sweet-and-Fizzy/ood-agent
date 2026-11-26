@@ -137,7 +137,13 @@ function filesUnder(dir: string): string {
 }
 
 async function mintToken(): Promise<string> {
-  const { stdout } = await promisify(execFile)(TOKEN_COMMAND!, [], { timeout: 60_000 });
+  let stdout: string;
+  try {
+    ({ stdout } = await promisify(execFile)(TOKEN_COMMAND!, [], { timeout: 60_000 }));
+  } catch {
+    // Node's error carries the command's output, which may hold a token.
+    throw new Error('the token command failed');
+  }
   const token = stdout.trim();
   if (!token) throw new Error('the token command printed nothing');
   return token;
@@ -190,7 +196,7 @@ test('after connecting, a new run offers find_my_job and runs it as a read, and 
     const offered = s.model.received[0]!.tools;
     assert.ok(offered.includes('xdmod__find_my_job'), offered.join(', '));
     assert.ok(offered.includes(OOD_API_READ), offered.join(', '));
-    assert.deepEqual(cards(events), [], 'find_my_job is a read');
+    assert.ok(cards(events).length === 0, 'find_my_job is a read');
     const [found, oodApi] = results(events);
     // The account running the tests is not the test account, so the job is not among its jobs.
     assert.ok(found && !found.startsWith('Error:'), 'find_my_job returned an error');
@@ -201,7 +207,7 @@ test('after connecting, a new run offers find_my_job and runs it as a read, and 
     assert.ok(!JSON.stringify(events).includes(token), 'the token is in the run’s events');
     assert.ok(!JSON.stringify(s.model.received).includes(token), 'the token reached the model');
     assert.ok(!filesUnder(s.home).includes(token), 'the token was written under the home');
-    assert.equal(JSON.stringify(s.connections), '{}');
+    assert.ok(JSON.stringify(s.connections) === '{}', 'Connections serializes its contents');
   } finally {
     s.connections.clear('xdmod');
     await s.close();

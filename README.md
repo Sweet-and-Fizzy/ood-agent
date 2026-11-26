@@ -207,7 +207,7 @@ npx tsc --noEmit
 
 The integration tests run the agent against ood-api's real stdio helper. Point `OOD_AGENT_TEST_API` at an ood-api checkout with its gems installed and run `npm test`; without it they are skipped.
 
-The XDMoD integration tests run xdmod-mcp's real server against a test XDMoD. Set `OOD_AGENT_TEST_XDMOD` to the `xdmod-mcp` command and `OOD_AGENT_TEST_XDMOD_CONFIG` to its site file; the server is started with `--insecure`, for a test XDMoD with a self-signed certificate. The connected tests also need `OOD_AGENT_TEST_XDMOD_TOKEN_COMMAND`, a command that prints a fresh token for a test account that is not yours. The tests keep the token in memory and never print it. With `OOD_AGENT_TEST_API` set too, ood-api's real helper runs beside it.
+The XDMoD integration tests run xdmod-mcp's real server against a test XDMoD. Set `OOD_AGENT_TEST_XDMOD` to the `xdmod-mcp` command and `OOD_AGENT_TEST_XDMOD_CONFIG` to its site file; the server is started with `--insecure`, for a test XDMoD with a self-signed certificate. The connected tests also need `OOD_AGENT_TEST_XDMOD_TOKEN_COMMAND`, the path of a single executable, run with no arguments, that prints a fresh token for a test account that is not yours. The tests keep the token in memory and never print it. With `OOD_AGENT_TEST_API` set too, ood-api's real helper runs beside it.
 
 To run the server locally:
 
