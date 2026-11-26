@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
@@ -7,17 +8,20 @@ import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { CUT_OFF, SHUTDOWN } from '../server/agent/run.js';
 import { CSP, createApp } from '../server/http/app.js';
+import type { Settings } from '../server/settings.js';
 import { randomId } from '../server/store/files.js';
+import { fakeCheckCommand } from './helpers/fake-check-command.js';
 import { harness, type Harness } from './helpers/harness.js';
 
 const BASE = '/pun/sys/ood-agent';
 
-async function serve(h: Harness, heartbeatMs?: number): Promise<{ url: string; origin: string; server: Server }> {
+async function serve(h: Harness, heartbeatMs?: number, settings: Settings = h.settings): Promise<{ url: string; origin: string; server: Server }> {
   const app = createApp({
     base: BASE,
     publicDir: '/nonexistent',
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
+    state: { enabled: true, settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
     ...(heartbeatMs ? { heartbeatMs } : {}),
+    username: 'alice',
   });
   const server = createServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -290,4 +294,114 @@ test('one user can have only so many turns running at once', async () => {
   assert.equal(allowed.status, 200);
   server.close();
   await h.close();
+});
+
+/** The harness's settings with an XDMoD server whose check is the fake check. */
+function withXdmod(h: Harness): { settings: Settings; argsLog: string } {
+  const { command, argsLog } = fakeCheckCommand();
+  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token', '--config', '/site.toml'], url: 'https://xdmod.example.edu/' } };
+  return { settings: { ...h.settings, servers: { xdmod } }, argsLog };
+}
+
+function put(url: string, origin: string | undefined, body: unknown): Promise<Response> {
+  return fetch(`${url}/api/connect/xdmod`, {
+    method: 'PUT',
+    headers: { ...(origin ? { origin } : {}), 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('the connect route checks a token, holds it, reports it, and forgets it', async () => {
+  const h = await harness();
+  const { settings, argsLog } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  const lines: string[] = [];
+  const bodies: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  const text = async (response: Response): Promise<string> => {
+    const body = await response.text();
+    bodies.push(body);
+    return body;
+  };
+  try {
+    const before = await fetch(`${url}/api/connect/xdmod`);
+    assert.equal(before.status, 200);
+    assert.deepEqual(JSON.parse(await text(before)), { available: true, connected: false, url: 'https://xdmod.example.edu/', display: 'XDMoD' });
+    const config = JSON.parse(await text(await fetch(`${url}/api/config`))) as { connect?: unknown };
+    assert.deepEqual(config.connect, { display: 'XDMoD', url: 'https://xdmod.example.edu/', connected: false });
+
+    const empty = await put(url, origin, { token: '   ' });
+    assert.equal(empty.status, 400);
+    assert.ok(JSON.parse(await text(empty)).error);
+    for (const token of ['t0k ok', 't0k\u0001', 'é', 'x'.repeat(4097)]) {
+      const refused = await put(url, origin, { token });
+      assert.equal(refused.status, 400, JSON.stringify(token).slice(0, 20));
+      assert.ok(!(await text(refused)).includes(token));
+    }
+    assert.equal(readFileSync(argsLog, 'utf8'), '', 'malformed tokens never reach the check');
+
+    const bad = await put(url, origin, { token: 't0k-bad' });
+    assert.equal(bad.status, 400);
+    assert.deepEqual(JSON.parse(await text(bad)), { error: 'XDMoD refused the token' });
+    assert.equal(h.connections.connected('xdmod'), false);
+
+    const warned = await put(url, origin, { token: 't0k-warn' });
+    assert.equal(warned.status, 409);
+    assert.deepEqual(JSON.parse(await text(warned)), { warning: 'this token belongs to otheruser, not the expected user' });
+    assert.equal(h.connections.connected('xdmod'), false);
+    const accepted = await put(url, origin, { token: 't0k-warn', accept_warning: true });
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(JSON.parse(await text(accepted)), { connected: true });
+    assert.equal(h.connections.get('xdmod'), 't0k-warn');
+
+    const ok = await put(url, origin, { token: '  t0k-ok\n' });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(JSON.parse(await text(ok)), { connected: true });
+    assert.equal(h.connections.get('xdmod'), 't0k-ok', 'the token is trimmed');
+    assert.match(readFileSync(argsLog, 'utf8'), /--expect-user alice\n/);
+    const now = await fetch(`${url}/api/connect/xdmod`);
+    assert.equal(JSON.parse(await text(now)).connected, true);
+    assert.equal((JSON.parse(await text(await fetch(`${url}/api/config`))) as { connect: { connected: boolean } }).connect.connected, true);
+
+    const gone = await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE', headers: { origin } });
+    assert.equal(gone.status, 204);
+    assert.equal(h.connections.connected('xdmod'), false);
+  } finally {
+    process.stderr.write = write;
+    server.close();
+    await h.close();
+  }
+  for (const token of ['t0k-ok', 't0k-warn', 't0k-bad']) {
+    assert.ok(!bodies.some((b) => b.includes(token)), `${token} is in no response`);
+    assert.ok(!lines.some((l) => l.includes(token)), `${token} is in no log line`);
+  }
+});
+
+test('the connect route refuses changes from other sites, and is not there without a connect server', async () => {
+  const h = await harness();
+  const { settings } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  try {
+    assert.equal((await put(url, undefined, { token: 't0k-ok' })).status, 403);
+    assert.equal((await put(url, 'https://evil.example', { token: 't0k-ok' })).status, 403);
+    assert.equal(h.connections.connected('xdmod'), false);
+    h.connections.set('xdmod', 't0k-ok');
+    assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE' })).status, 403);
+    assert.equal(h.connections.connected('xdmod'), true);
+    assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE', headers: { origin: 'https://evil.example' } })).status, 403);
+    assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: '{}' })).status, 405);
+  } finally {
+    server.close();
+  }
+  const plain = await serve(h);
+  try {
+    assert.equal((await fetch(`${plain.url}/api/connect/xdmod`)).status, 404);
+    assert.equal((await put(plain.url, plain.origin, { token: 't0k-ok' })).status, 404);
+    assert.equal((await fetch(`${plain.url}/api/connect/xdmod`, { method: 'DELETE', headers: { origin: plain.origin } })).status, 404);
+    assert.equal(((await (await fetch(`${plain.url}/api/config`)).json()) as { connect?: unknown }).connect, undefined);
+  } finally {
+    plain.server.close();
+    await h.close();
+  }
 });

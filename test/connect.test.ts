@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Connections, serverEnv, startServerFor } from '../server/connect.js';
+import { Connections, checkToken, serverEnv, startServerFor } from '../server/connect.js';
 import { interpret } from '../server/settings.js';
 import type { ToolChild } from '../server/tools/child.js';
+import { fakeCheckCommand } from './helpers/fake-check-command.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
 test('serverEnv passes the base names, TZ and the listed names, and nothing else', () => {
@@ -54,4 +55,35 @@ test('Connections hold a token in memory and never serialize it', () => {
   assert.equal(c.get('xdmod'), 't0k'); assert.ok(c.connected('xdmod'));
   assert.equal(JSON.stringify({ c }), '{"c":{}}');
   c.clear('xdmod'); assert.equal(c.get('xdmod'), undefined);
+});
+
+function checkServer(command: string) {
+  return { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token', '--config', '/site.toml'], url: 'https://x/' } };
+}
+
+test('checkToken maps the check\'s exit to ok, warning or error, and passes the token only on stdin', async () => {
+  const { command, argsLog } = fakeCheckCommand();
+  const server = checkServer(command);
+  const saved = process.env.XDMOD_TOKEN;
+  // A token in the agent's own environment still does not reach the check.
+  process.env.XDMOD_TOKEN = 't0k-ok';
+  try {
+    assert.deepEqual(await checkToken(server, 't0k-ok', 'alice', 10_000), { status: 'ok' });
+  } finally {
+    if (saved === undefined) delete process.env.XDMOD_TOKEN;
+    else process.env.XDMOD_TOKEN = saved;
+  }
+  assert.deepEqual(await checkToken(server, 't0k-warn', 'alice', 10_000), { status: 'warning', message: 'this token belongs to otheruser, not the expected user' });
+  assert.deepEqual(await checkToken(server, 't0k-bad', 'alice', 10_000), { status: 'error', message: 'XDMoD refused the token' });
+  assert.equal(readFileSync(argsLog, 'utf8').split('\n')[0], 'check-token --config /site.toml --expect-user alice');
+});
+
+test('checkToken gives an error when the check hangs or cannot start', async () => {
+  const { command } = fakeCheckCommand();
+  const started = Date.now();
+  const hung = await checkToken(checkServer(command), 't0k-hang', 'alice', 300);
+  assert.equal(hung.status, 'error');
+  assert.ok(Date.now() - started < 5_000, 'the hung check is killed at the timeout');
+  const missing = await checkToken(checkServer('/nonexistent/xdmod-mcp'), 't0k-ok', 'alice', 10_000);
+  assert.deepEqual(missing, { status: 'error', message: 'the XDMoD check could not run' });
 });

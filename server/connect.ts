@@ -1,6 +1,7 @@
 // Connections to services that tool servers reach on the user's behalf, and
 // the environment an extra tool server's child gets. A token is held only
 // here, in memory, and handed to its server's child on an inherited pipe.
+import { spawn } from 'node:child_process';
 import type { StartServer } from './agent/run.js';
 import type { Settings, ToolServer } from './settings.js';
 import { ToolChild } from './tools/child.js';
@@ -73,4 +74,51 @@ export function startServerFor(
     const token = server.connect ? connections.get(server.connect.kind) : undefined;
     return ToolChild.start(server.command, server.args, serverEnv(server, agentEnv, env), timeoutMs, token);
   };
+}
+
+export type CheckResult = { status: 'ok' } | { status: 'warning'; message: string } | { status: 'error'; message: string };
+
+const CHECK_FAILED = 'the XDMoD check could not run';
+const MAX_CHECK_OUTPUT = 64 * 1024;
+
+/**
+ * Checks a token with the server's check command, which reads it on standard
+ * input: exit 0 is ok, 3 a warning (such as a token for another user), and
+ * anything else, a timeout or a failure to start an error. The message is the
+ * check's last line of output; the token is never in its argv, its
+ * environment, or the message.
+ */
+export function checkToken(server: ToolServer, token: string, username: string, timeoutMs: number): Promise<CheckResult> {
+  const args = [...(server.connect?.check_args ?? []), '--expect-user', username];
+  return new Promise((resolve) => {
+    let output = '';
+    let done = false;
+    const finish = (result: CheckResult): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const child = spawn(server.command, args, { env: serverEnv(server, process.env, {}), stdio: ['pipe', 'pipe', 'pipe'] });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish({ status: 'error', message: 'the XDMoD check took too long' });
+    }, timeoutMs);
+    const collect = (chunk: Buffer): void => {
+      if (output.length < MAX_CHECK_OUTPUT) output += chunk.toString('utf8');
+    };
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+    child.on('error', () => finish({ status: 'error', message: CHECK_FAILED }));
+    // A check that exits before reading leaves the write to fail; its exit says why.
+    child.stdin.on('error', () => {});
+    child.stdin.end(`${token}\n`);
+    child.on('close', (code) => {
+      // Belt and braces: whatever the check printed, the token is not passed on.
+      const line = (token ? output.split(token).join('[token]') : output).trim().split('\n').at(-1)?.trim().slice(0, 500) ?? '';
+      if (code === 0) finish({ status: 'ok' });
+      else if (code === 3) finish({ status: 'warning', message: line || 'the token is not for this account' });
+      else finish({ status: 'error', message: line || CHECK_FAILED });
+    });
+  });
 }
