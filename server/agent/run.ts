@@ -3,8 +3,8 @@
 // checked, claimed and sent once, and the model is called until it answers,
 // proposes writes that need approval, or reaches a limit.
 import type { Interrupt } from '@ag-ui/core';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import type { Tool } from '@modelcontextprotocol/client';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 import {
   advance,
   newTurn,

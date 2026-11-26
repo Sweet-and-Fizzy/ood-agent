@@ -4,8 +4,8 @@
 // leaves that tool out, as a site that switched it off would, and
 // FAKE_TOOLS_EXIT makes it exit at once, as a helper that cannot start would.
 import { appendFileSync } from 'node:fs';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 
 if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
@@ -40,47 +40,56 @@ function sized(path: string, size: number): string {
   return text.slice(0, size);
 }
 
-const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
-const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
+// One factory serves both eras: serveStdio picks the era from the client's opening message.
+// FAKE_TOOLS_ERA=legacy serves only the 2025 era, as a helper that has not moved to the new protocol would.
+function build(): McpServer {
+  const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
+  const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
 
-server.registerTool(
-  'list_jobs',
-  { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('list_jobs', () => 'job 101 running\njob 102 queued'),
-);
-if (!hidden.includes('cancel_job')) server.registerTool(
-  'cancel_job',
-  { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
-  handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),
-);
-server.registerTool(
-  'unannotated',
-  { description: 'A tool with no hints', inputSchema: { ...common } },
-  handler('unannotated', () => 'ran'),
-);
-server.registerTool(
-  'delete_x',
-  { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('delete_x', () => 'deleted'),
-);
-server.registerTool(
-  'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('read_file', (args) => {
-    const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
-    if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
-    if (typeof args.text === 'string') return args.text + padding;
-    return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
-  }),
-);
+  server.registerTool(
+    'list_jobs',
+    { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('list_jobs', () => 'job 101 running\njob 102 queued'),
+  );
+  if (!hidden.includes('cancel_job')) server.registerTool(
+    'cancel_job',
+    { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
+    handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),
+  );
+  server.registerTool(
+    'unannotated',
+    { description: 'A tool with no hints', inputSchema: { ...common } },
+    handler('unannotated', () => 'ran'),
+  );
+  server.registerTool(
+    'delete_x',
+    { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('delete_x', () => 'deleted'),
+  );
+  server.registerTool(
+    'read_file',
+    { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('read_file', (args) => {
+      const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
+      if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
+      if (typeof args.text === 'string') return args.text + padding;
+      return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
+    }),
+  );
 
-server.registerTool(
-  'list_interactive_apps',
-  { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
-);
+  server.registerTool(
+    'list_interactive_apps',
+    { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
+  );
+  return server;
+}
 
-server.connect(new StdioServerTransport()).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+if (process.env.FAKE_TOOLS_ERA === 'legacy') {
+  build().connect(new StdioServerTransport()).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  serveStdio(build);
+}

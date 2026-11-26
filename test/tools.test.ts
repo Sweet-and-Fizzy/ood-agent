@@ -48,6 +48,37 @@ test('the helper lists tools and runs a read', async () => {
   child.close();
 });
 
+test('the child negotiates the current protocol with a server that offers it', async () => {
+  const { command } = fakeToolsCommand();
+  const child = await ToolChild.start(command, process.env, 10_000);
+  try {
+    assert.equal(child.protocolVersion, '2026-07-28');
+  } finally {
+    child.close();
+  }
+});
+
+test('the child falls back to the 2025 protocol for a server that only offers it', async () => {
+  const { command } = fakeToolsCommand();
+  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_ERA: 'legacy' }, 10_000);
+  try {
+    assert.equal(child.protocolVersion, '2025-11-25');
+    assert.ok((await child.listTools(10_000)).length > 0);
+  } finally {
+    child.close();
+  }
+});
+
+test('close waits for a read in flight, since a v2 server drops requests still in flight', async () => {
+  const { command, log } = fakeToolsCommand();
+  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  const read = child.read('list_jobs', { delay_ms: 300 }, 5000);
+  await waitFor(() => lines(log).some((l) => l.startsWith('received list_jobs')));
+  child.close();
+  const result = await read;
+  assert.match(result.text, /job 101/);
+});
+
 test('a write in flight is never cut off by close, and its child refuses more calls', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);

@@ -1,9 +1,13 @@
 // One ood-api helper process, used by one run. Every call carries its own
 // timeout. A child with a write in flight takes no further calls and is never
-// killed; it is closed by ending its input once the write returns.
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+// killed. Closing ends its input, which a v2 server answers by dropping any
+// request still in flight, so a close waits until every read and write has
+// returned.
+import { Client, type Tool } from '@modelcontextprotocol/client';
 import { ChildTransport } from './transport.js';
+
+/** Replaced with the package version when the bundle is built. */
+declare const AGENT_VERSION: string;
 
 /** A write's SDK timeout: far beyond any write limit, so the SDK never abandons one. */
 export const WRITE_SDK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
@@ -28,18 +32,21 @@ function resultText(content: unknown): string {
 
 export class ToolChild {
   private writing = false;
+  private reads = 0;
   private closed = false;
 
   private constructor(
     private readonly client: Client,
     private readonly transport: ChildTransport,
+    /** The protocol version the child and the agent agreed on, for logs and tests. */
+    readonly protocolVersion: string,
   ) {}
 
   static async start(command: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ToolChild> {
     const transport = new ChildTransport(command, env);
-    const client = new Client({ name: 'ood-agent', version: '0.0.0' });
+    const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
-    return new ToolChild(client, transport);
+    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
   }
 
   get busyWithWrite(): boolean {
@@ -53,12 +60,18 @@ export class ToolChild {
 
   async read(name: string, args: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<ToolResult> {
     if (this.writing) throw new ChildBusy();
-    const result = await this.client.callTool({ name, arguments: args }, undefined, {
-      timeout: timeoutMs,
-      maxTotalTimeout: timeoutMs,
-      ...(signal ? { signal } : {}),
-    });
-    return { isError: result.isError === true, text: resultText(result.content) };
+    this.reads++;
+    try {
+      const result = await this.client.callTool({ name, arguments: args }, {
+        timeout: timeoutMs,
+        maxTotalTimeout: timeoutMs,
+        ...(signal ? { signal } : {}),
+      });
+      return { isError: result.isError === true, text: resultText(result.content) };
+    } finally {
+      this.reads--;
+      this.endIfDone();
+    }
   }
 
   /** Sends a write. No stop signal is passed: a write is never abandoned by the agent. */
@@ -66,21 +79,25 @@ export class ToolChild {
     if (this.writing) throw new ChildBusy();
     this.writing = true;
     try {
-      const result = await this.client.callTool({ name, arguments: args }, undefined, {
+      const result = await this.client.callTool({ name, arguments: args }, {
         timeout: WRITE_SDK_TIMEOUT_MS,
         maxTotalTimeout: WRITE_SDK_TIMEOUT_MS,
       });
       return { isError: result.isError === true, text: resultText(result.content) };
     } finally {
       this.writing = false;
-      if (this.closed) void this.transport.close();
+      this.endIfDone();
     }
   }
 
-  /** Ends the child once any write in flight has returned. */
+  /** Ends the child once any read or write in flight has returned. */
   close(): void {
     this.closed = true;
-    if (!this.writing) void this.transport.close();
+    this.endIfDone();
+  }
+
+  private endIfDone(): void {
+    if (this.closed && !this.writing && this.reads === 0) void this.transport.close();
   }
 
   /** Stops the child at once, for a read past its limit. Refused while a write is in flight. */

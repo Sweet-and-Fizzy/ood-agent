@@ -2,9 +2,7 @@
 // child in its own process group, so a signal meant for the agent does not
 // reach a write in flight, and closing it only ends the child's input.
 import { spawn, type ChildProcess } from 'node:child_process';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
