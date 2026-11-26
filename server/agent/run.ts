@@ -640,6 +640,8 @@ export class Runner {
       stopIfAsked();
 
       const context = new ContextView(this.settings.context, this.ratios.get(id));
+      // Whether the turn's answer stopped at the length limit, which the page announces.
+      let endedCutShort = false;
       for (;;) {
         stopIfAsked();
         if (conversation.turn.steps >= limits.steps_per_turn) {
@@ -659,7 +661,7 @@ export class Runner {
         let view = build();
         let streamed = '';
         let reply: Awaited<ReturnType<ModelClient['reply']>> | undefined;
-        let refused = false;
+        let refusal: ModelError | undefined;
         while (view.ok && !reply) {
           try {
             reply = await this.model.reply(view.messages, modelTools, signal, (piece) => {
@@ -668,12 +670,16 @@ export class Runner {
             });
           } catch (error) {
             // An endpoint that counts more tokens than the estimate refuses
-            // the request; it is built again once with a higher estimate.
+            // the request; it is built again once with a higher estimate,
+            // and sent only if that changed it. The raised estimate is kept
+            // for the conversation once a request made with it succeeds.
             if (error instanceof ModelError && error.tooLong && streamed === '') {
-              const retry = !refused && context.raise();
-              this.remember(id, context.correction);
-              refused = true;
-              view = retry ? build() : { ok: false, tokens: 0, reason: TOO_LONG, fixed: false };
+              const first = refusal === undefined;
+              refusal = error;
+              const refused = JSON.stringify(view.messages);
+              const rebuilt = first && context.raise() ? build() : undefined;
+              if (rebuilt && (!rebuilt.ok || JSON.stringify(rebuilt.messages) !== refused)) view = rebuilt;
+              else view = { ok: false, tokens: 0, reason: TOO_LONG, cause: 'history' };
               continue;
             }
             // What the user already saw is kept, marked as cut short.
@@ -688,9 +694,10 @@ export class Runner {
           }
         }
         if (!view.ok || !reply) {
-          if (!view.ok && view.fixed) {
-            process.stderr.write(`ood-agent: the system prompt, tools and latest message come to about ${view.tokens} tokens, more than context.window_tokens minus context.reply_tokens allows\n`);
+          if (!view.ok && view.cause === 'prompt') {
+            process.stderr.write(`ood-agent: the system prompt and tools come to about ${view.tokens} tokens, more than context.window_tokens minus context.reply_tokens allows\n`);
           }
+          if (refusal) process.stderr.write(`ood-agent: the model refused a request as too long (${refusal.detail ?? refusal.message})\n`);
           await this.say(emitter, view.ok ? TOO_LONG : view.reason, save);
           break;
         }
@@ -715,6 +722,7 @@ export class Runner {
           c.messages.push(assistant);
           c.turn.steps += 1;
         });
+        endedCutShort = cutShort;
         for (const call of calls) emitter.toolCall(call.id, call.name, call.arguments, messageId);
         if (calls.length > 0) await this.checkpoint('calls-saved');
         if (calls.length === 0) break;
@@ -777,7 +785,7 @@ export class Runner {
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
-      emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers });
+      emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
       await this.end(id, emitter, error, input.runId);
     } finally {
@@ -808,7 +816,10 @@ export class Runner {
       if (!(saveError instanceof NotFound)) process.stderr.write(`ood-agent: could not save the end of a run (${(saveError as Error).message})\n`);
     }
     if (stopped) emitter.finished({ type: 'cancelled' });
-    else if (error instanceof ModelError) emitter.error(error.message, `model_${error.kind}`);
+    else if (error instanceof ModelError) {
+      if (error.detail) process.stderr.write(`ood-agent: the model refused a request (${error.detail})\n`);
+      emitter.error(error.message, `model_${error.kind}`);
+    }
     else {
       process.stderr.write(`ood-agent: run failed: ${(error as Error).stack ?? String(error)}\n`);
       emitter.error('The assistant hit an internal error. Nothing further was changed.', 'internal');

@@ -60,6 +60,7 @@ const STRINGS = {
   thinking: 'Working on an answer',
   answering_elsewhere: 'Still writing an answer. It will appear here when it is done.',
   answer_complete: 'Answer: %{text}',
+  answer_cut_short: 'Answer, cut short at the length limit: %{text}',
   starters: 'Suggested questions',
   tools_unavailable: 'Tools are unavailable at this site, so the assistant cannot see your jobs or files.',
   approval_kicker: 'Needs your confirmation',

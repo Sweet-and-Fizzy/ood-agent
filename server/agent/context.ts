@@ -15,11 +15,14 @@
 import type { Conversation } from '../../shared/conversation.js';
 import type { ChatMessage, ModelTool } from '../model/client.js';
 import type { ContextSettings } from '../settings.js';
+import { NOTE_PREFIX } from './history.js';
 
 export const OUT_OF_DATE = '[Result from an earlier turn, so it may be out of date.]';
 
 export const TOO_LONG =
   'I stopped here because this conversation has grown too long for the model to read, even with earlier tool results set aside. Start a new conversation to carry on.';
+
+export const MESSAGE_TOO_LONG = "Your message is too long for the model's context. Shorten it, or send it in parts.";
 
 export const PROMPT_TOO_LARGE =
   "This request can't fit the model's context even without earlier messages; the site's prompt or tools may be too large for this model.";
@@ -174,8 +177,11 @@ function contentBytes(message: ChatMessage): number {
 
 export type View =
   | { ok: true; messages: ChatMessage[]; tokens: number }
-  /** `fixed` when the prompt, tools and latest message alone are too large, which is the site's to fix. */
-  | { ok: false; tokens: number; reason: string; fixed: boolean };
+  /**
+   * Why the request cannot fit: the site's prompt and tools alone, which
+   * only the settings can fix; the user's latest message; or the history.
+   */
+  | { ok: false; tokens: number; reason: string; cause: 'prompt' | 'message' | 'history' };
 
 /**
  * Fits a conversation's requests to the model's context. The endpoint's
@@ -218,18 +224,20 @@ export class ContextView {
 
   /** The model's view of `messages`, a history built by modelHistory, with `info` from resultInfo. */
   build(messages: ChatMessage[], info: Map<string, ResultInfo>, tools: ModelTool[]): View {
-    const { window_tokens, reply_tokens, clear_after_tokens, keep_results, step_tokens, chars_per_token } = this.settings;
+    const { window_tokens, reply_tokens, clear_after_tokens, keep_results, step_tokens, bytes_per_token } = this.settings;
     const room = window_tokens - reply_tokens;
     const ranged = new Map(tools.map((t) => [t.name, Object.keys((t.parameters.properties as object | undefined) ?? {}).some((k) => RANGE_ARGUMENT.test(k))]));
     const toolBytes = tools.length > 0 ? bytes(JSON.stringify(tools)) : 0;
-    const bytesFor = (tokens: number): number => Math.floor((tokens * chars_per_token) / this.ratio);
+    const bytesFor = (tokens: number): number => Math.floor((tokens * bytes_per_token) / this.ratio);
 
-    // The part no clearing can shrink: the prompt, the tools and the latest message.
+    // The part no clearing can shrink: the prompt, the tools and the user's latest message.
     const system = messages.find((m) => m.role === 'system');
-    const lastUser = [...messages].reverse().find((m) => m.role === 'user');
-    const minimalBytes = (system ? contentBytes(system) : 0) + (lastUser ? contentBytes(lastUser) : 0) + toolBytes;
-    const minimal = Math.ceil((Math.ceil(minimalBytes / chars_per_token) + MESSAGE_TOKENS * 2) * this.ratio);
-    if (minimal > room) return { ok: false, tokens: minimal, reason: PROMPT_TOO_LARGE, fixed: true };
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user' && !(typeof m.content === 'string' && m.content.startsWith(NOTE_PREFIX)));
+    const tokensOf = (count: number, messageCount: number): number => Math.ceil((Math.ceil(count / bytes_per_token) + MESSAGE_TOKENS * messageCount) * this.ratio);
+    const prompt = tokensOf((system ? contentBytes(system) : 0) + toolBytes, 1);
+    if (prompt > room) return { ok: false, tokens: prompt, reason: PROMPT_TOO_LARGE, cause: 'prompt' };
+    const minimal = tokensOf((system ? contentBytes(system) : 0) + toolBytes + (lastUser ? contentBytes(lastUser) : 0), 2);
+    if (minimal > room) return { ok: false, tokens: minimal, reason: MESSAGE_TOO_LONG, cause: 'message' };
 
     const results: Result[] = [];
     let step = -1;
@@ -247,7 +255,7 @@ export class ContextView {
     const fixed = messages.reduce((sum, m, at) => sum + (counted.has(at) ? 0 : contentBytes(m)), 0) + toolBytes;
     const rendered = new Map(results.map((r) => [r, bytes(render(r))]));
     let bodies = [...rendered.values()].reduce((a, b) => a + b, 0);
-    const raw = (): number => Math.ceil((fixed + bodies) / chars_per_token) + MESSAGE_TOKENS * messages.length;
+    const raw = (): number => Math.ceil((fixed + bodies) / bytes_per_token) + MESSAGE_TOKENS * messages.length;
     const estimate = (): number => Math.ceil(raw() * this.ratio);
     const set = (r: Result, state: Result['state'], kept = r.kept): void => {
       r.state = state;
@@ -299,12 +307,12 @@ export class ContextView {
     for (const r of reads) {
       if (estimate() <= room) break;
       if (r.state === 'cleared') continue;
-      const excess = bytesFor(estimate() - room) + Math.ceil(chars_per_token);
+      const excess = bytesFor(estimate() - room) + Math.ceil(bytes_per_token);
       cutTo(r, Math.max(MIN_KEPT_BYTES + cutOverhead(r), rendered.get(r)! - excess));
     }
 
     this.lastRaw = raw();
-    if (estimate() > room) return { ok: false, tokens: estimate(), reason: TOO_LONG, fixed: false };
+    if (estimate() > room) return { ok: false, tokens: estimate(), reason: TOO_LONG, cause: 'history' };
     const out = messages.slice();
     for (const r of results) {
       const content = render(r);

@@ -23,7 +23,7 @@ export interface Limits {
 export interface ContextSettings {
   /** The model's context size, in tokens. */
   window_tokens: number;
-  /** Room kept for the reply when estimating. */
+  /** Room kept for the reply when estimating. Unset, a quarter of window_tokens, at most 8192. */
   reply_tokens: number;
   /** Set only when the site sets reply_tokens, and then sent as each request's max_tokens. */
   max_tokens?: number;
@@ -34,7 +34,7 @@ export interface ContextSettings {
   /** The budget shared by the results of one step's reads. Unset, it scales with window_tokens. */
   step_tokens: number;
   /** UTF-8 bytes counted as one token when estimating; at least 1, and may be a decimal. */
-  chars_per_token: number;
+  bytes_per_token: number;
 }
 
 export interface Theme {
@@ -80,7 +80,7 @@ const DEFAULT_CONTEXT: ContextSettings = {
   clear_after_tokens: 45000,
   keep_results: 4,
   step_tokens: 70000,
-  chars_per_token: 3,
+  bytes_per_token: 3,
 };
 
 const KNOWN: Record<string, readonly string[] | null> = {
@@ -153,16 +153,16 @@ function contextSettings(raw: Record<string, unknown>): ContextSettings {
   // The thresholds keep the defaults' proportions of the window unless set.
   const scaled = (key: 'clear_after_tokens' | 'step_tokens'): number =>
     positive(raw[key], `context.${key}`, Math.round((window * DEFAULT_CONTEXT[key]) / DEFAULT_CONTEXT.window_tokens));
-  const perToken = raw.chars_per_token ?? DEFAULT_CONTEXT.chars_per_token;
-  if (typeof perToken !== 'number' || !Number.isFinite(perToken) || perToken < 1) fail('context.chars_per_token must be a number of at least 1');
+  const perToken = raw.bytes_per_token ?? DEFAULT_CONTEXT.bytes_per_token;
+  if (typeof perToken !== 'number' || !Number.isFinite(perToken) || perToken < 1) fail('context.bytes_per_token must be a number of at least 1');
   return {
     window_tokens: window,
-    reply_tokens: positive(raw.reply_tokens, 'context.reply_tokens', DEFAULT_CONTEXT.reply_tokens),
+    reply_tokens: positive(raw.reply_tokens, 'context.reply_tokens', Math.min(DEFAULT_CONTEXT.reply_tokens, Math.floor(window / 4))),
     ...(raw.reply_tokens === undefined ? {} : { max_tokens: raw.reply_tokens as number }),
     clear_after_tokens: scaled('clear_after_tokens'),
     keep_results: positive(raw.keep_results, 'context.keep_results', DEFAULT_CONTEXT.keep_results),
     step_tokens: scaled('step_tokens'),
-    chars_per_token: perToken,
+    bytes_per_token: perToken,
   };
 }
 

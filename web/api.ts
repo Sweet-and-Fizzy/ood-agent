@@ -126,7 +126,8 @@ export interface AgEvent {
   messages?: Message[];
   message?: string;
   outcome?: { type: 'success' | 'cancelled' | 'interrupt'; interrupts?: Interrupt[] };
-  result?: { answers?: { interruptId: string; state: string; outcome?: string }[] };
+  /** `cutShort` when the turn's answer stopped at the model's length limit. */
+  result?: { answers?: { interruptId: string; state: string; outcome?: string }[]; cutShort?: boolean };
 }
 
 export class ApiError extends Error {

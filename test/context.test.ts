@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Conversation } from '../shared/conversation.js';
-import { ContextView, OUT_OF_DATE, PROMPT_TOO_LARGE, TOO_LONG, resultInfo, shortArguments, type ResultInfo } from '../server/agent/context.js';
+import { ContextView, MESSAGE_TOO_LONG, OUT_OF_DATE, PROMPT_TOO_LARGE, TOO_LONG, resultInfo, shortArguments, type ResultInfo } from '../server/agent/context.js';
 import { exportMarkdown } from '../server/agent/export.js';
-import { WAITING, aguiMessages } from '../server/agent/history.js';
+import { NOTE_PREFIX, WAITING, aguiMessages } from '../server/agent/history.js';
 import { OUT_OF_ROOM } from '../server/agent/run.js';
 import type { ChatMessage } from '../server/model/client.js';
 import { interpret, type ContextSettings } from '../server/settings.js';
@@ -170,7 +170,7 @@ test('sizes count UTF-8 bytes, so 120,000 CJK characters are cut to the budget, 
   const sent = contents(view.messages)[0]!;
   assert.match(sent, CUT);
   assert.ok(wellFormed(sent));
-  assert.ok(bytes(sent) <= context.step_tokens * context.chars_per_token, 'within the step budget');
+  assert.ok(bytes(sent) <= context.step_tokens * context.bytes_per_token, 'within the step budget');
   assert.ok(view.tokens <= context.window_tokens - context.reply_tokens);
 
   const emoji = history([{ sizes: ['😀'.repeat(50_000)], current: true }]);
@@ -201,17 +201,24 @@ test('a reported prompt size corrects later estimates, within bounds, and a refu
   assert.equal(new ContextView(settings(), 2).correction, 2, 'a view starts from the conversation\'s correction');
 });
 
-test('a request whose fixed part cannot fit says so, apart from one whose history cannot', () => {
+test('a request that cannot fit names the cause: the prompt and tools, the user\'s message, or the history', () => {
   const small = settings({ window_tokens: 16000, reply_tokens: 4000, clear_after_tokens: 6000, step_tokens: 8000 });
-  const big: ChatMessage[] = [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'x'.repeat(60000) }];
-  const fixed = new ContextView(small).build(big, new Map(), []);
-  assert.deepEqual([fixed.ok, (fixed as { reason: string }).reason, (fixed as { fixed: boolean }).fixed], [false, PROMPT_TOO_LARGE, true]);
+  const cause = (view: ReturnType<ContextView['build']>) => (view.ok ? 'fits' : [view.reason, view.cause]);
+
+  const prompt: ChatMessage[] = [{ role: 'system', content: 'p'.repeat(60000) }, { role: 'user', content: 'hi' }];
+  assert.deepEqual(cause(new ContextView(small).build(prompt, new Map(), [])), [PROMPT_TOO_LARGE, 'prompt']);
+  const tools = [{ name: 'huge', description: 't'.repeat(60000), parameters: { type: 'object' } }];
+  assert.deepEqual(cause(new ContextView(small).build([{ role: 'system', content: 'p' }, { role: 'user', content: 'hi' }], new Map(), tools)), [PROMPT_TOO_LARGE, 'prompt']);
+
+  const pasted: ChatMessage[] = [{ role: 'system', content: 'prompt' }, { role: 'user', content: 'x'.repeat(60000) }];
+  assert.deepEqual(cause(new ContextView(small).build(pasted, new Map(), [])), [MESSAGE_TOO_LONG, 'message']);
+  const noted: ChatMessage[] = [...pasted, { role: 'user', content: `${NOTE_PREFIX} a change was made.` }];
+  assert.deepEqual(cause(new ContextView(small).build(noted, new Map(), [])), [MESSAGE_TOO_LONG, 'message'], 'a note after it is not the user\'s message');
 
   const long: ChatMessage[] = [{ role: 'system', content: 'prompt' }];
   for (let i = 0; i < 10; i++) long.push({ role: 'user', content: 'y'.repeat(6000) }, { role: 'assistant', content: 'ok' });
   long.push({ role: 'user', content: 'and now?' });
-  const history = new ContextView(small).build(long, new Map(), []);
-  assert.deepEqual([history.ok, (history as { reason: string }).reason, (history as { fixed: boolean }).fixed], [false, TOO_LONG, false]);
+  assert.deepEqual(cause(new ContextView(small).build(long, new Map(), [])), [TOO_LONG, 'history']);
 });
 
 test('to fit, this turn\'s earlier steps are set aside, and its latest step is cut instead', () => {
@@ -301,30 +308,52 @@ test('earlier-turn reads are marked as possibly out of date, errors from tools i
   await h.close();
 });
 
-test('a request whose fixed part is too large stops the turn with that reason, logs it, and calls no model', async () => {
-  const h = await harness({ context: { window_tokens: 8000, reply_tokens: 1000, clear_after_tokens: 3000, step_tokens: 3000 } });
+/** Runs `body` with stderr captured, returning what was written. */
+async function stderrOf(body: () => Promise<void>): Promise<string> {
   const logged: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: string) => (logged.push(String(chunk)), true)) as typeof process.stderr.write;
-  let events;
   try {
-    events = await h.say('x'.repeat(30000));
+    await body();
   } finally {
     process.stderr.write = write;
   }
+  return logged.join('');
+}
+
+test('a site prompt and tools too large for the model stop the turn with that reason, logged for the operator', async () => {
+  const h = await harness({ context: { window_tokens: 1000, reply_tokens: 200 } });
+  let events: Awaited<ReturnType<typeof h.say>> = [];
+  const logged = await stderrOf(async () => {
+    events = await h.say('hello');
+  });
   assert.equal(text(events), PROMPT_TOO_LARGE);
   assert.deepEqual(finished(events).outcome, { type: 'success' });
   assert.equal(h.model.received.length, 0, 'nothing was sent');
   assert.equal(h.store.read(h.conversation()).messages.at(-1)!.content, PROMPT_TOO_LARGE, 'the reason is saved');
-  assert.ok(logged.some((line) => /system prompt, tools and latest message/.test(line)), 'the operator is told');
+  assert.match(logged, /the system prompt and tools come to about \d+ tokens/, 'the operator is told');
   await h.close();
 });
+
+test('a pasted message too long for the model is answered as such, and calls no model', async () => {
+  const h = await harness({ context: { window_tokens: 8000, reply_tokens: 1000, clear_after_tokens: 3000, step_tokens: 3000 } });
+  let events: Awaited<ReturnType<typeof h.say>> = [];
+  const logged = await stderrOf(async () => {
+    events = await h.say('x'.repeat(30000));
+  });
+  assert.equal(text(events), MESSAGE_TOO_LONG);
+  assert.equal(h.model.received.length, 0);
+  assert.ok(!/system prompt/.test(logged), 'nothing for the operator to fix');
+  await h.close();
+});
+
+const refusedTooLong = { status: 400, error: "This model's maximum context length is 8192 tokens. However, you requested 9500 tokens." };
 
 test('a refusal as too long for the context is built again with a higher estimate and sent once more', async () => {
   const h = await harness({ context: { window_tokens: 9000, reply_tokens: 1000, clear_after_tokens: 7000, step_tokens: 7000, keep_results: 1 } });
   h.model.push({ toolCalls: [read('/a/1', 6000), read('/a/2', 6000)] }, { text: 'Read.' });
   await h.say('read both');
-  h.model.push({ status: 400, error: "This model's maximum context length is 8192 tokens. However, you requested 9500 tokens." }, { text: 'Answered.' });
+  h.model.push(refusedTooLong, { text: 'Answered.' });
   const events = await h.say('what do they say?');
   assert.equal(text(events), 'Answered.');
   assert.equal(h.model.received.length, 4);
@@ -333,14 +362,32 @@ test('a refusal as too long for the context is built again with a higher estimat
   await h.close();
 });
 
-test('a second refusal as too long stops the turn with the reason', async () => {
+test('a second refusal stops the turn, the endpoint\'s words are logged, and the raised estimate is not kept', async () => {
+  const h = await harness({ context: { window_tokens: 9000, reply_tokens: 1000, clear_after_tokens: 7000, step_tokens: 7000, keep_results: 1 } });
+  h.model.push({ toolCalls: [read('/a/1', 6000), read('/a/2', 6000)] }, { text: 'Read.' });
+  await h.say('read both');
+  h.model.push(refusedTooLong, refusedTooLong);
+  let events: Awaited<ReturnType<typeof h.say>> = [];
+  const logged = await stderrOf(async () => {
+    events = await h.say('what do they say?');
+  });
+  assert.equal(text(events), TOO_LONG);
+  assert.equal(h.model.received.length, 4, 'the changed request was sent once more, then the turn stopped');
+  assert.equal(h.store.read(h.conversation()).messages.at(-1)!.content, TOO_LONG);
+  assert.match(logged, /maximum context length is 8192 tokens/);
+
+  h.model.push({ text: 'Fine.' });
+  await h.say('try once more');
+  assert.equal(byPath(h.model.received[4]!.messages).get('/a/1'), `${OUT_OF_DATE}\n${sized('/a/1', 6000)}`, 'the next turn starts from the last estimate that worked');
+  await h.close();
+});
+
+test('a refused request that would be built again the same is not sent again', async () => {
   const h = await harness();
-  const tooLong = { status: 400, error: 'Input is too long: maximum context length exceeded' };
-  h.model.push(tooLong, tooLong);
+  h.model.push(refusedTooLong, { text: 'never sent' });
   const events = await h.say('hello');
   assert.equal(text(events), TOO_LONG);
-  assert.equal(h.model.received.length, 2, 'sent twice, then stopped');
-  assert.equal(h.store.read(h.conversation()).messages.at(-1)!.content, TOO_LONG);
+  assert.equal(h.model.received.length, 1, 'sent once');
   await h.close();
 });
 
@@ -360,17 +407,18 @@ test('a reported prompt size carries over to the conversation\'s next turn', asy
 test('a reply cut off by the length limit is saved as cut short, and one with no text says it ran out of room', async () => {
   const h = await harness();
   h.model.push({ text: 'The first part', finish: 'length' });
-  await h.say('explain');
+  assert.equal(finished(await h.say('explain')).result.cutShort, true, 'the page is told the answer was cut short');
   const saved = h.store.read(h.conversation()).messages.at(-1)!;
   assert.deepEqual([saved.content, saved.role === 'assistant' && saved.incomplete], ['The first part', 'length']);
 
   h.model.push({ think: 'a very long chain of thought', finish: 'length' }, { text: 'ok' });
   const events = await h.say('again');
   assert.equal(text(events), OUT_OF_ROOM);
+  assert.equal(finished(events).result.cutShort, true);
   const empty = h.store.read(h.conversation()).messages.at(-1)!;
   assert.deepEqual([empty.content, empty.role === 'assistant' && empty.incomplete], [OUT_OF_ROOM, 'length']);
 
-  await h.say('and then?');
+  assert.equal(finished(await h.say('and then?')).result.cutShort, undefined, 'a whole answer is not flagged');
   const told = h.model.received.at(-1)!.messages.find((m) => m.role === 'assistant' && String(m.content).startsWith('The first part'));
   assert.match(String(told!.content), /\[This answer was cut short before it finished\.\]$/);
   await h.close();

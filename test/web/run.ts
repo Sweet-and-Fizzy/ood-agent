@@ -361,6 +361,23 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await idle(page);
   });
 
+  await section('cut short', async () => {
+    await shadow(page, `(root) => {
+      const live = window.__cutLive = [];
+      new MutationObserver(() => {
+        const text = root.querySelector('.live').textContent;
+        if (!live.includes(text)) live.push(text);
+      }).observe(root, { subtree: true, childList: true, characterData: true });
+    }`);
+    h.model.push({ text: 'The first half of a long answer', finish: 'length' });
+    await ask(page, 'write a lot');
+    await page.locator('.msg-assistant', { hasText: 'The first half' }).waitFor();
+    await idle(page);
+    const live = await page.evaluate(() => (window as unknown as { __cutLive: string[] }).__cutLive);
+    check('live region: a cut-short answer is announced as cut short', live.some((l) => l.startsWith('Answer, cut short at the length limit: The first half')) && !live.some((l) => l.startsWith('Answer: The first half')), live.join(' | '));
+    check('cut short: the thread says it reached the length limit', ((await page.locator('.msg-assistant', { hasText: 'The first half' }).locator('.stopped').textContent()) ?? '').includes('reached the length limit'));
+  });
+
   await section('stop', async () => {
     h.model.push({ text: 'Thinking about it at some length', hang: true });
     await ask(page, 'take your time');
@@ -371,7 +388,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await idle(page);
     check('stop: cancel endpoint called for the active run', state.posts.some((p) => /\/runs\/[^/]+\/cancel$/.test(p.url)));
-    check('stop: the thread says the answer was stopped and Send returns', (await page.locator('.stopped').count()) === 1 && (await page.locator('.send').isVisible()));
+    check('stop: the thread says the answer was stopped and Send returns', (await page.locator('.stopped', { hasText: 'Stopped before' }).count()) === 1 && (await page.locator('.send').isVisible()));
     check('stop: focus moved from Stop to the input', (await focused(page))?.tag === 'textarea');
     check('stop: no error shown', (await page.locator('.error[role="alert"]').count()) === 0);
     const partial = page.locator('.msg-assistant', { hasText: 'Thinking about it at some length' });

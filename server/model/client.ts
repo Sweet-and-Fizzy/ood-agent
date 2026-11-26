@@ -38,13 +38,27 @@ export class ModelError extends Error {
     message: string,
     /** The endpoint refused the request as too long for the model's context. */
     readonly tooLong = false,
+    /** The endpoint's own words, on one line and clipped, for the operator's log. */
+    readonly detail?: string,
   ) {
     super(message);
   }
 }
 
-/** How endpoints word a refusal of a prompt longer than the model's context. */
-const TOO_LONG = /context.?length|maximum context|context window|tokens/i;
+/**
+ * How endpoints word a refusal of a prompt longer than the model's context,
+ * such as "maximum context length is 8192 tokens" or "prompt is too long:
+ * 210000 tokens > 200000 maximum". A complaint about max_tokens or a
+ * malformed message is not one, even when it mentions tokens.
+ */
+const TOO_LONG = /context[ _-]?length|maximum context|context window|prompt is too long|\d[\d,]*\s*tokens\b[^.]*\b(context|maximum)\b|\b(context|maximum)\b[^.]*\d[\d,]*\s*tokens\b/i;
+const DETAIL_CHARS = 300;
+
+/** An endpoint's error message on one line, at most DETAIL_CHARS long. */
+function detailOf(message: string): string {
+  const line = message.replace(/\s+/g, ' ').trim();
+  return line.length > DETAIL_CHARS ? `${line.slice(0, DETAIL_CHARS)}…` : line;
+}
 /** How endpoints word a refusal of the usage request. */
 const USAGE_REFUSED = /stream_options|include_usage/i;
 
@@ -90,7 +104,7 @@ export class ModelClient {
       if (limit.aborted) return new ModelError('timeout', `the model did not finish within ${this.options.timeoutMs / 1000} s`);
       if (error instanceof APIError && error.status !== undefined) {
         const tooLong = (error.status === 400 || error.status === 413 || error.status === 422) && TOO_LONG.test(error.message);
-        return new ModelError('failed', `the model endpoint answered ${error.status}${tooLong ? ': the request is too long for the model' : ''}`, tooLong);
+        return new ModelError('failed', `the model endpoint answered ${error.status}${tooLong ? ': the request is too long for the model' : ''}`, tooLong, detailOf(error.message));
       }
       return new ModelError('failed', `the model endpoint could not be reached (${(error as Error).message})`);
     };

@@ -145,3 +145,37 @@ test('a refusal as too long for the context is reported as such', async () => {
   assert.equal(model.received.length, 1);
   await model.close();
 });
+
+test('only a refusal about the prompt or context length counts as too long, and the endpoint\'s words are kept on one line', async () => {
+  const model = await startFakeModel();
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  const refusal = async (error: string): Promise<ModelError> => {
+    model.push({ status: 400, error });
+    try {
+      await client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+    } catch (e) {
+      return e as ModelError;
+    }
+    throw new Error('the request did not fail');
+  };
+  const tooLong = [
+    "This model's maximum context length is 32768 tokens. However, your messages resulted in 40000 tokens.",
+    'Input is too long: context length exceeded',
+    'prompt is too long: 210000 tokens > 200000 maximum',
+    'The request exceeds the context window of this model',
+    'Requested 40000 tokens, but the maximum is 32768',
+  ];
+  for (const error of tooLong) assert.equal((await refusal(error)).tooLong, true, error);
+  const other = [
+    'max_tokens is too large: 10000. This model supports at most 4096 completion tokens, whereas you provided 10000.',
+    "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
+    'max_tokens must be at least 1, got 0.',
+    "Invalid 'messages[2].tool_calls': each tool call needs an id; 3 tokens could not be parsed.",
+  ];
+  for (const error of other) assert.equal((await refusal(error)).tooLong, false, error);
+
+  const long = await refusal(`first line\nsecond line ${'z'.repeat(1000)}`);
+  assert.ok(long.detail!.startsWith('400 first line second line z'));
+  assert.ok(!long.detail!.includes('\n') && long.detail!.length <= 301);
+  await model.close();
+});
