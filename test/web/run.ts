@@ -124,7 +124,7 @@ async function serve(h: Harness): Promise<{ server: Server; url: string }> {
   const app = createApp({
     base: BASE_PATH,
     publicDir: join(ROOT, 'public'),
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
   });
   // A stand-in for Dashboard pages on the same origin, with the Dashboard's
   // CSP, Bootstrap's variables and the site's loader from dashboard/.

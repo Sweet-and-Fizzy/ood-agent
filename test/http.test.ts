@@ -16,7 +16,7 @@ async function serve(h: Harness, heartbeatMs?: number): Promise<{ url: string; o
   const app = createApp({
     base: BASE,
     publicDir: '/nonexistent',
-    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild },
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
     ...(heartbeatMs ? { heartbeatMs } : {}),
   });
   const server = createServer(app);

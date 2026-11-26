@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
-import { Refusal, readRunInput, regenerateRefusal, type Runner } from '../agent/run.js';
+import { Refusal, readRunInput, regenerateRefusal, type Runner, type StartServer } from '../agent/run.js';
+import type { Connections } from '../connect.js';
 import type { Settings } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
@@ -33,7 +34,7 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PROBE_TTL_MS = 60_000;
 
 export type AppState =
-  | { enabled: true; settings: Settings; store: Store; runner: Runner; probe: () => Promise<ToolChild> }
+  | { enabled: true; settings: Settings; store: Store; runner: Runner; connections: Connections; probe: StartServer }
   | { enabled: false; reason: string };
 
 export interface AppOptions {
@@ -190,7 +191,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const result = (async () => {
       let child: ToolChild | undefined;
       try {
-        child = await state.probe();
+        child = await state.probe('');
         return (await child.listTools(state.settings.limits.read_seconds * 1000)).length > 0;
       } catch {
         return false;

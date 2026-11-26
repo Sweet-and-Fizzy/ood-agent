@@ -8,7 +8,8 @@ import { EventType, type BaseEvent } from '@ag-ui/core';
 import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { Emitter } from '../../server/agent/emitter.js';
-import { Runner, readRunInput } from '../../server/agent/run.js';
+import { Runner, readRunInput, type StartServer } from '../../server/agent/run.js';
+import { Connections, serverEnv } from '../../server/connect.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret, type Settings } from '../../server/settings.js';
 import { Store } from '../../server/store/conversations.js';
@@ -24,6 +25,9 @@ export interface Harness {
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
   startChild: (env?: Record<string, string>) => Promise<ToolChild>;
+  /** Starts ood-api's fake for `''`, or one of the settings' `servers`, as main.ts does. */
+  startServer: StartServer;
+  connections: Connections;
   log: string;
   calls(): string[];
   conversation(): string;
@@ -54,7 +58,17 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
   const startChild = async (env: Record<string, string> = {}): Promise<ToolChild> => {
-    const child = await ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
+    const child = await ToolChild.start(command, [], { ...toolEnv, ...env }, 10_000);
+    children.add(child);
+    return child;
+  };
+  const connections = new Connections();
+  const startServer: StartServer = async (name, env = {}) => {
+    if (name === '') return startChild(env);
+    const server = settings.servers[name];
+    if (!server) throw new Error(`there is no tool server ${name}`);
+    const token = server.connect ? connections.get(server.connect.kind) : undefined;
+    const child = await ToolChild.start(server.command, server.args, serverEnv(server, process.env, env), 10_000, token);
     children.add(child);
     return child;
   };
@@ -62,7 +76,8 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
-    startChild,
+    startServer,
+    servers: ['', ...Object.keys(settings.servers)],
     ...(now ? { now } : {}),
   });
   const id = store.create().id;
@@ -83,6 +98,8 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     settings,
     toolEnv,
     startChild,
+    startServer,
+    connections,
     log,
     calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     conversation: () => id,

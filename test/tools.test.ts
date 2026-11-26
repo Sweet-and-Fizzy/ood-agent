@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
@@ -39,7 +40,7 @@ test('read_file is held to 1 MiB', () => {
 
 test('the helper lists tools and runs a read', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   try {
     const names = (await child.listTools(5000)).map((t) => t.name).sort();
     assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
@@ -53,7 +54,7 @@ test('the helper lists tools and runs a read', async () => {
 
 test('the child negotiates the current protocol with a server that offers it', async () => {
   const { command } = fakeToolsCommand();
-  const child = await ToolChild.start(command, process.env, 10_000);
+  const child = await ToolChild.start(command, [], process.env, 10_000);
   try {
     assert.equal(child.protocolVersion, '2026-07-28');
   } finally {
@@ -63,7 +64,7 @@ test('the child negotiates the current protocol with a server that offers it', a
 
 test('the child falls back to the 2025 protocol for a server that only offers it', async () => {
   const { command } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_ERA: 'legacy' }, 10_000);
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_ERA: 'legacy' }, 10_000);
   try {
     assert.equal(child.protocolVersion, '2025-11-25');
     assert.ok((await child.listTools(10_000)).length > 0);
@@ -74,7 +75,7 @@ test('the child falls back to the 2025 protocol for a server that only offers it
 
 test('close waits for a read in flight, since a v2 server drops requests still in flight', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   try {
     const read = child.read('list_jobs', { delay_ms: 300 }, 5000);
     await waitFor(() => lines(log).some((l) => l.startsWith('received list_jobs')));
@@ -88,7 +89,7 @@ test('close waits for a read in flight, since a v2 server drops requests still i
 
 test('a write in flight is never cut off by close, and its child refuses more calls', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   try {
     const write = child.write('cancel_job', { job_id: '7', delay_ms: 500 });
     await waitFor(() => lines(log).includes('received cancel_job {"job_id":"7","delay_ms":500}'));
@@ -105,10 +106,52 @@ test('a write in flight is never cut off by close, and its child refuses more ca
 
 test('a read past its limit fails, and the child can then be stopped', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   try {
     await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
   } finally {
     child.kill();
+  }
+});
+
+test('the child is started with the arguments it is given', async () => {
+  const { command, log } = fakeToolsCommand();
+  const argvLog = join(log, '..', 'argv.log');
+  const child = await ToolChild.start(command, ['serve', '--flag'], { ...process.env, FAKE_TOOLS_ARGV_LOG: argvLog }, 10_000);
+  try {
+    assert.deepEqual(JSON.parse(readFileSync(argvLog, 'utf8')), ['serve', '--flag']);
+  } finally {
+    child.close();
+  }
+});
+
+test('a token reaches the child on descriptor 3, never in its arguments or environment', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const dir = join(log, '..');
+  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_ENV_LOG: join(dir, 'env.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
+  const child = await ToolChild.start(command, ['serve'], { ...process.env, ...logs }, 10_000, 't0k');
+  try {
+    assert.equal(readFileSync(logs.FAKE_TOOLS_TOKEN_LOG, 'utf8'), 'token=t0k\n');
+    const argv = JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[];
+    assert.deepEqual(argv.slice(-2), ['--token-fd', '3']);
+    assert.ok(!argv.some((a) => a.includes('t0k')));
+    assert.ok(!readFileSync(logs.FAKE_TOOLS_ENV_LOG, 'utf8').includes('t0k'));
+    const names = (await child.listTools(5000)).map((t) => t.name).sort();
+    assert.deepEqual(names, ['describe_xdmod', 'find_my_job']);
+  } finally {
+    child.close();
+  }
+});
+
+test('a child started without a token is given no token descriptor', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const dir = join(log, '..');
+  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
+  const child = await ToolChild.start(command, ['serve'], { ...process.env, ...logs }, 10_000);
+  try {
+    assert.ok(!(JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[]).includes('--token-fd'));
+    assert.ok(!existsSync(logs.FAKE_TOOLS_TOKEN_LOG));
+  } finally {
+    child.close();
   }
 });

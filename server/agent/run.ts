@@ -78,6 +78,12 @@ export interface Admitted {
 /** Starts a tool helper; `env` is added to the agent's own environment. */
 export type StartChild = (env?: Record<string, string>) => Promise<ToolChild>;
 
+/**
+ * Starts the named tool server's child: `''` is ood-api, any other name one
+ * of the site's `servers`. `env` holds the run's own variables, such as TZ.
+ */
+export type StartServer = (name: string, env?: Record<string, string>) => Promise<ToolChild>;
+
 const MAX_MESSAGE_CHARS = 32_000;
 const RUN_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 const RESPONSE_SCHEMA = {
@@ -383,7 +389,9 @@ export interface RunnerOptions {
   settings: Settings;
   store: Store;
   model: Pick<ModelClient, 'reply'>;
-  startChild: StartChild;
+  startServer: StartServer;
+  /** The tool servers a run may start: `''` (ood-api) and the site's `servers`. */
+  servers: string[];
   now?: () => number;
   /**
    * Called at fixed points of a run, for tests that stop the process there:
@@ -396,7 +404,8 @@ export class Runner {
   private readonly settings: Settings;
   private readonly store: Store;
   private readonly model: Pick<ModelClient, 'reply'>;
-  private readonly startChild: StartChild;
+  private readonly startServer: StartServer;
+  private readonly servers: string[];
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
@@ -412,7 +421,8 @@ export class Runner {
     this.settings = options.settings;
     this.store = options.store;
     this.model = options.model;
-    this.startChild = options.startChild;
+    this.startServer = options.startServer;
+    this.servers = options.servers;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
     this.injection = this.settings.approvals.injection_check
@@ -607,7 +617,7 @@ export class Runner {
     const limits = this.settings.limits;
     // The helper runs in the user's time zone, so the times it reports are
     // already the user's.
-    const tools = new RunTools(this.startChild, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
+    const tools = new RunTools((env) => this.startServer('', env), input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {

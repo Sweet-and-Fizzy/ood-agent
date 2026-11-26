@@ -42,8 +42,9 @@ export class ToolChild {
     readonly protocolVersion: string,
   ) {}
 
-  static async start(command: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<ToolChild> {
-    const transport = new ChildTransport(command, env);
+  /** With a token, the child is given it on descriptor 3 (`--token-fd 3`), never in its arguments or environment. */
+  static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string): Promise<ToolChild> {
+    const transport = new ChildTransport(command, args, env, undefined, token);
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
     return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');

@@ -3,7 +3,8 @@
 // and the reason goes to the log.
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Runner, SHUTDOWN } from './agent/run.js';
+import { Runner, SHUTDOWN, type StartServer } from './agent/run.js';
+import { Connections, serverEnv } from './connect.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
@@ -22,21 +23,25 @@ function state(): AppState {
   }
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
-  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> =>
-    ToolChild.start(settings.ood_api.command, { ...process.env, ...env }, settings.limits.read_seconds * 1000);
+  const connections = new Connections();
+  const timeoutMs = settings.limits.read_seconds * 1000;
+  // ood-api keeps the agent's whole environment. Any other server gets only
+  // the names in serverEnv, and its token, read now, on descriptor 3.
+  const startServer: StartServer = async (name, env = {}) => {
+    if (name === '') return ToolChild.start(settings.ood_api.command, [], { ...process.env, ...env }, timeoutMs);
+    const server = settings.servers[name];
+    if (!server) throw new Error(`there is no tool server ${name}`);
+    const token = server.connect ? connections.get(server.connect.kind) : undefined;
+    return ToolChild.start(server.command, server.args, serverEnv(server, process.env, env), timeoutMs, token);
+  };
   const runner = new Runner({
     settings,
     store,
-    model: new ModelClient({
-      baseURL: settings.model.base_url,
-      model: settings.model.name,
-      apiKey,
-      timeoutMs: settings.limits.model_seconds * 1000,
-      maxTokens: settings.context.max_tokens,
-    }),
-    startChild,
+    model: new ModelClient({ baseURL: settings.model.base_url, model: settings.model.name, apiKey, timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
+    startServer,
+    servers: ['', ...Object.keys(settings.servers)],
   });
-  return { enabled: true, settings, store, runner, probe: startChild };
+  return { enabled: true, settings, store, runner, connections, probe: startServer };
 }
 
 const appState = state();

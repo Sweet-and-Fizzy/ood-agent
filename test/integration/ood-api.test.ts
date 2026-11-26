@@ -54,12 +54,13 @@ async function site(apiSettings: string, env: Record<string, string> = {}): Prom
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const store = new Store(defaultRoot(undefined, {}, home));
-  const start = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, { ...childEnv, ...env }, 30_000);
+  const start = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, [], { ...childEnv, ...env }, 30_000);
   const runner = new Runner({
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 10_000 }),
-    startChild: start,
+    startServer: (_name, env) => start(env),
+    servers: [''],
   });
   const thread = store.create().id;
   const run = async (body: Record<string, unknown>): Promise<BaseEvent[]> => {

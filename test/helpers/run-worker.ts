@@ -32,7 +32,8 @@ async function main(): Promise<void> {
     settings: loaded.settings,
     store: new Store(job.root),
     model: new ModelClient({ baseURL: job.modelUrl, model: 'm', timeoutMs: 10_000 }),
-    startChild: (env = {}) => ToolChild.start(job.command, { ...process.env, FAKE_TOOLS_LOG: job.log, ...env }, 10_000),
+    startServer: (_name, env = {}) => ToolChild.start(job.command, [], { ...process.env, FAKE_TOOLS_LOG: job.log, ...env }, 10_000),
+    servers: [''],
     checkpoint: async (point) => {
       if (point !== job.crashAt) return;
       if (point === 'sent') while (!received()) await new Promise((r) => setTimeout(r, 5));

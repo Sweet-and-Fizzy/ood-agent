@@ -3,13 +3,28 @@
 // can tell which calls arrived and which completed. FAKE_TOOLS_HIDE=cancel_job
 // leaves that tool out, as a site that switched it off would, and
 // FAKE_TOOLS_EXIT makes it exit at once, as a helper that cannot start would.
-import { appendFileSync } from 'node:fs';
+// FAKE_TOOLS_SET=xdmod serves a stand-in for xdmod-mcp's read-only tools
+// instead. FAKE_TOOLS_ARGV_LOG records its arguments, FAKE_TOOLS_ENV_LOG its
+// TZ and the sorted names (never the values) of its environment, and given
+// `--token-fd N` it reads descriptor N to its end, as xdmod-mcp does, and
+// writes `token=<value>` to FAKE_TOOLS_TOKEN_LOG. Tests pass fake tokens only.
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 
 if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
-if (process.env.FAKE_TOOLS_ENV_LOG) appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n`);
+if (process.env.FAKE_TOOLS_ARGV_LOG) writeFileSync(process.env.FAKE_TOOLS_ARGV_LOG, JSON.stringify(process.argv.slice(2)));
+if (process.env.FAKE_TOOLS_ENV_LOG) {
+  // The fake's own settings, which its command script may add, are left out.
+  const names = Object.keys(process.env).filter((n) => !n.startsWith('FAKE_TOOLS_')).sort();
+  appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n${names.join('\n')}\n`);
+}
+const tokenFd = process.argv.indexOf('--token-fd');
+if (tokenFd !== -1) {
+  const token = readFileSync(Number(process.argv[tokenFd + 1]), 'utf8').replace(/\n$/, '');
+  if (process.env.FAKE_TOOLS_TOKEN_LOG) writeFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\n`);
+}
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
@@ -43,8 +58,29 @@ function sized(path: string, size: number): string {
 // One factory serves both eras: serveStdio picks the era from the client's opening message.
 // FAKE_TOOLS_ERA=legacy serves only the 2025 era, as a helper that has not moved to the new protocol would.
 function build(): McpServer {
+  return process.env.FAKE_TOOLS_SET === 'xdmod' ? buildXdmod() : buildOodApi();
+}
+
+const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
+
+function buildXdmod(): McpServer {
+  const server = new McpServer({ name: 'fake-xdmod-mcp', version: '0.0.0' });
+  const read = { readOnlyHint: true, destructiveHint: false };
+  server.registerTool(
+    'describe_xdmod',
+    { title: 'Describe XDMoD', description: 'Describe the XDMoD instance', inputSchema: { ...common }, annotations: read },
+    handler('describe_xdmod', () => 'XDMoD at a test site'),
+  );
+  server.registerTool(
+    'find_my_job',
+    { title: 'Find my job', description: 'Find one of your jobs in XDMoD', inputSchema: { job_id: z.string().optional(), ...common }, annotations: read },
+    handler('find_my_job', (args) => `job ${String(args.job_id ?? 'none')} in XDMoD`),
+  );
+  return server;
+}
+
+function buildOodApi(): McpServer {
   const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
-  const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
 
   server.registerTool(
     'list_jobs',

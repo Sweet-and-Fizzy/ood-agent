@@ -1,7 +1,10 @@
 // A stdio transport for ood-api's helper. Unlike the SDK's, it starts the
 // child in its own process group, so a signal meant for the agent does not
-// reach a write in flight, and closing it only ends the child's input.
+// reach a write in flight, and closing it only ends the child's input. A
+// token, when given, goes to the child on an inherited pipe at descriptor 3,
+// since a child's arguments and environment stay readable from /proc.
 import { spawn, type ChildProcess } from 'node:child_process';
+import type { Writable } from 'node:stream';
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
@@ -17,20 +20,33 @@ export class ChildTransport implements Transport {
 
   constructor(
     private readonly command: string,
+    private readonly args: string[],
     private readonly env: NodeJS.ProcessEnv,
     /** Where the child's standard error goes; ood-api writes its audit records there. */
     private readonly stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
+    private readonly token?: string,
   ) {}
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.command, [], {
+      const token = this.token;
+      const child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
         env: this.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
         detached: true,
       });
       this.child = child;
-      child.once('spawn', () => resolve());
+      // A helper that exits before reading its token (a bad config, a refused
+      // token) breaks this pipe; that must not become an unhandled error. The
+      // start then fails as any other does, when the child closes.
+      const tokenPipe = token === undefined ? undefined : (child.stdio[3] as Writable | null | undefined);
+      tokenPipe?.on('error', (error: NodeJS.ErrnoException) => {
+        process.stderr.write(`ood-agent: the tool helper's token pipe failed (${error.code ?? 'error'})\n`);
+      });
+      child.once('spawn', () => {
+        tokenPipe?.end(`${token}\n`);
+        resolve();
+      });
       child.once('error', (error) => {
         if (this.exited) return;
         this.exited = true;
