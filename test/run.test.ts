@@ -672,3 +672,27 @@ test('a run keeps the token its XDMoD child started with, and a run started afte
   assert.equal(readFileSync(h.servers.xdmod!.envLog, 'utf8').match(/^TZ=/gm)?.length, 2);
   await h.close();
 });
+
+const systemText = (h: Awaited<ReturnType<typeof harness>>): string => String(h.model.received[0]!.messages[0]!.content);
+
+test('the prompt names an available extra server and says when the user has not connected it', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
+  h.model.push({ text: 'one' }, { text: 'two' });
+  await h.say('hi');
+  assert.match(systemText(h), /Tools whose names start with xdmod__ answer from XDMoD\./);
+  assert.match(systemText(h), /The user has not connected their XDMoD account/);
+  h.connections.set('xdmod', 't0k');
+  await h.say('again');
+  const second = String(h.model.received[1]!.messages[0]!.content);
+  assert.match(second, /Tools whose names start with xdmod__ answer from XDMoD\./);
+  assert.doesNotMatch(second, /has not connected/);
+  await h.close();
+});
+
+test('the prompt says nothing of a server that did not start, nor of a connection it cannot use', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true, exitAtStart: true } } });
+  h.model.push({ text: 'one' });
+  await h.say('hi');
+  assert.doesNotMatch(systemText(h), /xdmod__|XDMoD/);
+  await h.close();
+});

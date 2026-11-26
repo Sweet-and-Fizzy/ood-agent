@@ -37,6 +37,7 @@ function state(): AppState {
     model: new ModelClient({ baseURL: settings.model.base_url, model: settings.model.name, apiKey, timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
     startServer,
     servers: ['', ...Object.keys(settings.servers)],
+    connections,
   });
   return { enabled: true, settings, store, runner, connections, probe: startServer };
 }

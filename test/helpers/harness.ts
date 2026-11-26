@@ -120,6 +120,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
     startServer,
     servers: ['', ...Object.keys(settings.servers)],
+    connections,
     ...(now ? { now } : {}),
   });
   const id = store.create().id;

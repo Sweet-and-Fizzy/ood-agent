@@ -11,6 +11,7 @@ import { verifyEvents } from '@ag-ui/client';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { Emitter } from '../../server/agent/emitter.js';
+import { Connections } from '../../server/connect.js';
 import { Runner, readRunInput } from '../../server/agent/run.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret } from '../../server/settings.js';
@@ -61,6 +62,7 @@ async function site(apiSettings: string, env: Record<string, string> = {}): Prom
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 10_000 }),
     startServer: (_name, env) => start(env),
     servers: [''],
+    connections: new Connections(),
   });
   const thread = store.create().id;
   const run = async (body: Record<string, unknown>): Promise<BaseEvent[]> => {

@@ -15,6 +15,7 @@ import {
   type ToolCall,
   titleFrom,
 } from '../../shared/conversation.js';
+import type { Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings } from '../settings.js';
@@ -452,6 +453,8 @@ export interface RunnerOptions {
   startServer: StartServer;
   /** The tool servers a run may start: `''` (ood-api) and the site's `servers`. */
   servers: string[];
+  /** The process-wide connections, to tell the prompt whether the user has connected. */
+  connections: Connections;
   now?: () => number;
   /**
    * Called at fixed points of a run, for tests that stop the process there:
@@ -466,6 +469,7 @@ export class Runner {
   private readonly model: Pick<ModelClient, 'reply'>;
   private readonly startServer: StartServer;
   private readonly servers: string[];
+  private readonly connections: Connections;
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
@@ -483,6 +487,7 @@ export class Runner {
     this.model = options.model;
     this.startServer = options.startServer;
     this.servers = options.servers;
+    this.connections = options.connections;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
     this.injection = this.settings.approvals.injection_check
@@ -703,7 +708,20 @@ export class Runner {
       for (const entry of this.settings.tools.writes) {
         if (!tools.find(entry)) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
       }
-      const prompt = systemPrompt(this.settings, tools.available, currentContext(new Date(this.now()), input.timeZone));
+      const offered = tools.availableServers().filter((name) => name !== '');
+      const connectName = offered.find((name) => this.settings.servers[name]?.connect);
+      const connectServer = connectName === undefined ? undefined : this.settings.servers[connectName];
+      const prompt = systemPrompt(
+        this.settings,
+        {
+          available: tools.available,
+          servers: offered.map((name) => ({ name, display: this.settings.servers[name]!.display })),
+          ...(connectServer?.connect
+            ? { connect: { display: connectServer.display, connected: this.connections.connected(connectServer.connect.kind) } }
+            : {}),
+        },
+        currentContext(new Date(this.now()), input.timeZone),
+      );
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
