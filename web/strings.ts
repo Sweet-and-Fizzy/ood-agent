@@ -132,7 +132,6 @@ const STRINGS = {
   connect_token: '%{name} API token',
   connect: 'Connect',
   connect_anyway: 'Connect anyway',
-  connect_warning_again: 'To use it anyway, paste the token again and choose Connect anyway.',
   connect_done: '%{name} connected.',
   disconnect_title: '%{name} is connected',
   disconnect_body: 'Disconnecting removes the token from the assistant. The token stays valid in %{name} until you revoke it there or it expires.',

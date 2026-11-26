@@ -508,27 +508,32 @@ export class AgentChat extends LitElement {
     this.find<HTMLElement>('.connect-open')?.focus();
   }
 
-  // The token is read from the field, which is emptied at once, and lives only
-  // in this call; it is never kept on the element or written to the console.
+  // The token lives only in the field and in this call; it is never kept on
+  // the element or written to the console. After a warning it stays in the
+  // field alone, so Connect anyway can send it again; any other answer, and
+  // every close, empties the field.
   private async submitToken(event: Event): Promise<void> {
     event.preventDefault();
     const field = this.find<HTMLInputElement>('.connect-token');
     if (!field || this.connectBusy) return;
     const acceptWarning = this.connectWarned;
-    const token = field.value;
-    field.value = '';
     this.connectBusy = true;
     try {
-      const result = await api.connect.set(token, acceptWarning);
+      const result = await api.connect.set(field.value, acceptWarning);
       if ('warning' in result) {
         this.connectWarned = true;
         this.connectMessage = result.warning;
       } else {
+        // Emptied here: by the time the dialog's close event runs, the
+        // connected view has replaced this field.
+        field.value = '';
         this.setConnected(true);
         this.closeConnect();
         this.say(t('connect_done', { name: this.config?.connect?.display ?? '' }));
       }
     } catch (error) {
+      field.value = '';
+      this.connectWarned = false;
       this.connectMessage = (error as Error).message;
     } finally {
       this.connectBusy = false;
@@ -567,7 +572,7 @@ export class AgentChat extends LitElement {
     const name = connect.display;
     const message = this.connectMessage
       ? html`<div id="oa-connect-message" class="connect-message" role="alert" ?data-warning=${this.connectWarned}>
-          ${icon('alert')}<p>${this.connectMessage}${this.connectWarned ? html` ${t('connect_warning_again')}` : nothing}</p></div>`
+          ${icon('alert')}<p>${this.connectMessage}</p></div>`
       : nothing;
     const content = connect.connected ? html`
         <h3 id="oa-connect-title">${t('disconnect_title', { name })}</h3>

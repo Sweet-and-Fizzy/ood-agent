@@ -780,12 +780,14 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await field.fill('t0k-warn');
     await dialog.locator('button[type="submit"]').click();
     await dialog.locator('button', { hasText: 'Connect anyway' }).waitFor();
-    check('connect: a token for another user shows the warning and Connect anyway, the field is emptied',
-      ((await dialog.locator('.connect-message').textContent()) ?? '').includes('belongs to otheruser') && (await field.inputValue()) === '' && (await isOpen()));
+    check('connect: a token for another user shows the warning and Connect anyway, the token stays only in the field',
+      ((await dialog.locator('.connect-message').textContent()) ?? '').includes('belongs to otheruser') && (await field.inputValue()) === 't0k-warn' && (await isOpen()));
     await axe(page, 'connect dialog, warning');
-    await field.fill('t0k-warn');
+    // The connected dialog has no field, so the one that held the token is read after it is gone.
+    const held = await field.elementHandle();
     await dialog.locator('button', { hasText: 'Connect anyway' }).click();
     await dialog.waitFor({ state: 'hidden' });
+    check('connect: after Connect anyway the field is empty', (await held?.evaluate((el) => (el as HTMLInputElement).value)) === '');
     const sent = puts().map((p) => JSON.parse(p.body ?? '{}') as { token: string; accept_warning?: boolean });
     check('connect: Connect anyway sends the token again with accept_warning, and only then',
       sent.length === 3 && sent[1]?.accept_warning === undefined && sent[2]?.token === 't0k-warn' && sent[2]?.accept_warning === true, JSON.stringify(sent.map((b) => b.accept_warning)));
@@ -804,6 +806,15 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await opener.textContent())?.trim() === 'Connect XDMoD');
 
     await opener.click();
+    await field.fill('t0k-warn');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator('button', { hasText: 'Connect anyway' }).waitFor();
+    await dialog.locator('button', { hasText: 'Cancel' }).click();
+    await page.waitForTimeout(100);
+    check('connect: Cancel after a warning closes the dialog and empties the field', !(await isOpen()) && (await field.inputValue()) === '');
+
+    await opener.click();
+    check('connect: the dialog opens again without the old warning', (await dialog.locator('.connect-message').count()) === 0 && (await dialog.locator('button', { hasText: 'Connect anyway' }).count()) === 0);
     await field.fill('t0k-ok');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
