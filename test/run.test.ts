@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
 import { Refusal, readsBefore, validTimeZone } from '../server/agent/run.js';
+import { setServerDisplays, displayName } from '../server/tools/names.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
 const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
@@ -468,4 +469,174 @@ test('each run starts its tool helper in the user\'s time zone', async () => {
   await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
   assert.match(readFileSync(envLog, 'utf8'), /^TZ=America\/New_York$/m);
   await h.close();
+});
+
+// Extra tool servers. The `xdmod` fake serves read-only describe_xdmod and find_my_job.
+const xdmod = { servers: { xdmod: { display: 'XDMoD' } } };
+const stepLabels = (events: Awaited<ReturnType<Awaited<ReturnType<typeof harness>>['say']>>): string[] =>
+  events.filter((e) => e.type === EventType.STEP_STARTED).map((e) => (e as unknown as { metadata: { label: string } }).metadata.label);
+
+test('an extra server\'s tools are offered with its prefix and its reads run on its own child', async () => {
+  const h = await harness({}, undefined, xdmod);
+  h.model.push({ toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"1"}' }] }, { text: 'done' });
+  const events = await h.say('how did job 1 do');
+  assert.ok(h.model.received[0]!.tools.includes('xdmod__find_my_job'));
+  assert.ok(h.model.received[0]!.tools.includes('xdmod__describe_xdmod'));
+  assert.ok(h.model.received[0]!.tools.includes('list_jobs'));
+  assert.ok(!h.model.received[0]!.tools.includes('find_my_job'));
+  assert.deepEqual(h.calls('xdmod'), ['received find_my_job {"job_id":"1"}', 'finished find_my_job']);
+  assert.doesNotMatch(h.calls().join('\n'), /find_my_job/);
+  assert.match(results(events)[0] ?? '', /job 1 in XDMoD/);
+  // The step is labelled with the tool's own MCP title.
+  assert.ok(stepLabels(events).includes('Find my job'));
+  await h.close();
+});
+
+test('a read-only tool on an extra server never becomes an approval card', async () => {
+  const h = await harness({}, undefined, xdmod);
+  h.model.push({ toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{}' }] }, { text: 'It is XDMoD.' });
+  const events = await h.say('what is this XDMoD');
+  assert.deepEqual(interrupts(events), []);
+  assert.deepEqual(finished(events).outcome, { type: 'success' });
+  assert.match(results(events)[0] ?? '', /XDMoD at a test site/);
+  assert.deepEqual(h.calls('xdmod'), ['received describe_xdmod {}', 'finished describe_xdmod']);
+  await h.close();
+});
+
+test('a site-listed write on an extra server gets a card and is sent to its own child under its own name', async () => {
+  const h = await harness({ tools: { writes: ['xdmod__find_my_job'] } }, undefined, xdmod);
+  h.model.push({ toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"2"}' }] });
+  const [card] = interrupts(await h.say('find job 2'));
+  assert.equal(card?.metadata.tool, 'xdmod__find_my_job');
+  assert.equal(card?.metadata.title, 'Find my job');
+  assert.deepEqual(h.calls('xdmod'), []);
+  h.model.push({ text: 'Found it.' });
+  const events = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(text(events), 'Found it.');
+  assert.deepEqual(h.calls('xdmod'), ['received find_my_job {"job_id":"2"}', 'finished find_my_job']);
+  assert.deepEqual(h.calls(), []);
+  assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /job 2 in XDMoD/);
+  await h.close();
+});
+
+test('one server failing to start hides only its tools', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', exitAtStart: true } } });
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, { text: 'ok' });
+    const events = await h.say('hi');
+    assert.ok(h.model.received[0]!.tools.includes('list_jobs'));
+    assert.ok(!h.model.received[0]!.tools.some((t: string) => t.startsWith('xdmod__')));
+    assert.match(results(events)[0] ?? '', /job 101/);
+  } finally {
+    process.stderr.write = write;
+  }
+  assert.ok(lines.some((l) => /^ood-agent: tool server xdmod could not start \(.+\)\n$/.test(l)), lines.join(''));
+  assert.ok(!lines.some((l) => /tool server ood-api/.test(l)), lines.join(''));
+  await h.close();
+});
+
+test('a read error on one server does not kill another server\'s child', async () => {
+  const h = await harness({}, undefined, xdmod);
+  const envLog = join(h.store.root, 'ood-api-env.log');
+  h.toolEnv.FAKE_TOOLS_ENV_LOG = envLog;
+  h.model.push(
+    { toolCalls: [{ name: 'list_jobs', arguments: '{}' }, { name: 'xdmod__find_my_job', arguments: '{"crash":true}' }, { name: 'list_jobs', arguments: '{"cluster":"owens"}' }] },
+    { text: 'done' },
+  );
+  const events = await h.say('x');
+  const [first, failed, second] = results(events);
+  assert.match(first ?? '', /job 101/);
+  assert.match(failed ?? '', /^Error: the tool failed/);
+  assert.match(second ?? '', /job 101/);
+  assert.deepEqual(h.calls(), ['received list_jobs {}', 'finished list_jobs', 'received list_jobs {"cluster":"owens"}', 'finished list_jobs']);
+  // ood-api's child was started once, at the start of the run, and kept.
+  assert.equal(readFileSync(envLog, 'utf8').match(/^TZ=/gm)?.length, 1);
+  await h.close();
+});
+
+test('a saved approval card for an ood-api tool still resolves and runs', async () => {
+  const h = await harness({}, undefined, xdmod);
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  assert.equal(card?.metadata.tool, 'cancel_job');
+  assert.equal(card?.metadata.title, 'Cancel a job');
+  assert.match(card?.message ?? '', /^Cancel a job: approve this change\?$/);
+  const saved = h.store.read(h.conversation()).calls;
+  assert.deepEqual(saved.map((r) => r.name), ['cancel_job']);
+  h.model.push({ text: 'Job 7 is cancelled.' });
+  const approved = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(text(approved), 'Job 7 is cancelled.');
+  assert.deepEqual(h.calls(), ['received cancel_job {"job_id":"7"}', 'finished cancel_job']);
+  assert.deepEqual(h.calls('xdmod'), []);
+  assert.equal(h.store.read(h.conversation()).calls[0]!.state, 'done');
+  const again = await h.answer([{ interruptId: card!.id, approve: true }]);
+  assert.equal(finished(again).result.answers[0].state, 'done');
+  assert.equal(h.calls().length, 2, 'nothing ran again');
+  await h.close();
+});
+
+test('a tool name for a server not available in this run is unknown', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', exitAtStart: true } } });
+  h.model.push({ toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{}' }] }, { text: 'done' });
+  await h.say('x');
+  assert.match(JSON.stringify(h.model.received[1]!.messages), /There is no tool named xdmod__find_my_job/);
+  await h.close();
+});
+
+test('a tools.writes entry that matches no offered tool is logged once per run', async () => {
+  const h = await harness({ tools: { writes: ['list_jobs', 'xdmod__gone'] } }, undefined, xdmod);
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    h.model.push({ toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{}' }] }, { text: 'ok' });
+    await h.say('hi');
+  } finally {
+    process.stderr.write = write;
+  }
+  const named = lines.filter((l) => /tools\.writes/.test(l));
+  assert.deepEqual(named, ['ood-agent: tools.writes entry xdmod__gone matches no tool offered in this run\n']);
+  await h.close();
+});
+
+test('the XDMoD child gets TZ and the token, and the ood-api child gets neither the token nor a changed environment', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
+  h.connections.set('xdmod', 't0k');
+  const oodEnv = join(h.store.root, 'ood-api-env.log');
+  const oodArgv = join(h.store.root, 'ood-api-argv.log');
+  const oodToken = join(h.store.root, 'ood-api-token.log');
+  Object.assign(h.toolEnv, { FAKE_TOOLS_ENV_LOG: oodEnv, FAKE_TOOLS_ARGV_LOG: oodArgv, FAKE_TOOLS_TOKEN_LOG: oodToken });
+  h.model.push({ text: 'Hello.' });
+  await h.run({ messages: [{ id: 'm1', role: 'user', content: 'hi' }], context: [{ description: 'user time zone', value: 'America/New_York' }] });
+  // The fake's command is a shell script, which adds its own PWD, SHLVL and
+  // _, and macOS adds __CF_USER_TEXT_ENCODING to every process it starts.
+  const shell = new Set(['PWD', 'SHLVL', '_', 'OLDPWD', '__CF_USER_TEXT_ENCODING']);
+  const logged = (file: string): { tz: string; names: string[] } => {
+    const [tz, ...names] = readFileSync(file, 'utf8').trim().split('\n');
+    return { tz: tz!, names: names.filter((n) => !shell.has(n)) };
+  };
+
+  const x = logged(h.servers.xdmod!.envLog);
+  assert.equal(x.tz, 'TZ=America/New_York');
+  const base = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL'].filter((n) => process.env[n] !== undefined);
+  assert.deepEqual(x.names, [...base, 'TZ'].sort());
+  assert.equal(readFileSync(h.servers.xdmod!.tokenLog, 'utf8'), 'token=t0k\ntoken-in-env=no\n');
+
+  const o = logged(oodEnv);
+  assert.equal(o.tz, 'TZ=America/New_York');
+  const today = Object.keys({ ...h.toolEnv, TZ: 'x' }).filter((n) => !n.startsWith('FAKE_TOOLS_') && !shell.has(n)).sort();
+  assert.deepEqual(o.names, today);
+  assert.deepEqual(JSON.parse(readFileSync(oodArgv, 'utf8')), []);
+  assert.ok(!existsSync(oodToken), 'the ood-api child read no token');
+  await h.close();
+});
+
+test('an extra server\'s tool is shown with its own words and the server\'s display name', () => {
+  setServerDisplays({ xdmod: 'XDMoD' });
+  assert.equal(displayName('xdmod__find_my_job'), 'find my job (XDMoD)');
+  assert.equal(displayName('cancel_job'), 'Cancel a job');
+  assert.equal(displayName('other__thing'), 'other__thing');
 });

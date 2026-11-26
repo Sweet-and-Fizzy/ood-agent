@@ -10,6 +10,7 @@ import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
 import { Store, defaultRoot } from './store/conversations.js';
 import { ToolChild } from './tools/child.js';
+import { setServerDisplays } from './tools/names.js';
 
 function state(): AppState {
   const loaded = loadSettings();
@@ -21,6 +22,7 @@ function state(): AppState {
   } catch (error) {
     return { enabled: false, reason: `model key: ${(error as Error).message}` };
   }
+  setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
   const connections = new Connections();
