@@ -6,8 +6,8 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const META = ['server', 'web', 'page-css'];
-const OWN_SOURCE = /^(server|shared|web)\//;
+const META = ['server', 'eval', 'probe', 'web', 'page-css'];
+const OWN_SOURCE = /^(server|shared|web)\/|^scripts\/probe-model\.mjs$/;
 const LICENCE_FILE = /^(licen[cs]e|copying)([.-].*)?$/i;
 const NOTICE_FILE = /^notice(\.(md|txt))?$/i;
 

@@ -31,6 +31,7 @@ export interface Received {
   messages: Array<Record<string, unknown>>;
   tools: string[];
   authorization: string | undefined;
+  maxTokens: number | undefined;
   aborted: boolean;
 }
 
@@ -79,11 +80,16 @@ export async function startFakeModel(): Promise<FakeModel> {
   const received: Received[] = [];
   const server: Server = createServer((request, response) => {
     void (async () => {
-      const raw = JSON.parse(await body(request)) as { messages: Array<Record<string, unknown>>; tools?: Array<{ function: { name: string } }> };
+      const raw = JSON.parse(await body(request)) as {
+        messages: Array<Record<string, unknown>>;
+        tools?: Array<{ function: { name: string } }>;
+        max_tokens?: number;
+      };
       const record: Received = {
         messages: raw.messages,
         tools: (raw.tools ?? []).map((t) => t.function.name),
         authorization: request.headers.authorization,
+        maxTokens: raw.max_tokens,
         aborted: false,
       };
       received.push(record);
