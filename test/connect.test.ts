@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Connections, checkToken, serverEnv, startServerFor } from '../server/connect.js';
@@ -99,4 +99,33 @@ test('checkToken gives an error when the check hangs or cannot start', async () 
   assert.ok(Date.now() - started < 5_000, 'the hung check is killed at the timeout');
   const missing = await checkToken(checkServer('/nonexistent/xdmod-mcp'), 't0k-ok', 'alice', 10_000);
   assert.deepEqual(missing, { status: 'error', message: 'the XDMoD check could not run' });
+});
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function goneWithin(pid: number, ms: number): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (!alive(pid)) return true;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  return !alive(pid);
+}
+
+test('a check that takes too long is killed with everything it started, as when it is a wrapper script', async () => {
+  const { command, pidFile } = fakeCheckCommand();
+  const result = await checkToken(checkServer(command), 't0k-wrap', 'alice', 500);
+  assert.equal(result.status, 'error');
+  assert.ok(existsSync(pidFile), 'the wrapper started its sleep');
+  const pid = Number(readFileSync(pidFile, 'utf8').trim());
+  const gone = await goneWithin(pid, 3_000);
+  if (!gone) process.kill(pid, 'SIGKILL');
+  assert.ok(gone, 'the wrapper\'s child, which read nothing but could hold the token, outlived the timeout');
 });

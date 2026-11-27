@@ -1,17 +1,20 @@
 // Makes a shell script that stands in for `xdmod-mcp check-token`: it reads
 // the token from standard input and answers by its value, as the real check
 // does. t0k-ok passes, t0k-warn is a token for another user (exit 3),
-// t0k-hang never answers, t0k-slow... passes after a second, and anything else is refused (exit 1). A token that
+// t0k-hang never answers, t0k-slow... passes after a second, t0k-wrap runs
+// a long sleep without exec, as a wrapper script would, and writes the
+// sleep's pid to `pidFile`, and anything else is refused (exit 1). A token that
 // reaches its argv or environment makes it fail with "token leaked", so a
 // test expecting ok sees the leak. Each call records its argv in `argsLog`.
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export function fakeCheckCommand(): { command: string; argsLog: string } {
+export function fakeCheckCommand(): { command: string; argsLog: string; pidFile: string } {
   const dir = mkdtempSync(join(tmpdir(), 'ood-agent-check-'));
   const command = join(dir, 'xdmod-mcp');
   const argsLog = join(dir, 'args.log');
+  const pidFile = join(dir, 'grandchild.pid');
   writeFileSync(argsLog, '');
   writeFileSync(
     command,
@@ -24,11 +27,12 @@ case "$token" in
   t0k-ok) echo ok; exit 0;;
   t0k-warn) echo "this token belongs to otheruser, not the expected user"; exit 3;;
   t0k-hang) exec sleep 30;;
+  t0k-wrap) sleep 30 & echo $! > '${pidFile}'; wait;;
   t0k-slow*) sleep 1; echo ok; exit 0;;
   *) echo "XDMoD refused the token" >&2; exit 1;;
 esac
 `,
   );
   chmodSync(command, 0o755);
-  return { command, argsLog };
+  return { command, argsLog, pidFile };
 }

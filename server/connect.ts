@@ -120,9 +120,17 @@ export function checkToken(server: ToolServer, token: string, username: string, 
       clearTimeout(timer);
       resolve(result);
     };
-    const child = spawn(server.command, args, { env: serverEnv(server, process.env, {}), stdio: ['pipe', 'pipe', 'pipe'] });
+    // In its own process group, so a timeout stops whatever it started too,
+    // such as the real check behind a site's wrapper script, which has read
+    // the token. Node reaps the check itself; what it started is reaped by
+    // init once it is killed.
+    const child = spawn(server.command, args, { env: serverEnv(server, process.env, {}), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     const timer = setTimeout(() => {
-      child.kill('SIGKILL');
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        child.kill('SIGKILL');
+      }
       finish({ status: 'error', message: 'the XDMoD check took too long' });
     }, timeoutMs);
     const collect = (chunk: Buffer): void => {
