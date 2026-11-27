@@ -101,6 +101,7 @@ const STRINGS = {
   rate_helpful: 'Helpful',
   rate_not_helpful: 'Not helpful',
   rate_hint: '%{label}. Ratings go to your site\'s support team, without the conversation.',
+  rated_thanks: 'Thanks',
   rated: 'Rated %{label}. Your site\'s support team sees the rating, not the conversation.',
   try_again: 'Try again',
   trying_again: 'Trying again',

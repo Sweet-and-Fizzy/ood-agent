@@ -94,6 +94,7 @@ export class AgentChat extends LitElement {
     said: { state: true },
     deleting: { state: true },
     copiedId: { state: true },
+    ratedId: { state: true },
     listOpen: { state: true },
     stopped: { state: true },
     pane: { state: true },
@@ -122,6 +123,8 @@ export class AgentChat extends LitElement {
   declare said: string;
   declare deleting: Summary | null;
   declare copiedId: string | null;
+  /** The answer just rated, thanked for a moment. */
+  declare ratedId: string | null;
   declare listOpen: boolean;
   /** The last run was stopped before its answer finished. */
   declare stopped: boolean;
@@ -162,6 +165,7 @@ export class AgentChat extends LitElement {
     this.said = '';
     this.deleting = null;
     this.copiedId = null;
+    this.ratedId = null;
     this.listOpen = false;
     this.stopped = false;
     this.answering = false;
@@ -183,6 +187,7 @@ export class AgentChat extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    clearTimeout(this.thankTimer);
     this.schemeQuery.removeEventListener('change', this.retheme);
     this.stopPolling();
     this.run?.controller.abort();
@@ -376,6 +381,7 @@ export class AgentChat extends LitElement {
     this.pane = null;
     this.items = [];
     this.ratings = {};
+    this.thank(null);
     this.canRetry = false;
     this.approvals = [];
     this.decisions = new Map();
@@ -714,13 +720,32 @@ export class AgentChat extends LitElement {
     if (id === null) return;
     const before = this.ratings;
     this.ratings = { ...before, [item.id]: rating };
+    this.thank(null);
     try {
       await api.rate(id, item.id, rating);
+      // A later rating of the same answer, made while this one was saving,
+      // speaks for itself.
+      if (this.currentId !== id || this.ratings[item.id] !== rating) return;
+      // The live region speaks only on a change, and two answers rated alike
+      // would say the same words.
+      this.say('');
+      await this.updateComplete;
       this.say(t('rated', { label: t(rating === 'helpful' ? 'rate_helpful' : 'rate_not_helpful').toLowerCase() }));
+      this.thank(item.id);
     } catch (error) {
-      if (this.currentId === id) this.ratings = before;
+      if (this.currentId !== id) return;
+      this.ratings = before;
       this.error = (error as Error).message;
     }
+  }
+
+  private thankTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Shows the thanks beside one answer's rating for 3 seconds, or hides it. Each call restarts the time. */
+  private thank(id: string | null): void {
+    clearTimeout(this.thankTimer);
+    this.ratedId = id;
+    if (id !== null) this.thankTimer = setTimeout(() => { this.ratedId = null; }, 3000);
   }
 
   /** Answers the last question again, in place of its answer. */
@@ -913,7 +938,7 @@ export class AgentChat extends LitElement {
               .items=${this.items} .approvals=${this.approvals} .decisions=${this.decisions} .config=${this.config}
               .loading=${this.loading} .busy=${this.busy || elsewhere} .streamingId=${this.streamingId} .status=${elsewhere ? t('answering_elsewhere') : this.status}
               .error=${this.error} .notice=${this.notice} .changeRunning=${this.calls.some((c) => c.running)}
-              .stopped=${this.stopped} .copiedId=${this.copiedId} .paneKey=${this.pane?.key ?? null}
+              .stopped=${this.stopped} .copiedId=${this.copiedId} .ratedId=${this.ratedId} .paneKey=${this.pane?.key ?? null}
               @oa-pane=${(event: CustomEvent<PaneItem>) => this.openPane(event.detail)}
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}

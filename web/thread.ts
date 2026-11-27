@@ -58,6 +58,7 @@ export class AgentThread extends LitElement {
     changeRunning: { attribute: false },
     stopped: { attribute: false },
     copiedId: { attribute: false },
+    ratedId: { attribute: false },
     paneKey: { attribute: false },
     ratings: { attribute: false },
     canRetry: { attribute: false },
@@ -90,6 +91,7 @@ export class AgentThread extends LitElement {
   declare changeRunning: boolean;
   declare stopped: boolean;
   declare copiedId: string | null;
+  declare ratedId: string | null;
   /** What the side pane shows, if anything. */
   declare paneKey: string | null;
   declare ratings: Record<string, Rating>;
@@ -112,6 +114,7 @@ export class AgentThread extends LitElement {
     this.changeRunning = false;
     this.stopped = false;
     this.copiedId = null;
+    this.ratedId = null;
     this.paneKey = null;
     this.ratings = {};
     this.canRetry = false;
@@ -354,6 +357,7 @@ export class AgentThread extends LitElement {
         ${last && this.canRetry && !this.busy && this.approvals.length === 0 ? html`
           <button type="button" class="btn ghost icon-btn" data-act="retry" aria-label=${t('try_again')} title=${t('try_again')}
                   @click=${() => this.emit('oa-retry')}>${icon('retry')}</button>` : nothing}
+        ${this.ratedId === item.id ? html`<span class="rated-note" aria-hidden="true">${t('rated_thanks')}</span>` : nothing}
       </div>`;
   }
 }

@@ -752,15 +752,26 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const up = page.locator('[data-act="rate-helpful"]');
     const down = page.locator('[data-act="rate-not_helpful"]');
     check('rate: the buttons say who sees a rating', ((await up.getAttribute('title')) ?? '').includes("site's support team"));
+    const colour = (el: Element) => getComputedStyle(el).color;
+    const unpressed = await up.evaluate(colour);
+    const retryAt = await page.locator('[data-act="retry"]').boundingBox();
     await up.click();
+    await page.mouse.move(0, 0);
     await page.waitForTimeout(150);
     check('rate: Helpful is pressed and the announcement says who sees it', (await up.getAttribute('aria-pressed')) === 'true' && ((await page.locator('.live').textContent()) ?? '').startsWith('Rated helpful. Your site'));
+    check('rate: the pressed thumb looks pressed, and a thanks shows', (await up.evaluate(colour)) !== unpressed && (await page.locator('.rated-note').isVisible()), unpressed);
+    check('rate: the thanks does not move the other buttons', JSON.stringify(await page.locator('[data-act="retry"]').boundingBox()) === JSON.stringify(retryAt));
     await up.click();
     await page.waitForTimeout(150);
     check('rate: pressing it again keeps the rating, as in ACCESS', (await up.getAttribute('aria-pressed')) === 'true');
+    await page.waitForTimeout(1500);
     await down.click();
     await page.waitForTimeout(150);
     check('rate: Not helpful replaces it', (await up.getAttribute('aria-pressed')) === 'false' && (await down.getAttribute('aria-pressed')) === 'true');
+    await page.waitForTimeout(2000);
+    check('rate: a new rating restarts the thanks, so the earlier one does not cut it short', await page.locator('.rated-note').isVisible());
+    await page.locator('.rated-note').waitFor({ state: 'detached', timeout: 3000 });
+    check('rate: the thanks goes after a few seconds', (await page.locator('.rated-note').count()) === 0);
     await page.reload();
     await page.locator('.row', { hasText: 'rate and retry me' }).locator('.row-open').click();
     await page.locator('.msg-assistant', { hasText: 'A first try.' }).waitFor();
@@ -774,6 +785,18 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await idle(page);
     check('try again: the new answer takes the old one\'s place under the same question', (await page.locator('.msg-assistant', { hasText: 'A first try.' }).count()) === 0 && (await page.locator('.msg-user', { hasText: 'rate and retry me' }).count()) === 1 && (await page.locator('.msg-assistant').count()) === 1);
     check('try again: the new answer starts unrated, and focus is in the message box', (await down.getAttribute('aria-pressed')) === 'false' && (await focused(page))?.tag === 'textarea');
+    // A screen reader speaks the live region only when its text changes, so a
+    // rating is announced by clearing the region and then filling it: two
+    // answers rated alike are both spoken.
+    await page.locator('.live').evaluate((live) => {
+      const said: string[] = [];
+      (window as unknown as { said: string[] }).said = said;
+      new MutationObserver(() => said.push(live.textContent ?? '')).observe(live, { childList: true, characterData: true, subtree: true });
+    });
+    await down.click();
+    await page.waitForTimeout(300);
+    const said = await page.evaluate(() => (window as unknown as { said: string[] }).said);
+    check('rate: the announcement clears the live region first, so the same words are spoken again', said.length >= 2 && said.at(-2) === '' && (said.at(-1) ?? '').startsWith('Rated not helpful'), JSON.stringify(said));
     await axe(page, 'answer actions');
 
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"77"}' }] }, { text: 'Left job 77 alone.' });

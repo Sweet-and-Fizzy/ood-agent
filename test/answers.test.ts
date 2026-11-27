@@ -90,6 +90,10 @@ test('an answer is rated as in ACCESS, the rating replaces the last one, and not
   const first = await rate(answer, { rating: 'not_helpful', feedback: 'wrong queue' });
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { message_id: answer, rating: 'not_helpful' });
+  assert.equal((await rate(answer, { rating: 'not_helpful', feedback: 'x'.repeat(500) })).status, 200, 'up to 500 characters');
+  assert.equal((await rate(answer, { rating: 'not_helpful', feedback: '🧪'.repeat(500) })).status, 200, 'an emoji is one character');
+  assert.equal((await rate(answer, { rating: 'not_helpful', feedback: '🧪'.repeat(501) })).status, 400, 'and 501 of them are too many');
+  for (const feedback of ['fine', 'x'.repeat(2001), 7]) assert.equal((await rate(answer, { rating: 'helpful', feedback })).status, 200, 'text on a helpful rating is ignored, not refused');
   assert.equal((await rate(answer, { rating: 'helpful' })).status, 200);
   assert.deepEqual((await (await fetch(`${url}/api/threads/${id}/ratings`)).json()), { ratings: { [answer]: 'helpful' } });
   assert.deepEqual((await view(url, id)).ratings, { [answer]: 'helpful' });
@@ -98,7 +102,7 @@ test('an answer is rated as in ACCESS, the rating replaces the last one, and not
   assert.ok(!JSON.stringify(after).includes('wrong queue'), 'feedback text is not kept until it has somewhere to go');
   assert.doesNotMatch(exportMarkdown(after, 'Assistant'), /helpful/, 'ratings are for the site, not the export');
 
-  for (const body of [{ rating: 'up' }, { rating: null }, {}, { rating: 'helpful', feedback: 7 }, { rating: 'helpful', feedback: 'x'.repeat(2001) }]) {
+  for (const body of [{ rating: 'up' }, { rating: null }, {}, { rating: 'not_helpful', feedback: 7 }, { rating: 'not_helpful', feedback: 'x'.repeat(501) }]) {
     assert.equal((await rate(answer, body)).status, 400, JSON.stringify(body));
   }
   assert.equal((await rate(question, { rating: 'helpful' })).status, 404, 'only answers are rated');
