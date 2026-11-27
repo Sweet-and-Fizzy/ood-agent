@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
-import { Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
+import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
@@ -765,11 +765,13 @@ test('the prompt names an available extra server and says when the user has not 
   await h.close();
 });
 
-test('the prompt says nothing of a server that did not start, nor of a connection it cannot use', async () => {
+test('the prompt says a server that did not start is unavailable, and nothing of its tools or connection', async () => {
   const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true, exitAtStart: true } } });
   h.model.push({ text: 'one' });
   await h.say('hi');
-  assert.doesNotMatch(systemText(h), /xdmod__|XDMoD/);
+  const prompt = systemText(h);
+  assert.match(prompt, /This site also has XDMoD, but it is unavailable right now\. If the user asks something only XDMoD could answer, tell them XDMoD is unavailable right now and to try again later\./);
+  assert.doesNotMatch(prompt, /xdmod__|has not connected|Connect XDMoD/);
   await h.close();
 });
 
@@ -804,5 +806,56 @@ test('an extra server\'s tool with a bad, too long or repeated name is left out,
     assert.match(line, /^ood-agent: tool server xdmod: a tool was left out, since [^\n]+\n$/);
     assert.doesNotMatch(line, /IGNORE|bad name/);
   }
+  tools.close();
+});
+
+/** A stand-in child that lists exactly these tools and is never called. */
+function listingTools(tools: { name: string; description?: string; inputSchema: Record<string, unknown> }[]): ToolChild {
+  return { listTools: async () => tools, close: () => {}, kill: () => {}, busyWithWrite: false } as unknown as ToolChild;
+}
+
+async function openQuietly(tools: RunTools): Promise<string[]> {
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    await tools.open();
+  } finally {
+    process.stderr.write = write;
+  }
+  return lines;
+}
+
+test('a tool whose input schema cannot be compiled is left out at open, on any server, and the rest still check arguments', async () => {
+  const bad = { type: 'object', properties: { a: { type: 'nope' } } };
+  const missingRef = { type: 'object', properties: { a: { $ref: '#/$defs/missing' } } };
+  const good = { type: 'object', properties: { a: { type: 'string' } }, required: ['a'] };
+  const lists: Record<string, { name: string; inputSchema: Record<string, unknown> }[]> = {
+    '': [{ name: 'list_jobs', inputSchema: good }, { name: 'broken', inputSchema: bad }],
+    xdmod: [{ name: 'bad_type', inputSchema: bad }, { name: 'bad_ref', inputSchema: missingRef }, { name: 'site_usage', inputSchema: good }],
+  };
+  const tools = new RunTools(async (name) => listingTools(lists[name]!), ['', 'xdmod'], {}, 1000);
+  const lines = await openQuietly(tools);
+  assert.deepEqual(tools.tools.map((t) => t.name), ['list_jobs', 'xdmod__site_usage']);
+  assert.equal(lines.length, 3, lines.join(''));
+  assert.match(lines[0]!, /^ood-agent: tool server ood-api: a tool was left out, since its input schema is not one the agent can check arguments against\n$/);
+  for (const line of lines.slice(1)) assert.match(line, /^ood-agent: tool server xdmod: a tool was left out, since its input schema/);
+  const found = tools.find('xdmod__site_usage')!;
+  assert.equal(tools.check(found.tool.name, found.tool, { a: 'x' }), undefined);
+  assert.ok(tools.check(found.tool.name, found.tool, {}));
+  tools.close();
+});
+
+test(`an extra server offers at most ${MAX_SERVER_TOOLS} tools and ${MAX_SERVER_LISTING_BYTES} bytes of them; ood-api is not capped`, async () => {
+  const many = Array.from({ length: MAX_SERVER_TOOLS + 3 }, (_, i) => ({ name: `t${i}`, description: 'd', inputSchema: { type: 'object' } }));
+  const big = Array.from({ length: 4 }, (_, i) => ({ name: `big${i}`, description: 'x'.repeat(MAX_SERVER_LISTING_BYTES / 3), inputSchema: { type: 'object' } }));
+  const lists: Record<string, typeof many> = { '': many, many, big };
+  const tools = new RunTools(async (name) => listingTools(lists[name]!), ['', 'many', 'big'], {}, 1000);
+  const lines = await openQuietly(tools);
+  assert.equal(tools.tools.filter((t) => !t.name.includes('__')).length, MAX_SERVER_TOOLS + 3);
+  assert.equal(tools.tools.filter((t) => t.name.startsWith('many__')).length, MAX_SERVER_TOOLS);
+  assert.deepEqual(tools.tools.filter((t) => t.name.startsWith('big__')).map((t) => t.name), ['big__big0', 'big__big1']);
+  assert.equal(lines.filter((l) => l.includes(`more than ${MAX_SERVER_TOOLS} tools`)).length, 3);
+  assert.equal(lines.filter((l) => l.includes(`more than ${MAX_SERVER_LISTING_BYTES} bytes`)).length, 2);
   tools.close();
 });

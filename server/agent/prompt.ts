@@ -58,6 +58,8 @@ export interface PromptTools {
   available: boolean;
   /** The extra servers whose tools this run offers. */
   servers: { name: string; display: string }[];
+  /** The display names of extra servers configured at the site that this run could not start. */
+  unavailable?: string[];
   /** The server with a connect, when it is offered in this run. */
   connect?: { display: string; connected: boolean };
 }
@@ -70,6 +72,9 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   ];
   if (!tools.available) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
   for (const server of tools.servers) parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
+  for (const display of tools.unavailable ?? []) {
+    parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);
+  }
   if (tools.connect && !tools.connect.connected) {
     const name = tools.connect.display;
     parts.push(`The user has not connected their ${name} account, so ${name} can answer only site-wide questions. For questions about their own ${name} jobs or usage, tell them to use Connect ${name} on this page.`);

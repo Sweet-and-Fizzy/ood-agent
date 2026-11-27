@@ -348,6 +348,10 @@ export interface RunConnections {
 }
 
 const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
+/** The most tools an extra server may offer in one run; the rest are left out. */
+export const MAX_SERVER_TOOLS = 64;
+/** The most JSON, in bytes, an extra server's offered tools may come to, so its listing cannot fill the model's window. */
+export const MAX_SERVER_LISTING_BYTES = 64 * 1024;
 /** The longest tool name the model endpoints the agent works with take. */
 const MAX_TOOL_NAME = 64;
 
@@ -419,14 +423,32 @@ export class RunTools {
       if (result.value.length === 0) return;
       this.up.add(server);
       const seen = new Set<string>();
+      let count = 0;
+      let bytes = 0;
       for (const tool of result.value) {
-        const refused = server === '' ? undefined : refusedName(server, tool.name, seen);
+        let refused = server === '' ? undefined : refusedName(server, tool.name, seen);
         seen.add(tool.name);
+        const name = offeredName(server, tool.name);
+        const size = Buffer.byteLength(JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema }));
+        if (!refused && server !== '') {
+          if (count >= MAX_SERVER_TOOLS) refused = `the server lists more than ${MAX_SERVER_TOOLS} tools`;
+          else if (bytes + size > MAX_SERVER_LISTING_BYTES) refused = `the server's tools come to more than ${MAX_SERVER_LISTING_BYTES} bytes`;
+        }
+        // A schema the validator cannot compile would end the turn at the
+        // first call to any tool, so the tool is left out here instead.
+        if (!refused) {
+          try {
+            this.validators.set(name, this.ajv.getValidator(tool.inputSchema as never) as Validator);
+          } catch {
+            refused = 'its input schema is not one the agent can check arguments against';
+          }
+        }
         if (refused) {
-          process.stderr.write(`ood-agent: tool server ${server}: a tool was left out, since ${refused}\n`);
+          process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server}: a tool was left out, since ${refused}\n`);
           continue;
         }
-        const name = offeredName(server, tool.name);
+        count += 1;
+        bytes += size;
         const entry = { server, tool: { ...tool, name }, remote: tool.name };
         this.offered.set(name, entry);
         this.tools.push(entry.tool);
@@ -473,6 +495,11 @@ export class RunTools {
 
   availableServers(): string[] {
     return this.servers.filter((server) => this.up.has(server));
+  }
+
+  /** The servers configured for this run that it cannot use. */
+  unavailableServers(): string[] {
+    return this.servers.filter((server) => !this.up.has(server));
   }
 
   /** A child of this server with nothing in flight, starting a new one if the current one is busy or gone. */
@@ -811,6 +838,10 @@ export class Runner {
         {
           available: tools.available,
           servers: offered.map((name) => ({ name, display: this.settings.servers[name]!.display })),
+          unavailable: tools
+            .unavailableServers()
+            .filter((name) => name !== '')
+            .map((name) => this.settings.servers[name]!.display),
           ...(connectServer?.connect
             ? { connect: { display: connectServer.display, connected: this.connections.connected(connectServer.connect.kind) } }
             : {}),

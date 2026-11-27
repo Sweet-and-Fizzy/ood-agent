@@ -8,6 +8,8 @@ import type { Writable } from 'node:stream';
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+/** How long a closed child has to exit on its own before it is killed. */
+export const CLOSE_GRACE_MS = 5000;
 
 export class ChildTransport implements Transport {
   onclose?: () => void;
@@ -91,9 +93,14 @@ export class ChildTransport implements Transport {
     });
   }
 
-  /** Ends the child's input; the helper exits once its current call returns. */
+  /**
+   * Ends the child's input; the helper exits once its current call returns.
+   * One still running after CLOSE_GRACE_MS, which ignored the end of its
+   * input, is killed with its process group, so it cannot keep a token.
+   */
   async close(): Promise<void> {
     this.child?.stdin?.end();
+    setTimeout(() => this.kill(), CLOSE_GRACE_MS).unref();
   }
 
   /** Stops the child and its process group. Only for a child with no write in flight. */

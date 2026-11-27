@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
+import { CLOSE_GRACE_MS, ChildTransport } from '../server/tools/transport.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
 function lines(log: string): string[] {
@@ -201,4 +202,21 @@ test('neither inspecting nor serializing a started child shows its token', async
   } finally {
     child.close();
   }
+});
+
+test('an extra server\'s tool is a write when it has no read-only hint or a write verb in its name, prefix and all', () => {
+  assert.equal(isWrite({ name: 'xdmod__site_usage' }, []), true, 'no annotations');
+  assert.equal(isWrite({ name: 'xdmod__delete_report', annotations: { readOnlyHint: true } }, []), true, 'a write verb after the prefix');
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: { readOnlyHint: true } }, []), false);
+});
+
+test('a closed child that ignores the end of its input is killed after the grace period', async () => {
+  const transport = new ChildTransport(process.execPath, ['-e', "process.stdin.on('end', () => {}); process.stdin.resume(); setInterval(() => {}, 1000);"], process.env);
+  const exited = new Promise<void>((resolve) => (transport.onclose = resolve));
+  await transport.start();
+  const started = Date.now();
+  await transport.close();
+  await exited;
+  const waited = Date.now() - started;
+  assert.ok(waited >= CLOSE_GRACE_MS - 100 && waited < CLOSE_GRACE_MS + 3000, `exited after ${waited} ms`);
 });
