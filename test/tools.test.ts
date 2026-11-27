@@ -165,3 +165,26 @@ test('the fake reports a token that is also in its environment', async () => {
     child.close();
   }
 });
+
+test('a child that never finishes starting is killed, token and all', async () => {
+  const { command, log } = fakeToolsCommand('xdmod', { FAKE_TOOLS_HANG: '1' });
+  const dir = join(log, '..');
+  const pidLog = join(dir, 'pid.log');
+  const tokenLog = join(dir, 'token.log');
+  await assert.rejects(ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_PID_LOG: pidLog, FAKE_TOOLS_TOKEN_LOG: tokenLog }, 500, 't0k'));
+  assert.equal(readFileSync(tokenLog, 'utf8'), 'token=t0k\ntoken-in-env=no\n', 'the child read its token before it hung');
+  const pid = Number(readFileSync(pidLog, 'utf8'));
+  const alive = (): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = Date.now() + 3_000;
+  while (alive() && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+  const left = alive();
+  if (left) process.kill(pid, 'SIGKILL');
+  assert.ok(!left, 'the child that failed to start was left running');
+});

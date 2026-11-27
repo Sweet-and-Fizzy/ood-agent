@@ -8,6 +8,8 @@
 // TZ and the sorted names (never the values) of its environment, and given
 // `--token-fd N` it reads descriptor N to its end, as xdmod-mcp does, and
 // appends `token=<value>` and `token-in-env=<yes|no>` to FAKE_TOOLS_TOKEN_LOG, one pair per start. Tests pass fake tokens only.
+// FAKE_TOOLS_PID_LOG records its pid, and FAKE_TOOLS_HANG makes it, once it has
+// read its token, never answer, as a server stuck at start would.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -27,6 +29,7 @@ if (tokenFd !== -1) {
   const inEnv = Object.values(process.env).some((v) => v !== undefined && v.includes(token));
   if (process.env.FAKE_TOOLS_TOKEN_LOG) appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\ntoken-in-env=${inEnv ? 'yes' : 'no'}\n`);
 }
+if (process.env.FAKE_TOOLS_PID_LOG) writeFileSync(process.env.FAKE_TOOLS_PID_LOG, String(process.pid));
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
@@ -123,7 +126,10 @@ function buildOodApi(): McpServer {
   return server;
 }
 
-if (process.env.FAKE_TOOLS_ERA === 'legacy') {
+if (process.env.FAKE_TOOLS_HANG) {
+  // Never reads its input, so closing that input does not end it either.
+  setInterval(() => {}, 60_000);
+} else if (process.env.FAKE_TOOLS_ERA === 'legacy') {
   build().connect(new StdioServerTransport()).catch((error) => {
     console.error(error);
     process.exit(1);

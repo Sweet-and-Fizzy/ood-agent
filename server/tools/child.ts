@@ -46,7 +46,14 @@ export class ToolChild {
   static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string): Promise<ToolChild> {
     const transport = new ChildTransport(command, args, env, undefined, token);
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
-    await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+    try {
+      await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+    } catch (error) {
+      // The child runs in its own group and may hold the token, so one that
+      // did not start is stopped here, or it would outlive the agent.
+      transport.kill();
+      throw error;
+    }
     return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
   }
 
