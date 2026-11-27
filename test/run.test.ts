@@ -859,3 +859,16 @@ test(`an extra server offers at most ${MAX_SERVER_TOOLS} tools and ${MAX_SERVER_
   assert.equal(lines.filter((l) => l.includes(`more than ${MAX_SERVER_LISTING_BYTES} bytes`)).length, 2);
   tools.close();
 });
+
+test('a server that starts but has every tool left out counts as unavailable', async () => {
+  const bad = { type: 'object', properties: { a: { type: 'nope' } } };
+  const lists: Record<string, { name: string; inputSchema: Record<string, unknown> }[]> = {
+    '': [{ name: 'list_jobs', inputSchema: { type: 'object' } }],
+    xdmod: [{ name: 'site_usage', inputSchema: bad }],
+  };
+  const tools = new RunTools(async (name) => listingTools(lists[name]!), ['', 'xdmod'], {}, 1000);
+  await openQuietly(tools);
+  assert.deepEqual(tools.availableServers(), ['']);
+  assert.deepEqual(tools.unavailableServers(), ['xdmod']);
+  tools.close();
+});

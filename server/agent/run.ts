@@ -421,7 +421,6 @@ export class RunTools {
         return;
       }
       if (result.value.length === 0) return;
-      this.up.add(server);
       const seen = new Set<string>();
       let count = 0;
       let bytes = 0;
@@ -449,10 +448,13 @@ export class RunTools {
         }
         count += 1;
         bytes += size;
+        this.up.add(server);
         const entry = { server, tool: { ...tool, name }, remote: tool.name };
         this.offered.set(name, entry);
         this.tools.push(entry.tool);
       }
+      // A server none of whose tools could be offered is of no use this turn.
+      if (!this.up.has(server)) this.discard(server);
     });
   }
 
