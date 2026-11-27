@@ -249,7 +249,7 @@ export class AgentThread extends LitElement {
         <h2 class="vh">${this.config?.name || t('title')}</h2>
         ${item.text !== '' ? html`<ood-agent-markdown class="md" .content=${{ text: item.text, streaming }}></ood-agent-markdown>` : nothing}
         ${item.tools.map((tool) => this.tool(tool))}
-        ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : 'cut_off')}</p>` : nothing}
+        ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : item.incomplete === 'length' ? 'cut_length' : 'cut_off')}</p>` : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;
   }

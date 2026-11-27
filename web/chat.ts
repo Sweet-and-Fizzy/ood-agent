@@ -644,7 +644,11 @@ export class AgentChat extends LitElement {
           this.say(t('stopped_announce'));
         } else {
           const last = [...this.items].reverse().find((item) => item.kind === 'assistant');
-          if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: last.text.trim() }));
+          if (last && last.kind === 'assistant' && event.result?.cutShort) {
+            last.incomplete = 'length';
+            this.touch();
+            this.say(t('answer_cut_short', { text: last.text.trim() }));
+          } else if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: last.text.trim() }));
         }
         break;
       }

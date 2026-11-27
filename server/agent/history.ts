@@ -4,6 +4,9 @@ import type { Message as AguiMessage } from '@ag-ui/core';
 import type { CallRecord, Conversation } from '../../shared/conversation.js';
 import type { ChatMessage } from '../model/client.js';
 
+/** How a note from the agent starts in the model's history, which tells it apart from the user's messages. */
+export const NOTE_PREFIX = "[Note from the assistant's host, not from the user]";
+
 export const WAITING = "Waiting for the user's approval. Nothing has run yet.";
 
 /** What the model is told about a write that has no tool message of its own. */
@@ -40,7 +43,7 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
         out.push({ role: 'user', content: message.content });
         break;
       case 'note':
-        out.push({ role: 'user', content: `[Note from the assistant's host, not from the user] ${message.content}` });
+        out.push({ role: 'user', content: `${NOTE_PREFIX} ${message.content}` });
         break;
       case 'tool':
         out.push({ role: 'tool', tool_call_id: message.toolCallId, content: message.content });

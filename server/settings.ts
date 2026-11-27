@@ -19,6 +19,24 @@ export interface Limits {
   preview_chars: number;
 }
 
+/** How much of a conversation each model request carries; see server/agent/context.ts. */
+export interface ContextSettings {
+  /** The model's context size, in tokens. */
+  window_tokens: number;
+  /** Room kept for the reply when estimating. Unset, a quarter of window_tokens, at most 8192. */
+  reply_tokens: number;
+  /** Set only when the site sets reply_tokens, and then sent as each request's max_tokens. */
+  max_tokens?: number;
+  /** Past this estimate, the oldest tool results are set aside. Unset, it scales with window_tokens. */
+  clear_after_tokens: number;
+  /** The most recent tool results, which are never set aside for the threshold. */
+  keep_results: number;
+  /** The budget shared by the results of one step's reads. Unset, it scales with window_tokens. */
+  step_tokens: number;
+  /** UTF-8 bytes counted as one token when estimating; at least 1, and may be a decimal. */
+  bytes_per_token: number;
+}
+
 export interface Theme {
   accent?: string;
   background?: string;
@@ -30,6 +48,7 @@ export interface Settings {
   ood_api: { command: string };
   tools: { writes: string[] };
   limits: Limits;
+  context: ContextSettings;
   approvals: {
     expire_minutes: number;
     /** Whether reads that came before a proposed change are checked for instructions addressed to the assistant. */
@@ -55,12 +74,22 @@ const DEFAULT_LIMITS: Limits = {
   preview_chars: 8000,
 };
 
+const DEFAULT_CONTEXT: ContextSettings = {
+  window_tokens: 131072,
+  reply_tokens: 8192,
+  clear_after_tokens: 45000,
+  keep_results: 4,
+  step_tokens: 70000,
+  bytes_per_token: 3,
+};
+
 const KNOWN: Record<string, readonly string[] | null> = {
   enabled: null,
   model: ['base_url', 'name', 'api_key_file'],
   ood_api: ['command'],
   tools: ['writes'],
   limits: Object.keys(DEFAULT_LIMITS),
+  context: Object.keys(DEFAULT_CONTEXT),
   approvals: ['expire_minutes', 'injection_check', 'injection_model'],
   ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
@@ -117,6 +146,24 @@ function strings(value: unknown, name: string): string[] {
     fail(`${name} must be a list of strings`);
   }
   return value;
+}
+
+function contextSettings(raw: Record<string, unknown>): ContextSettings {
+  const window = positive(raw.window_tokens, 'context.window_tokens', DEFAULT_CONTEXT.window_tokens);
+  // The thresholds keep the defaults' proportions of the window unless set.
+  const scaled = (key: 'clear_after_tokens' | 'step_tokens'): number =>
+    positive(raw[key], `context.${key}`, Math.round((window * DEFAULT_CONTEXT[key]) / DEFAULT_CONTEXT.window_tokens));
+  const perToken = raw.bytes_per_token ?? DEFAULT_CONTEXT.bytes_per_token;
+  if (typeof perToken !== 'number' || !Number.isFinite(perToken) || perToken < 1) fail('context.bytes_per_token must be a number of at least 1');
+  return {
+    window_tokens: window,
+    reply_tokens: positive(raw.reply_tokens, 'context.reply_tokens', Math.min(DEFAULT_CONTEXT.reply_tokens, Math.floor(window / 4))),
+    ...(raw.reply_tokens === undefined ? {} : { max_tokens: raw.reply_tokens as number }),
+    clear_after_tokens: scaled('clear_after_tokens'),
+    keep_results: positive(raw.keep_results, 'context.keep_results', DEFAULT_CONTEXT.keep_results),
+    step_tokens: scaled('step_tokens'),
+    bytes_per_token: perToken,
+  };
 }
 
 const DISCLAIMER = "AI can make mistakes. Don't share passwords or secrets.";
@@ -180,6 +227,7 @@ export function interpret(raw: unknown): Loaded {
     const oodApi = section(raw, 'ood_api');
     const tools = section(raw, 'tools');
     const limits = section(raw, 'limits');
+    const context = section(raw, 'context');
     const approvals = section(raw, 'approvals');
     const ui = section(raw, 'ui');
     const prompt = section(raw, 'prompt');
@@ -197,6 +245,7 @@ export function interpret(raw: unknown): Loaded {
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
       ) as unknown as Limits,
+      context: contextSettings(context),
       approvals: {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
         injection_check: flag(approvals.injection_check, 'approvals.injection_check', true),
@@ -218,6 +267,14 @@ export function interpret(raw: unknown): Loaded {
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
+    }
+    const room = settings.context.window_tokens - settings.context.reply_tokens;
+    if (room <= 0) fail('context.reply_tokens must be less than context.window_tokens');
+    if (settings.context.clear_after_tokens >= room) {
+      fail('context.clear_after_tokens must be less than context.window_tokens minus context.reply_tokens');
+    }
+    if (settings.context.step_tokens >= room) {
+      fail('context.step_tokens must be less than context.window_tokens minus context.reply_tokens');
     }
     return { ok: true, settings };
   } catch (error) {

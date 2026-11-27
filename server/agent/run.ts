@@ -23,6 +23,7 @@ import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
 import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
+import { ContextView, TOO_LONG, resultInfo } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { InjectionCheck } from './injection.js';
@@ -39,6 +40,8 @@ export class Refusal extends Error {
 }
 
 class Stopped extends Error {}
+
+export const OUT_OF_ROOM = 'I ran out of room for this answer before I could write it. Ask again, perhaps for less at once.';
 
 export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
 
@@ -116,6 +119,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const CONTEXT_LIMIT = 5;
+const RATIOS_KEPT = 200;
 const READ_CHECK_LIMIT = 10;
 
 export interface ReadBefore {
@@ -396,6 +400,11 @@ export class Runner {
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
+  /**
+   * Each conversation's estimate correction, kept from turn to turn while
+   * the process runs. The oldest are dropped past RATIOS_KEPT.
+   */
+  private readonly ratios = new Map<string, number>();
   /** Writes still running in this process, by conversation and call id. */
   private readonly inflight = new Map<string, Promise<void>>();
 
@@ -438,6 +447,12 @@ export class Runner {
   /** Resolves once every write still running in this process has been saved. */
   async settled(): Promise<void> {
     while (this.inflight.size > 0) await Promise.all([...this.inflight.values()]);
+  }
+
+  private remember(id: string, ratio: number): void {
+    this.ratios.delete(id);
+    this.ratios.set(id, ratio);
+    if (this.ratios.size > RATIOS_KEPT) this.ratios.delete(this.ratios.keys().next().value!);
   }
 
   private expired(record: CallRecord): boolean {
@@ -624,6 +639,9 @@ export class Runner {
       }
       stopIfAsked();
 
+      const context = new ContextView(this.settings.context, this.ratios.get(id));
+      // Whether the turn's answer stopped at the length limit, which the page announces.
+      let endedCutShort = false;
       for (;;) {
         stopIfAsked();
         if (conversation.turn.steps >= limits.steps_per_turn) {
@@ -639,37 +657,72 @@ export class Runner {
         const modelTools = tools.available
           ? tools.tools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> }))
           : [];
+        const build = () => context.build(modelHistory(conversation, prompt), resultInfo(conversation), modelTools);
+        let view = build();
         let streamed = '';
-        let reply: Awaited<ReturnType<ModelClient['reply']>>;
-        try {
-          reply = await this.model.reply(modelHistory(conversation, prompt), modelTools, signal, (piece) => {
-            streamed += piece;
-            emitter.text(piece, messageId);
-          });
-        } catch (error) {
-          // What the user already saw is kept, marked as cut short.
-          if (streamed.trim() !== '') {
-            const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
-            await save((c) => {
-              c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
-              c.turn.steps += 1;
-            }).catch(() => {});
+        let reply: Awaited<ReturnType<ModelClient['reply']>> | undefined;
+        let refusal: ModelError | undefined;
+        while (view.ok && !reply) {
+          try {
+            reply = await this.model.reply(view.messages, modelTools, signal, (piece) => {
+              streamed += piece;
+              emitter.text(piece, messageId);
+            });
+          } catch (error) {
+            // An endpoint that counts more tokens than the estimate refuses
+            // the request; it is built again once with a higher estimate,
+            // and sent only if that changed it. The raised estimate is kept
+            // for the conversation once a request made with it succeeds.
+            if (error instanceof ModelError && error.tooLong && streamed === '') {
+              const first = refusal === undefined;
+              refusal = error;
+              const refused = JSON.stringify(view.messages);
+              const rebuilt = first && context.raise() ? build() : undefined;
+              if (rebuilt && (!rebuilt.ok || JSON.stringify(rebuilt.messages) !== refused)) view = rebuilt;
+              else view = { ok: false, tokens: 0, reason: TOO_LONG, cause: 'history' };
+              continue;
+            }
+            // What the user already saw is kept, marked as cut short.
+            if (streamed.trim() !== '') {
+              const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+              await save((c) => {
+                c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
+                c.turn.steps += 1;
+              }).catch(() => {});
+            }
+            throw error;
           }
-          throw error;
         }
-        emitter.endText();
+        if (!view.ok || !reply) {
+          if (!view.ok && view.cause === 'prompt') {
+            process.stderr.write(`ood-agent: the system prompt and tools come to about ${view.tokens} tokens, more than context.window_tokens minus context.reply_tokens allows\n`);
+          }
+          if (refusal) process.stderr.write(`ood-agent: the model refused a request as too long (${refusal.detail ?? refusal.message})\n`);
+          await this.say(emitter, view.ok ? TOO_LONG : view.reason, save);
+          break;
+        }
+        context.observe(reply.promptTokens);
+        this.remember(id, context.correction);
         const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
+        // A reply that ran into the length limit is saved as cut short. One
+        // left with no text, its room spent on reasoning, says so.
+        const cutShort = reply.cutOff && calls.length === 0;
+        const content = cutShort && reply.text.trim() === '' ? OUT_OF_ROOM : reply.text;
+        if (content !== reply.text) emitter.text(content, messageId);
+        emitter.endText();
         const assistant: AssistantMessage = {
           id: messageId,
           role: 'assistant',
-          content: reply.text,
+          content,
           ...(calls.length > 0 ? { toolCalls: calls } : {}),
+          ...(cutShort ? { incomplete: 'length' as const } : {}),
           createdAt: iso(this.now()),
         };
         await save((c) => {
           c.messages.push(assistant);
           c.turn.steps += 1;
         });
+        endedCutShort = cutShort;
         for (const call of calls) emitter.toolCall(call.id, call.name, call.arguments, messageId);
         if (calls.length > 0) await this.checkpoint('calls-saved');
         if (calls.length === 0) break;
@@ -732,7 +785,7 @@ export class Runner {
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
-      emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers });
+      emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
       await this.end(id, emitter, error, input.runId);
     } finally {
@@ -763,7 +816,10 @@ export class Runner {
       if (!(saveError instanceof NotFound)) process.stderr.write(`ood-agent: could not save the end of a run (${(saveError as Error).message})\n`);
     }
     if (stopped) emitter.finished({ type: 'cancelled' });
-    else if (error instanceof ModelError) emitter.error(error.message, `model_${error.kind}`);
+    else if (error instanceof ModelError) {
+      if (error.detail) process.stderr.write(`ood-agent: the model refused a request (${error.detail})\n`);
+      emitter.error(error.message, `model_${error.kind}`);
+    }
     else {
       process.stderr.write(`ood-agent: run failed: ${(error as Error).stack ?? String(error)}\n`);
       emitter.error('The assistant hit an internal error. Nothing further was changed.', 'internal');

@@ -27,7 +27,13 @@ function state(): AppState {
   const runner = new Runner({
     settings,
     store,
-    model: new ModelClient({ baseURL: settings.model.base_url, model: settings.model.name, apiKey, timeoutMs: settings.limits.model_seconds * 1000 }),
+    model: new ModelClient({
+      baseURL: settings.model.base_url,
+      model: settings.model.name,
+      apiKey,
+      timeoutMs: settings.limits.model_seconds * 1000,
+      maxTokens: settings.context.max_tokens,
+    }),
     startChild,
   });
   return { enabled: true, settings, store, runner, probe: startChild };

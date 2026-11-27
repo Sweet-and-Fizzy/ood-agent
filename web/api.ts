@@ -52,7 +52,7 @@ export interface ToolCall {
 
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' } }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length' } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
@@ -126,7 +126,8 @@ export interface AgEvent {
   messages?: Message[];
   message?: string;
   outcome?: { type: 'success' | 'cancelled' | 'interrupt'; interrupts?: Interrupt[] };
-  result?: { answers?: { interruptId: string; state: string; outcome?: string }[] };
+  /** `cutShort` when the turn's answer stopped at the model's length limit. */
+  result?: { answers?: { interruptId: string; state: string; outcome?: string }[]; cutShort?: boolean };
 }
 
 export class ApiError extends Error {
