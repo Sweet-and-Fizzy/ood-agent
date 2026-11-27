@@ -355,7 +355,9 @@ export function createApp(options: AppOptions): RequestListener & {
       const body = (await readJson(req)) as { rating?: unknown; feedback?: unknown } | null;
       const rating = body?.rating;
       if (!body || typeof body !== 'object' || (rating !== 'helpful' && rating !== 'not_helpful')) throw new HttpError(400, 'rating must be "helpful" or "not_helpful"');
-      if (rating === 'not_helpful' && body.feedback !== undefined && body.feedback !== null && (typeof body.feedback !== 'string' || body.feedback.length > 500)) throw new HttpError(400, 'feedback must be text of at most 500 characters');
+      if (rating === 'not_helpful' && body.feedback !== undefined && body.feedback !== null && (typeof body.feedback !== 'string' || [...body.feedback].length > 500)) throw new HttpError(400, 'feedback must be text of at most 500 characters');
+      // Characters are counted as code points, as Python's len() counts them,
+      // so an emoji is one character.
       // As in the shared design, feedback text is for not-helpful answers
       // only (on a helpful one it is ignored) and is never logged or
       // returned. Until the app has a way to send it to the site's team, it

@@ -91,6 +91,8 @@ test('an answer is rated as in ACCESS, the rating replaces the last one, and not
   assert.equal(first.status, 200);
   assert.deepEqual(await first.json(), { message_id: answer, rating: 'not_helpful' });
   assert.equal((await rate(answer, { rating: 'not_helpful', feedback: 'x'.repeat(500) })).status, 200, 'up to 500 characters');
+  assert.equal((await rate(answer, { rating: 'not_helpful', feedback: '🧪'.repeat(500) })).status, 200, 'an emoji is one character');
+  assert.equal((await rate(answer, { rating: 'not_helpful', feedback: '🧪'.repeat(501) })).status, 400, 'and 501 of them are too many');
   for (const feedback of ['fine', 'x'.repeat(2001), 7]) assert.equal((await rate(answer, { rating: 'helpful', feedback })).status, 200, 'text on a helpful rating is ignored, not refused');
   assert.equal((await rate(answer, { rating: 'helpful' })).status, 200);
   assert.deepEqual((await (await fetch(`${url}/api/threads/${id}/ratings`)).json()), { ratings: { [answer]: 'helpful' } });

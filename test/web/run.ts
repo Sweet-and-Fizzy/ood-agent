@@ -768,6 +768,18 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await idle(page);
     check('try again: the new answer takes the old one\'s place under the same question', (await page.locator('.msg-assistant', { hasText: 'A first try.' }).count()) === 0 && (await page.locator('.msg-user', { hasText: 'rate and retry me' }).count()) === 1 && (await page.locator('.msg-assistant').count()) === 1);
     check('try again: the new answer starts unrated, and focus is in the message box', (await down.getAttribute('aria-pressed')) === 'false' && (await focused(page))?.tag === 'textarea');
+    // A screen reader speaks the live region only when its text changes, so a
+    // rating is announced by clearing the region and then filling it: two
+    // answers rated alike are both spoken.
+    await page.locator('.live').evaluate((live) => {
+      const said: string[] = [];
+      (window as unknown as { said: string[] }).said = said;
+      new MutationObserver(() => said.push(live.textContent ?? '')).observe(live, { childList: true, characterData: true, subtree: true });
+    });
+    await down.click();
+    await page.waitForTimeout(300);
+    const said = await page.evaluate(() => (window as unknown as { said: string[] }).said);
+    check('rate: the announcement clears the live region first, so the same words are spoken again', said.length >= 2 && said.at(-2) === '' && (said.at(-1) ?? '').startsWith('Rated not helpful'), JSON.stringify(said));
     await axe(page, 'answer actions');
 
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"77"}' }] }, { text: 'Left job 77 alone.' });

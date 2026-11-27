@@ -719,7 +719,13 @@ export class AgentChat extends LitElement {
     this.thank(null);
     try {
       await api.rate(id, item.id, rating);
-      if (this.currentId !== id) return;
+      // A later rating of the same answer, made while this one was saving,
+      // speaks for itself.
+      if (this.currentId !== id || this.ratings[item.id] !== rating) return;
+      // The live region speaks only on a change, and two answers rated alike
+      // would say the same words.
+      this.say('');
+      await this.updateComplete;
       this.say(t('rated', { label: t(rating === 'helpful' ? 'rate_helpful' : 'rate_not_helpful').toLowerCase() }));
       this.thank(item.id);
     } catch (error) {
