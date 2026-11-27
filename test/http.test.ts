@@ -406,6 +406,36 @@ test('the connect route refuses changes from other sites, and is not there witho
   }
 });
 
+test('no piece of a token the check echoes reaches the response or the log', async () => {
+  const h = await harness();
+  const { settings } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  const lines: string[] = [];
+  const bodies: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  const tokens = ['t0k-cap.S3cr3tPartQwXyzLongEnough', 't0k-split.S3cr3tPartQwXyzLongEnough', 't0k-secret.S3cr3tPartQwXyzLongEnough'];
+  try {
+    for (const token of tokens) {
+      const refused = await put(url, origin, { token });
+      assert.equal(refused.status, 400);
+      bodies.push(await refused.text());
+    }
+  } finally {
+    process.stderr.write = write;
+    server.close();
+    await h.close();
+  }
+  assert.equal(lines.filter((l) => /xdmod token check error: .*\[token\]/.test(l)).length, 3, 'each check is logged');
+  for (const token of tokens) {
+    for (let i = 0; i + 4 <= token.length; i++) {
+      const piece = token.slice(i, i + 4);
+      assert.ok(!bodies.some((b) => b.includes(piece)), `a piece of ${token.slice(0, 9)} is in a response`);
+      assert.ok(!lines.some((l) => l.includes(piece)), `a piece of ${token.slice(0, 9)} is in a log line`);
+    }
+  }
+});
+
 /** Waits until the fake check has been started `count` times. */
 async function checksStarted(argsLog: string, count: number): Promise<void> {
   while (readFileSync(argsLog, 'utf8').split('\n').filter(Boolean).length < count) await new Promise((r) => setTimeout(r, 10));

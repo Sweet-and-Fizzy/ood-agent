@@ -129,3 +129,24 @@ test('a check that takes too long is killed with everything it started, as when 
   if (!gone) process.kill(pid, 'SIGKILL');
   assert.ok(gone, 'the wrapper\'s child, which read nothing but could hold the token, outlived the timeout');
 });
+
+/** Every piece of the token four characters or longer that appears in `text`. */
+function fragments(token: string, text: string): string[] {
+  const found: string[] = [];
+  for (let i = 0; i + 4 <= token.length; i++) {
+    const piece = token.slice(i, i + 4);
+    if (text.includes(piece)) found.push(piece);
+  }
+  return found;
+}
+
+test('no piece of the token is in a check\'s message, even cut at the output cap, split across chunks, or only its secret part', async () => {
+  const { command } = fakeCheckCommand();
+  for (const token of ['t0k-cap.S3cr3tPartQwXyzLongEnough', 't0k-split.S3cr3tPartQwXyzLongEnough', 't0k-secret.S3cr3tPartQwXyzLongEnough']) {
+    const result = await checkToken(checkServer(command), token, 'alice', 10_000);
+    assert.equal(result.status, 'error');
+    const message = result.status === 'error' ? result.message : '';
+    assert.match(message, /\[token\]/, `the check's line is still reported for ${token.slice(0, 9)}`);
+    assert.deepEqual(fragments(token, message), [], `pieces of ${token.slice(0, 9)} are in its message`);
+  }
+});

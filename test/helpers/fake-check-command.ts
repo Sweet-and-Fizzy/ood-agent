@@ -3,7 +3,10 @@
 // does. t0k-ok passes, t0k-warn is a token for another user (exit 3),
 // t0k-hang never answers, t0k-slow... passes after a second, t0k-wrap runs
 // a long sleep without exec, as a wrapper script would, and writes the
-// sleep's pid to `pidFile`, and anything else is refused (exit 1). A token that
+// sleep's pid to `pidFile`, t0k-cap.* is printed on standard output so the
+// output cap falls inside it, t0k-split.* is printed in two pieces with a line
+// on standard error between, t0k-secret.* prints only the part after its
+// first dot, and anything else is refused (exit 1). A token that
 // reaches its argv or environment makes it fail with "token leaked", so a
 // test expecting ok sees the leak. Each call records its argv in `argsLog`.
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -29,6 +32,12 @@ case "$token" in
   t0k-hang) exec sleep 30;;
   t0k-wrap) sleep 30 & echo $! > '${pidFile}'; wait;;
   t0k-slow*) sleep 1; echo ok; exit 0;;
+  t0k-cap.*) head -c 65516 /dev/zero | tr '\\0' '\\n'; printf 'bad token %s\\n' "$token"; exit 1;;
+  t0k-split.*)
+    printf 'bad token %s' "$(printf '%s' "$token" | cut -c1-12)"; sleep 0.2
+    echo "a line on standard error" >&2; sleep 0.2
+    printf '%s\\n' "$(printf '%s' "$token" | cut -c13-)"; exit 1;;
+  t0k-secret.*) printf 'bad key %s\\n' "\${token#*.}"; exit 1;;
   *) echo "XDMoD refused the token" >&2; exit 1;;
 esac
 `,

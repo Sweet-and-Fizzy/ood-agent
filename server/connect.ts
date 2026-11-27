@@ -112,7 +112,11 @@ const MAX_CHECK_OUTPUT = 64 * 1024;
 export function checkToken(server: ToolServer, token: string, username: string, timeoutMs: number): Promise<CheckResult> {
   const args = [...(server.connect?.check_args ?? []), '--expect-user', username];
   return new Promise((resolve) => {
-    let output = '';
+    // Each stream is kept apart, so a line on one cannot split the token on
+    // the other, and the message is the last line of the one written to last.
+    const output = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    const kept = { stdout: 0, stderr: 0 };
+    let last: 'stdout' | 'stderr' = 'stdout';
     let done = false;
     const finish = (result: CheckResult): void => {
       if (done) return;
@@ -133,21 +137,48 @@ export function checkToken(server: ToolServer, token: string, username: string, 
       }
       finish({ status: 'error', message: 'the XDMoD check took too long' });
     }, timeoutMs);
-    const collect = (chunk: Buffer): void => {
-      if (output.length < MAX_CHECK_OUTPUT) output += chunk.toString('utf8');
+    const collect = (stream: 'stdout' | 'stderr') => (chunk: Buffer): void => {
+      if (chunk.toString('utf8').trim() !== '') last = stream;
+      const room = MAX_CHECK_OUTPUT - kept[stream];
+      if (room <= 0) return;
+      const piece = chunk.subarray(0, room);
+      output[stream].push(piece);
+      kept[stream] += piece.length;
     };
-    child.stdout.on('data', collect);
-    child.stderr.on('data', collect);
+    child.stdout.on('data', collect('stdout'));
+    child.stderr.on('data', collect('stderr'));
     child.on('error', () => finish({ status: 'error', message: CHECK_FAILED }));
     // A check that exits before reading leaves the write to fail; its exit says why.
     child.stdin.on('error', () => {});
     child.stdin.end(`${token}\n`);
     child.on('close', (code) => {
       // Belt and braces: whatever the check printed, the token is not passed on.
-      const line = (token ? output.split(token).join('[token]') : output).trim().split('\n').at(-1)?.trim().slice(0, 500) ?? '';
+      const text = redact(Buffer.concat(output[last]).toString('utf8'), token);
+      const line = text.trim().split('\n').at(-1)?.trim().slice(0, 500) ?? '';
       if (code === 0) finish({ status: 'ok' });
       else if (code === 3) finish({ status: 'warning', message: line || 'the token is not for this account' });
       else finish({ status: 'error', message: line || CHECK_FAILED });
     });
   });
+}
+
+/**
+ * The text with the token taken out: the whole token, its secret part (after
+ * the first `.`, as in an XDMoD API token), and a piece of either at the very
+ * end, where the output cap may have cut it.
+ */
+export function redact(text: string, token: string): string {
+  if (token === '') return text;
+  const dot = token.indexOf('.');
+  const secrets = dot > 0 && dot < token.length - 1 ? [token, token.slice(dot + 1)] : [token];
+  let out = secrets.reduce((t, secret) => t.split(secret).join('[token]'), text).trimEnd();
+  for (const secret of secrets) {
+    for (let n = Math.min(secret.length - 1, out.length); n >= 4; n--) {
+      if (out.endsWith(secret.slice(0, n))) {
+        out = `${out.slice(0, -n)}[token]`;
+        break;
+      }
+    }
+  }
+  return out;
 }
