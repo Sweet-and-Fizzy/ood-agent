@@ -68,7 +68,7 @@ const DEFAULT_LIMITS: Limits = {
   read_seconds: 60,
   write_seconds: 300,
   turn_seconds: 600,
-  steps_per_turn: 8,
+  steps_per_turn: 12,
   turns_running: 3,
   tool_result_bytes: 32768,
   preview_chars: 8000,

@@ -70,7 +70,7 @@ model:
 | `limits.read_seconds` | `60` | One read; a slower read is stopped |
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
 | `limits.turn_seconds` | `600` | One turn, from the user's message to the answer; time spent waiting on a card does not count |
-| `limits.steps_per_turn` | `8` | Model responses in one turn |
+| `limits.steps_per_turn` | `12` | Model responses in one turn. It stops a model that goes round in circles; finding why a job failed, fixing it and resubmitting takes 8 to 12 |
 | `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; another question waits until one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
