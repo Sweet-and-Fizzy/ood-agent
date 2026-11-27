@@ -17,6 +17,8 @@ export class ChildTransport implements Transport {
   private child?: ChildProcess;
   private readonly buffer = new ReadBuffer({ maxBufferSize: MAX_MESSAGE_BYTES });
   private exited = false;
+  /** Held only until it is written to the child; never a plain property, so inspect and JSON cannot show it. */
+  #token?: string;
 
   constructor(
     private readonly command: string,
@@ -24,12 +26,14 @@ export class ChildTransport implements Transport {
     private readonly env: NodeJS.ProcessEnv,
     /** Where the child's standard error goes; ood-api writes its audit records there. */
     private readonly stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
-    private readonly token?: string,
-  ) {}
+    token?: string,
+  ) {
+    this.#token = token;
+  }
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const token = this.token;
+      const token = this.#token;
       const child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
         env: this.env,
         stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
@@ -45,9 +49,11 @@ export class ChildTransport implements Transport {
       });
       child.once('spawn', () => {
         tokenPipe?.end(`${token}\n`);
+        this.#token = undefined;
         resolve();
       });
       child.once('error', (error) => {
+        this.#token = undefined;
         if (this.exited) return;
         this.exited = true;
         reject(error);
@@ -99,6 +105,11 @@ export class ChildTransport implements Transport {
     } catch {
       this.child?.kill('SIGKILL');
     }
+  }
+
+  /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
+  toJSON(): Record<string, never> {
+    return {};
   }
 
   get pid(): number | undefined {

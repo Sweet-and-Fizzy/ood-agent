@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
@@ -187,4 +188,17 @@ test('a child that never finishes starting is killed, token and all', async () =
   const left = alive();
   if (left) process.kill(pid, 'SIGKILL');
   assert.ok(!left, 'the child that failed to start was left running');
+});
+
+test('neither inspecting nor serializing a started child shows its token', async () => {
+  const { command } = fakeToolsCommand('xdmod');
+  const child = await ToolChild.start(command, [], { ...process.env }, 10_000, 't0k-inspect');
+  try {
+    for (const target of [child, (child as unknown as { transport: object }).transport]) {
+      assert.ok(!inspect(target, { depth: Infinity, showHidden: true }).includes('t0k-inspect'), 'inspect shows the token');
+      assert.ok(!JSON.stringify(target).includes('t0k-inspect'), 'JSON shows the token');
+    }
+  } finally {
+    child.close();
+  }
 });

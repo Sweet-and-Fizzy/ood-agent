@@ -57,6 +57,11 @@ export class ToolChild {
     return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
   }
 
+  /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
+  toJSON(): Record<string, never> {
+    return {};
+  }
+
   get busyWithWrite(): boolean {
     return this.writing;
   }
