@@ -37,17 +37,29 @@ if (!withTests) keepMeta('server', await build({
   logLevel: 'warning',
 }));
 
-// The approval checks' evaluation, run by hand against the site's model.
-if (!withTests) await build({
+// The approval checks' evaluation and the model probe, run by hand on the
+// portal host against the site's model.
+if (!withTests) keepMeta('eval', await build({
   entryPoints: ['server/eval/main.ts'],
   outfile: 'build/eval-approvals.cjs',
   bundle: true,
   platform: 'node',
   target: 'node22',
   format: 'cjs',
-  sourcemap: true,
+  sourcemap: 'external',
+  metafile: true,
   logLevel: 'warning',
-});
+}));
+if (!withTests) keepMeta('probe', await build({
+  entryPoints: ['scripts/probe-model.mjs'],
+  outfile: 'build/probe-model.mjs',
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'esm',
+  metafile: true,
+  logLevel: 'warning',
+}));
 
 // The element's stylesheet is minified and bundled as text: the element's
 // shadow root adopts it, so it needs no file of its own.

@@ -1,1 +1,1 @@
-["build/server.cjs", "public/app.js", "public/widget.js", "public/app.css", "THIRD_PARTY_NOTICES"]
+["build/server.cjs", "build/eval-approvals.cjs", "build/probe-model.mjs", "public/app.js", "public/widget.js", "public/app.css", "THIRD_PARTY_NOTICES"]
