@@ -148,7 +148,7 @@ servers:
       url: https://xdmod.example.edu
 ```
 
-**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off.
+**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
 
 **Environment.** ood-api gets the per-user server's whole environment, as before. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
 
@@ -156,11 +156,21 @@ A server that cannot start or list its tools is left out of that run, and the lo
 
 **Where xdmod-mcp goes.** Install it on the OnDemand host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its README has the steps. Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
 
+xdmod-mcp checks XDMoD's certificate against Python's certifi bundle, not the system's store. A site whose XDMoD certificate is from an internal CA sets `SSL_CERT_FILE` to the system bundle with `pun_custom_env` in `/etc/ood/config/nginx_stage.yml`, and lists `SSL_CERT_FILE` in the server's `env`, as `env: [SSL_CERT_FILE]`:
+
+```yaml
+# /etc/ood/config/nginx_stage.yml
+pun_custom_env:
+  SSL_CERT_FILE: /etc/pki/tls/certs/ca-bundle.crt
+```
+
 ### Connect XDMoD
 
 With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check_args` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
 
 The token is kept only in the memory of the user's per-user server. It is never written to disk, the conversation store, a conversation, the log or a response, and the model never sees it. Each run hands it to xdmod-mcp on an inherited pipe (`--token-fd 3`), never in its arguments or environment, since the user's other processes can read both from `/proc`. When the per-user server stops, the token is gone and the page asks for it again. Disconnecting drops it from memory and stops the xdmod-mcp of any answer already underway, which then tells the user to send their message again; connecting another token does the same. The token stays valid in XDMoD until the user revokes it there or it expires. A token still being checked when the user disconnects is not used.
+
+Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`. Such a page can call the assistant's routes as the signed-in user, so it could connect the user's assistant to another XDMoD account or read the assistant's answers. The same already holds for ood-api's tools, as [Before turning it on](#before-turning-it-on) describes. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
 XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. On XDMoD 11.0, any token can download the whole center's job records, with usernames, through the raw-data export, not only its holder's. The page says so and tells users to treat the token like a password. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
 
