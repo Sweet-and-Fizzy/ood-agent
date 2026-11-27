@@ -1,6 +1,7 @@
 // Markdown from the model, rendered to DOM. Raw HTML is shown as text,
 // images are reduced to their alt text, and only http, https and mailto
-// links survive, each followed by the host or address it goes to.
+// links, and links to pages on this portal that a tool gave, survive, each
+// followed by the host or address it goes to.
 import createDOMPurify, { type Config } from 'dompurify';
 import { Marked, type Token, type TokensList } from 'marked';
 import { iconNode } from './icons.js';
@@ -16,7 +17,8 @@ const SANITIZE_CONFIG: Config & { RETURN_DOM_FRAGMENT: true } = {
     'table', 'thead', 'tbody', 'tr', 'th', 'td',
   ],
   ALLOWED_ATTR: ['href', 'title', 'align', 'start'],
-  ALLOWED_URI_REGEXP: /^(?:https?|mailto):/i,
+  // A path on this site is let through here and checked by portalHref.
+  ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/(?!\/))/i,
   RETURN_DOM_FRAGMENT: true,
 };
 
@@ -60,6 +62,68 @@ function el(tag: string, attrs: Record<string, string> = {}, children: Node[] = 
   return node;
 }
 
+// A link on this portal opens with the user's session and is labelled as
+// the portal's own, so the model may link only to a page that one of the
+// tools that build portal addresses gave in this conversation. A file the
+// assistant read, a search or a job's script is a tool result too, but its
+// text is whatever someone wrote, so a path in it never becomes a link.
+// Even then,
+// paths where a plain GET acts or connects elsewhere stay text: /nginx/
+// stops or restarts the user's server, /logout signs them out, the
+// Dashboard's apps/restart sends to /nginx/stop, its products pages run
+// developer actions, and noVNC connects to whatever host its query names.
+const ACTING = [/^\/nginx\//i, /^\/logout/i, /novnc/i, /^\/pun\/[^/]+\/dashboard\/apps\/restart/i, /^\/pun\/[^/]+\/dashboard\/products/i];
+const IN_TEXT = /\/pun\/[^\s"'`<>()[\]{},]+/g;
+
+let toolPaths = new Set<string>();
+
+/** A path on this portal, resolved, as path and query; null when it is not one. */
+function onPortal(href: string, origin: string): URL | null {
+  if (!href.startsWith('/') || href.startsWith('//')) return null;
+  let url: URL;
+  try {
+    url = new URL(href, origin);
+  } catch {
+    return null;
+  }
+  // An encoded slash, backslash or dot would be decoded by the web server
+  // into a different path from the one checked here.
+  if (url.origin !== origin || /%(?:2f|5c|2e)|\\/i.test(url.pathname)) return null;
+  return url;
+}
+
+/** The tools whose answers give portal pages they built themselves. */
+export const LINK_SOURCES: readonly string[] = ['list_interactive_apps', 'list_interactive_sessions'];
+
+/**
+ * Records the portal paths in the answers of the link-source tools in the
+ * conversation, which links may use.
+ */
+export function setToolResults(results: Iterable<{ name: string; result?: string }>, origin: string = window.location.origin): void {
+  const found = new Set<string>();
+  for (const { name, result } of results) {
+    if (!LINK_SOURCES.includes(name) || result === undefined) continue;
+    const text = result;
+    for (const match of text.matchAll(IN_TEXT)) {
+      const url = onPortal(match[0].replace(/[.:;!?]+$/, ''), origin);
+      if (url) found.add(`${url.pathname}${url.search}`);
+    }
+  }
+  toolPaths = found;
+}
+
+/**
+ * A path on this portal as the link to write, or null when it may not be
+ * one: a tool must have given exactly that path and query in this
+ * conversation, and it must not be one that acts on a plain visit.
+ */
+export function portalHref(href: string, origin: string = window.location.origin, known: ReadonlySet<string> = toolPaths): string | null {
+  const url = onPortal(href, origin);
+  if (!url || ACTING.some((pattern) => pattern.test(url.pathname))) return null;
+  if (!known.has(`${url.pathname}${url.search}`)) return null;
+  return `${url.pathname}${url.search}${url.hash}`;
+}
+
 /** The text shown after a link: its host, or the address of a mailto link. */
 export function linkTarget(href: string): string {
   try {
@@ -75,7 +139,15 @@ function toFragment(tokens: Token[], links: TokensList['links'], complete: boole
   const fragment = purify.sanitize(marked.parser(list), SANITIZE_CONFIG) as DocumentFragment;
 
   fragment.querySelectorAll('a').forEach((link) => {
-    const href = link.getAttribute('href');
+    let href = link.getAttribute('href');
+    if (href?.startsWith('/')) {
+      href = portalHref(href);
+      if (href !== null) {
+        link.setAttribute('href', href);
+        link.after(el('span', { class: 'link-host' }, [document.createTextNode(`(${t('this_portal')})`)]));
+        return;
+      }
+    }
     if (href === null) {
       link.replaceWith(...Array.from(link.childNodes));
       return;
@@ -84,21 +156,31 @@ function toFragment(tokens: Token[], links: TokensList['links'], complete: boole
     if (target !== '') link.after(el('span', { class: 'link-host' }, [document.createTextNode(`(${target})`)]));
   });
 
+  // The buttons wait until a block is complete, so they are not replaced
+  // under the pointer while the block is still arriving.
+  const open = (label: string): HTMLElement =>
+    el('button', { type: 'button', class: 'btn ghost icon-btn open-pane', title: label, 'aria-label': label, 'aria-expanded': 'false', 'data-action': 'open-pane' }, [iconNode('panel')]);
+
   fragment.querySelectorAll('table').forEach((table) => {
     const wrapper = el('div', { class: 'table-wrap', tabindex: '0', role: 'group', 'aria-label': t('table') });
-    table.replaceWith(wrapper);
-    wrapper.append(table);
     table.querySelectorAll('thead th').forEach((th) => th.setAttribute('scope', 'col'));
+    if (complete) {
+      const block = el('div', { class: 'table-block', 'data-block': 'table' });
+      table.replaceWith(block);
+      wrapper.append(table);
+      block.append(wrapper, el('div', { class: 'block-tools' }, [open(t('open_table_in_panel'))]));
+    } else {
+      table.replaceWith(wrapper);
+      wrapper.append(table);
+    }
   });
 
-  // The copy button waits until the block is complete, so it is not
-  // replaced under the pointer while the code is still arriving.
   if (complete) {
     fragment.querySelectorAll('pre').forEach((pre) => {
-      const button = el('button', { type: 'button', class: 'btn ghost icon-btn copy-code', title: t('copy_code'), 'aria-label': t('copy_code'), 'data-action': 'copy-code' }, [iconNode('copy')]);
-      const wrapper = el('div', { class: 'code-block' });
+      const copy = el('button', { type: 'button', class: 'btn ghost icon-btn copy-code', title: t('copy_code'), 'aria-label': t('copy_code'), 'data-action': 'copy-code' }, [iconNode('copy')]);
+      const wrapper = el('div', { class: 'code-block', 'data-block': 'code' });
       pre.replaceWith(wrapper);
-      wrapper.append(pre, el('div', { class: 'code-tools' }, [button]));
+      wrapper.append(pre, el('div', { class: 'code-tools' }, [open(t('open_code_in_panel')), copy]));
     });
   }
   return fragment;

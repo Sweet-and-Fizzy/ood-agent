@@ -3,7 +3,7 @@
 // and the reason goes to the log.
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { Runner } from './agent/run.js';
+import { Runner, SHUTDOWN } from './agent/run.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { loadSettings, readModelKey } from './settings.js';
@@ -22,7 +22,8 @@ function state(): AppState {
   }
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
-  const startChild = (): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, process.env, settings.limits.read_seconds * 1000);
+  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> =>
+    ToolChild.start(settings.ood_api.command, { ...process.env, ...env }, settings.limits.read_seconds * 1000);
   const runner = new Runner({
     settings,
     store,
@@ -45,9 +46,18 @@ const server = createServer(app);
 server.requestTimeout = 0;
 server.listen(Number(process.env.PORT ?? 3000));
 
-// On Passenger's stop, writes still running are given time to finish and be saved.
+// On Passenger's stop, turns still running are stopped, so each saves what
+// it had written, marked interrupted; a turn that had written nothing gets a
+// note saying it was cut off. Writes still running are given time to finish
+// and be saved. A turn saves its text as soon as it is stopped; the wait is
+// for it to end before the note is decided, and is kept under the second or
+// so that Restart Web Server allows.
 process.on('SIGTERM', () => {
   server.close();
-  const settled = appState.enabled ? appState.runner.settled() : Promise.resolve();
-  void settled.finally(() => process.exit(0));
+  const stopping = async (): Promise<void> => {
+    if (!appState.enabled) return;
+    await appState.runner.cutOff(await app.stopTurns(SHUTDOWN, 800));
+    await appState.runner.settled();
+  };
+  void stopping().finally(() => process.exit(0));
 });

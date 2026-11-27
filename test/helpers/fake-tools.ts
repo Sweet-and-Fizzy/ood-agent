@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
+if (process.env.FAKE_TOOLS_ENV_LOG) appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n`);
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
@@ -53,8 +54,14 @@ server.registerTool(
 );
 server.registerTool(
   'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('read_file', (args) => `contents of ${String(args.path)} up to ${String(args.max_size)}`),
+  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('read_file', (args) => (typeof args.text === 'string' ? args.text : `contents of ${String(args.path)} up to ${String(args.max_size)}`)),
+);
+
+server.registerTool(
+  'list_interactive_apps',
+  { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
 );
 
 server.connect(new StdioServerTransport()).catch((error) => {
