@@ -462,7 +462,7 @@ test('a disconnect while a token is being checked wins, and the PUT says it was 
   }
 });
 
-test('of two overlapping connects, the one sent later wins even when it finishes first', async () => {
+test('of two overlapping connects, the first to finish wins: one sent later that finishes first is held, and the earlier one gets 409', async () => {
   const h = await harness();
   const { settings, argsLog } = withXdmod(h);
   const { url, origin, server } = await serve(h, undefined, settings);
@@ -475,6 +475,28 @@ test('of two overlapping connects, the one sent later wins even when it finishes
     assert.equal(late.status, 409);
     assert.equal(((await late.json()) as { connected: boolean }).connected, true);
     assert.equal(h.connections.get('xdmod'), 't0k-ok');
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
+test('of two overlapping connects, one sent earlier that finishes first is held, and the later one gets 409', async () => {
+  const h = await harness();
+  const { settings, argsLog } = withXdmod(h);
+  const { url, origin, server } = await serve(h, undefined, settings);
+  try {
+    const first = put(url, origin, { token: 't0k-slow-first' });
+    await checksStarted(argsLog, 1);
+    const second = put(url, origin, { token: 't0k-slower-second' });
+    await checksStarted(argsLog, 2);
+    assert.equal((await first).status, 200);
+    const late = await second;
+    assert.equal(late.status, 409);
+    const body = (await late.json()) as { error: string; connected: boolean };
+    assert.equal(body.connected, true);
+    assert.match(body.error, /not used/);
+    assert.equal(h.connections.get('xdmod'), 't0k-slow-first');
   } finally {
     server.close();
     await h.close();

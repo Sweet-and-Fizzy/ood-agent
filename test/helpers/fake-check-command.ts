@@ -1,7 +1,7 @@
 // Makes a shell script that stands in for `xdmod-mcp check-token`: it reads
 // the token from standard input and answers by its value, as the real check
 // does. t0k-ok passes, t0k-warn is a token for another user (exit 3),
-// t0k-hang never answers, t0k-slow... passes after a second, t0k-wrap runs
+// t0k-hang never answers, t0k-slow... passes after a second and t0k-slower... after two, t0k-wrap runs
 // a long sleep without exec, as a wrapper script would, and writes the
 // sleep's pid to `pidFile`, t0k-cap.* is printed on standard output so the
 // output cap falls inside it, t0k-split.* is printed in two pieces with a line
@@ -31,6 +31,7 @@ case "$token" in
   t0k-warn) echo "this token belongs to otheruser, not the expected user"; exit 3;;
   t0k-hang) exec sleep 30;;
   t0k-wrap) sleep 30 & echo $! > '${pidFile}'; wait;;
+  t0k-slower*) sleep 2; echo ok; exit 0;;
   t0k-slow*) sleep 1; echo ok; exit 0;;
   t0k-cap.*) head -c 65516 /dev/zero | tr '\\0' '\\n'; printf 'bad token %s\\n' "$token"; exit 1;;
   t0k-split.*)
