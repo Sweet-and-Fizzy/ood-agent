@@ -16,6 +16,7 @@ export class Connections {
   // Bumped by every set and clear, so a token checked while the connection
   // changed is not set over that change.
   readonly #generations = new Map<ConnectionKind, number>();
+  readonly #listeners = new Set<(kind: ConnectionKind) => void>();
 
   get(kind: ConnectionKind): string | undefined {
     return this.#tokens.get(kind);
@@ -45,6 +46,23 @@ export class Connections {
 
   #bump(kind: ConnectionKind): void {
     this.#generations.set(kind, this.generation(kind) + 1);
+    for (const listener of [...this.#listeners]) {
+      try {
+        listener(kind);
+      } catch (error) {
+        process.stderr.write(`ood-agent: a ${kind} connection change was not handled (${(error as Error).message})\n`);
+      }
+    }
+  }
+
+  /**
+   * Calls `listener` with the kind on every set and clear, such as for a
+   * running turn to stop the children given the old token. Returns the call
+   * that stops listening.
+   */
+  onChange(listener: (kind: ConnectionKind) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
   }
 
   connected(kind: ConnectionKind): boolean {

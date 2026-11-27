@@ -15,7 +15,7 @@ import {
   type ToolCall,
   titleFrom,
 } from '../../shared/conversation.js';
-import type { Connections } from '../connect.js';
+import type { ConnectionKind, Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings } from '../settings.js';
@@ -333,6 +333,20 @@ function offeredName(server: string, remote: string): string {
   return server === '' ? remote : `${server}__${remote}`;
 }
 
+/** A tool server's connection changed during the turn, so the turn no longer uses that server. */
+export class ConnectionChanged extends Error {
+  constructor(display: string) {
+    super(`the user's ${display} connection changed during this answer, so ${display}'s tools cannot be used for the rest of it. Tell the user to send their message again.`);
+  }
+}
+
+/** The connections a run's servers take a token from, so a change reaches the run. */
+export interface RunConnections {
+  connections: Pick<Connections, 'generation' | 'onChange'>;
+  /** The connection a server's child is given a token from, if it has one. */
+  of: (server: string) => { kind: ConnectionKind; display: string } | undefined;
+}
+
 const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
 /** The longest tool name the model endpoints the agent works with take. */
 const MAX_TOOL_NAME = 64;
@@ -362,6 +376,11 @@ export class RunTools {
   private readonly up = new Set<string>();
   private readonly validators = new Map<string, Validator>();
   private readonly ajv = new AjvJsonSchemaValidator();
+  /** Each connecting server's connection generation when the turn started. */
+  private readonly generations = new Map<string, number>();
+  /** Connecting servers whose connection changed during the turn. */
+  private readonly changed = new Set<string>();
+  private unsubscribe?: () => void;
 
   constructor(
     private readonly start: StartServer,
@@ -369,10 +388,25 @@ export class RunTools {
     /** Given to each child, such as the user's TZ. */
     private readonly env: Record<string, string>,
     private readonly listTimeoutMs: number,
-  ) {}
+    private readonly connect?: RunConnections,
+  ) {
+    for (const server of servers) {
+      const connection = connect?.of(server);
+      if (connection) this.generations.set(server, connect!.connections.generation(connection.kind));
+    }
+  }
 
   /** Starts every server's child and lists its tools, all at once. */
   async open(): Promise<void> {
+    // A disconnect or a new token stops the children given the old one at
+    // once, and the rest of the turn does without that server.
+    this.unsubscribe ??= this.connect?.connections.onChange((kind) => {
+      for (const server of this.servers) {
+        if (this.connect?.of(server)?.kind !== kind) continue;
+        this.changed.add(server);
+        this.discard(server);
+      }
+    });
     const listed = await Promise.allSettled(this.servers.map((server) => this.openOne(server)));
     // Offered in the order the servers are listed, ood-api first.
     listed.forEach((result, index) => {
@@ -401,9 +435,36 @@ export class RunTools {
   }
 
   private async openOne(server: string): Promise<Tool[]> {
-    const child = await this.start(server, this.env);
+    const child = await this.startChecked(server);
     this.children.set(server, child);
     return child.listTools(this.listTimeoutMs);
+  }
+
+  /**
+   * Why this server can no longer be used in this turn: its connection
+   * changed since the turn started, so a child started now would hold
+   * another token, or none, than the turn began with.
+   */
+  connectionChanged(server: string): ConnectionChanged | undefined {
+    const connection = this.connect?.of(server);
+    if (!connection) return undefined;
+    if (this.changed.has(server) || this.connect!.connections.generation(connection.kind) !== this.generations.get(server)) {
+      return new ConnectionChanged(connection.display);
+    }
+    return undefined;
+  }
+
+  /** Starts a child of this server, unless its connection changed, before it started or while it did. */
+  private async startChecked(server: string): Promise<ToolChild> {
+    const before = this.connectionChanged(server);
+    if (before) throw before;
+    const child = await this.start(server, this.env);
+    const during = this.connectionChanged(server);
+    if (during) {
+      child.kill();
+      throw during;
+    }
+    return child;
   }
 
   get available(): boolean {
@@ -416,11 +477,13 @@ export class RunTools {
 
   /** A child of this server with nothing in flight, starting a new one if the current one is busy or gone. */
   async idle(server: string): Promise<ToolChild> {
+    const changed = this.connectionChanged(server);
+    if (changed) throw changed;
     const current = this.children.get(server);
     if (current && !current.busyWithWrite) return current;
     current?.close();
     this.children.delete(server);
-    const child = await this.start(server, this.env);
+    const child = await this.startChecked(server);
     this.children.set(server, child);
     return child;
   }
@@ -465,6 +528,8 @@ export class RunTools {
   }
 
   close(): void {
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
     for (const child of this.children.values()) child.close();
     this.children.clear();
   }
@@ -706,7 +771,13 @@ export class Runner {
     const limits = this.settings.limits;
     // Every tool server runs in the user's time zone, so the times it reports
     // are already the user's.
-    const tools = new RunTools(this.startServer, this.servers, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
+    const tools = new RunTools(this.startServer, this.servers, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000, {
+      connections: this.connections,
+      of: (server) => {
+        const connect = this.settings.servers[server]?.connect;
+        return connect ? { kind: connect.kind, display: this.settings.servers[server]!.display } : undefined;
+      },
+    });
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
@@ -990,6 +1061,8 @@ export class Runner {
       // stopped and the next call to its server gets a new one.
       tools.discard(server);
       if (signal.aborted) throw new Stopped();
+      const changed = error instanceof ConnectionChanged ? error : tools.connectionChanged(server);
+      if (changed) return `Error: ${changed.message}`;
       const message = (error as Error).message;
       return /timed? ?out/i.test(message)
         ? `Error: the tool did not answer within ${Math.round(limitMs / 1000)} s and was stopped.`
@@ -1155,8 +1228,8 @@ export class Runner {
       if (!problem) {
         try {
           child = await tools.idle(found!.server);
-        } catch {
-          problem = 'the tool helper could not start';
+        } catch (error) {
+          problem = error instanceof ConnectionChanged ? `the user's ${this.settings.servers[found!.server]?.display ?? found!.server} connection changed during this answer` : 'the tool helper could not start';
         }
       }
       if (problem || !found || !child) {

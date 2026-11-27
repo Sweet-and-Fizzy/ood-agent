@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
 import { Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
+import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
@@ -648,30 +649,104 @@ test('an extra server\'s tool is shown with its own words and the server\'s disp
   assert.equal(displayName('other__thing'), 'other__thing');
 });
 
-test('a run keeps the token its XDMoD child started with, and a run started after a new token gets the new one', async () => {
+test('a new token stops a running turn\'s XDMoD child, which is not started again in that turn, and a run started after gets the new token', async () => {
   const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
   h.connections.set('xdmod', 't0k1');
   const other = h.store.create().id;
-  // Run A reads, slowly, then reads again on the same child after run B has started.
+  // Run A reads, slowly; the token changes during the read, and A then reads again.
   h.model.push(
     { toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{"delay_ms":1500}' }] },
-    { text: 'B done.' },
     { toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"3"}' }] },
     { text: 'A done.' },
+    { toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"4"}' }] },
+    { text: 'B done.' },
   );
   const a = h.say('run A');
   while (!h.calls('xdmod').includes('received describe_xdmod {"delay_ms":1500}')) await new Promise((r) => setTimeout(r, 20));
   h.connections.set('xdmod', 't0k2');
-  const b = await h.run({ threadId: other, messages: [{ id: 'mb', role: 'user', content: 'run B' }] });
-  assert.equal(text(b), 'B done.');
-  assert.ok(!h.calls('xdmod').includes('finished describe_xdmod'), 'run B started while run A\'s read was in flight');
   const done = await a;
   assert.equal(text(done), 'A done.');
-  assert.match(results(done)[1] ?? '', /job 3 in XDMoD/);
+  const b = await h.run({ threadId: other, messages: [{ id: 'mb', role: 'user', content: 'run B' }] });
+  assert.equal(text(b), 'B done.');
+  assert.match(results(b)[0] ?? '', /job 4 in XDMoD/);
+  const [stopped, refused] = results(done);
+  assert.match(stopped ?? '', /^Error: the user's XDMoD connection changed during this answer.*send their message again/);
+  assert.match(refused ?? '', /^Error: the user's XDMoD connection changed during this answer/);
+  assert.ok(!h.calls('xdmod').includes('finished describe_xdmod'), 'run A\'s child was stopped mid-read');
+  assert.ok(!h.calls('xdmod').includes('received find_my_job {"job_id":"3"}'), 'run A started no child for its second read');
   // Two children were started, one per run: A's with the first token, B's with the second.
   assert.equal(readFileSync(h.servers.xdmod!.tokenLog, 'utf8'), 'token=t0k1\ntoken-in-env=no\ntoken=t0k2\ntoken-in-env=no\n');
-  assert.equal(readFileSync(h.servers.xdmod!.envLog, 'utf8').match(/^TZ=/gm)?.length, 2);
   await h.close();
+});
+
+test('a disconnect stops a running turn\'s XDMoD child, and ood-api\'s tools carry on', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
+  h.connections.set('xdmod', 't0k1');
+  h.model.push(
+    { toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{"delay_ms":1500}' }] },
+    { toolCalls: [{ name: 'list_jobs', arguments: '{}' }, { name: 'xdmod__describe_xdmod', arguments: '{}' }] },
+    { text: 'done' },
+  );
+  const a = h.say('hi');
+  while (!h.calls('xdmod').includes('received describe_xdmod {"delay_ms":1500}')) await new Promise((r) => setTimeout(r, 20));
+  h.connections.clear('xdmod');
+  const done = await a;
+  const [stopped, jobs, refused] = results(done);
+  assert.match(stopped ?? '', /XDMoD connection changed/);
+  assert.match(jobs ?? '', /job 101/);
+  assert.match(refused ?? '', /XDMoD connection changed/);
+  assert.equal(readFileSync(h.servers.xdmod!.tokenLog, 'utf8'), 'token=t0k1\ntoken-in-env=no\n', 'no child was started again');
+  await h.close();
+});
+
+/** A stand-in child that counts how often it is killed. */
+function counted(): { child: ToolChild; kills: () => number } {
+  let kills = 0;
+  const child = { listTools: async () => [{ name: 'describe_xdmod', inputSchema: { type: 'object' } }], close: () => {}, kill: () => void kills++, busyWithWrite: false };
+  return { child: child as unknown as ToolChild, kills: () => kills };
+}
+
+test('RunTools stops only the children of a connection that changed, and stops listening once closed', async () => {
+  const connections = new Connections();
+  connections.set('xdmod', 't0k-a');
+  const started: string[] = [];
+  const made: Record<string, ReturnType<typeof counted>> = {};
+  const start: StartServer = async (name) => {
+    started.push(name);
+    made[name] = counted();
+    return made[name].child;
+  };
+  const of = (server: string) => (server === 'xdmod' ? { kind: 'xdmod' as const, display: 'XDMoD' } : undefined);
+  const tools = new RunTools(start, ['', 'xdmod', 'plain'], {}, 1000, { connections, of });
+  await tools.open();
+  connections.set('xdmod', 't0k-b');
+  assert.equal(made.xdmod!.kills(), 1);
+  assert.equal(made['']!.kills() + made.plain!.kills(), 0);
+  await assert.rejects(tools.idle('xdmod'), /XDMoD connection changed during this answer/);
+  assert.equal(await tools.idle(''), made['']!.child);
+  assert.equal(await tools.idle('plain'), made.plain!.child);
+  assert.deepEqual(started, ['', 'xdmod', 'plain'], 'nothing was started again');
+  tools.close();
+  connections.clear('xdmod');
+  assert.equal(made.xdmod!.kills(), 1, 'a closed RunTools no longer listens');
+});
+
+test('RunTools does not start a child again with a token other than the one its turn started with', async () => {
+  const connections = new Connections();
+  connections.set('xdmod', 't0k-a');
+  // Connections that never say they changed, so only the turn's own record of the token can tell.
+  const quiet = { generation: (kind: 'xdmod') => connections.generation(kind), onChange: () => () => {} } as unknown as Connections;
+  const started: string[] = [];
+  const start: StartServer = async (name) => (started.push(name), counted().child);
+  const tools = new RunTools(start, ['xdmod'], {}, 1000, { connections: quiet, of: () => ({ kind: 'xdmod', display: 'XDMoD' }) });
+  await tools.open();
+  tools.discard('xdmod');
+  assert.ok(await tools.idle('xdmod'), 'with the same token, a gone child is started again');
+  tools.discard('xdmod');
+  connections.set('xdmod', 't0k-b');
+  await assert.rejects(tools.idle('xdmod'), /XDMoD connection changed/);
+  assert.deepEqual(started, ['xdmod', 'xdmod']);
+  tools.close();
 });
 
 const systemText = (h: Awaited<ReturnType<typeof harness>>): string => String(h.model.received[0]!.messages[0]!.content);
