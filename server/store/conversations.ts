@@ -3,7 +3,7 @@
 import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { newTurn, type Conversation, type ConversationSummary } from '../../shared/conversation.js';
+import { newTurn, summaryOf, type Conversation, type ConversationSummary } from '../../shared/conversation.js';
 import { createExclusive, randomId, writeAtomic } from './files.js';
 import { currentHolder, startTime, isAlive, isHolder, type Holder } from './holder.js';
 import { tryLock, withLock, type HeldLock } from './locks.js';
@@ -121,8 +121,7 @@ export class Store {
     for (const name of readdirSync(join(this.root, 'conversations'))) {
       if (!isConversationId(name)) continue;
       try {
-        const { id, title, updatedAt } = this.read(name);
-        summaries.push({ id, title, updatedAt });
+        summaries.push(summaryOf(this.read(name)));
       } catch (error) {
         if (!(error instanceof NotFound)) throw error;
       }
@@ -132,13 +131,15 @@ export class Store {
 
   /**
    * Applies `change` to the conversation under its lock and saves the
-   * result. The change works on a fresh copy read under the lock.
+   * result. The change works on a fresh copy read under the lock. A change
+   * to how the conversation is filed, such as its name or pin, leaves its
+   * place in the list alone: pass `touch` false.
    */
-  change<T>(id: string, change: (conversation: Conversation) => T): Promise<T> {
+  change<T>(id: string, change: (conversation: Conversation) => T, touch = true): Promise<T> {
     return withLock(this.lockPath(id, 'lock'), LOCK_WAIT_MS, (lock: HeldLock) => {
       const conversation = this.read(id);
       const result = change(conversation);
-      conversation.updatedAt = now();
+      if (touch) conversation.updatedAt = now();
       lock.check();
       writeAtomic(this.file(id), JSON.stringify(conversation));
       return result;

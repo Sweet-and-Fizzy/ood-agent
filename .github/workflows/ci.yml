@@ -44,3 +44,30 @@ jobs:
       - run: node --test --test-reporter=spec "build/test/integration/*.test.js"
         env:
           OOD_AGENT_TEST_API: ${{ github.workspace }}/ood-api
+
+  # The page in headless Chromium against the real server and its CSP.
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run test:web
+
+  # The release tree, started with no node_modules, as a portal host runs it.
+  release-tree:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: node scripts/notices.mjs
+      - run: node scripts/smoke.mjs

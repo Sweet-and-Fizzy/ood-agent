@@ -9,6 +9,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
+if (process.env.FAKE_TOOLS_ENV_LOG) appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n`);
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
@@ -26,6 +27,17 @@ function handler(name: string, answer: (args: Record<string, unknown>) => string
     if (args.fail === true) return { isError: true, content: [{ type: 'text' as const, text: `${name} failed` }] };
     return { content: [{ type: 'text' as const, text: answer(args) }] };
   };
+}
+
+/**
+ * `size` characters of numbered lines naming the path, so each result is
+ * different and its start and end can be told apart. With `text` as well,
+ * they follow the text; `text` with `repeat` is that text repeated.
+ */
+function sized(path: string, size: number): string {
+  let text = '';
+  for (let line = 1; text.length < size; line++) text += `${path} line ${line}\n`;
+  return text.slice(0, size);
 }
 
 const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
@@ -53,8 +65,19 @@ server.registerTool(
 );
 server.registerTool(
   'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('read_file', (args) => `contents of ${String(args.path)} up to ${String(args.max_size)}`),
+  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('read_file', (args) => {
+    const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
+    if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
+    if (typeof args.text === 'string') return args.text + padding;
+    return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
+  }),
+);
+
+server.registerTool(
+  'list_interactive_apps',
+  { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+  handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
 );
 
 server.connect(new StdioServerTransport()).catch((error) => {

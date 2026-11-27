@@ -22,7 +22,7 @@ export interface Harness {
   runner: Runner;
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
-  startChild: () => Promise<ToolChild>;
+  startChild: (env?: Record<string, string>) => Promise<ToolChild>;
   log: string;
   calls(): string[];
   conversation(): string;
@@ -36,15 +36,16 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const model = await startFakeModel();
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
-  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides });
+  const approvals = { injection_check: false, ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
+  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides, approvals });
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
-  const startChild = (): Promise<ToolChild> => ToolChild.start(command, toolEnv, 10_000);
+  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
   const runner = new Runner({
     settings,
     store,
-    model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000 }),
+    model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
     startChild,
     ...(now ? { now } : {}),
   });

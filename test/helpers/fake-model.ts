@@ -23,8 +23,17 @@ export interface Step {
   delayMs?: number;
   /** Answers with this HTTP status and no stream. */
   status?: number;
+  /** The error message sent with `status`. */
+  error?: string;
   /** Sends the text and then never ends, until the client goes away. */
   hang?: boolean;
+  /** Reports this prompt size in a usage chunk, when the request asked for usage. */
+  promptTokens?: number;
+}
+
+export interface FakeModelOptions {
+  /** Answers 400 to any request that carries stream_options, as some servers do. */
+  refuseStreamOptions?: boolean;
 }
 
 export interface Received {
@@ -32,6 +41,9 @@ export interface Received {
   tools: string[];
   authorization: string | undefined;
   aborted: boolean;
+  /** Whether the request asked for usage with stream_options. */
+  askedUsage: boolean;
+  maxTokens: number | undefined;
 }
 
 export interface FakeModel {
@@ -74,22 +86,34 @@ async function body(request: IncomingMessage): Promise<string> {
   return Buffer.concat(parts).toString('utf8');
 }
 
-export async function startFakeModel(): Promise<FakeModel> {
+export async function startFakeModel(options: FakeModelOptions = {}): Promise<FakeModel> {
   const script: Step[] = [];
   const received: Received[] = [];
   const server: Server = createServer((request, response) => {
     void (async () => {
-      const raw = JSON.parse(await body(request)) as { messages: Array<Record<string, unknown>>; tools?: Array<{ function: { name: string } }> };
+      const raw = JSON.parse(await body(request)) as {
+        messages: Array<Record<string, unknown>>;
+        tools?: Array<{ function: { name: string } }>;
+        stream_options?: { include_usage?: boolean };
+        max_tokens?: number;
+      };
       const record: Received = {
         messages: raw.messages,
         tools: (raw.tools ?? []).map((t) => t.function.name),
         authorization: request.headers.authorization,
         aborted: false,
+        askedUsage: raw.stream_options?.include_usage === true,
+        maxTokens: raw.max_tokens,
       };
       received.push(record);
       response.on('close', () => {
         if (!response.writableFinished) record.aborted = true;
       });
+      if (options.refuseStreamOptions && raw.stream_options !== undefined) {
+        response.writeHead(400, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: { message: "unknown field 'stream_options'" } }));
+        return;
+      }
       const problem = historyProblem(raw.messages);
       if (problem) {
         response.writeHead(400, { 'content-type': 'application/json' });
@@ -100,7 +124,7 @@ export async function startFakeModel(): Promise<FakeModel> {
       if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
       if (step.status) {
         response.writeHead(step.status, { 'content-type': 'application/json' });
-        response.end(JSON.stringify({ error: { message: 'scripted failure' } }));
+        response.end(JSON.stringify({ error: { message: step.error ?? 'scripted failure' } }));
         return;
       }
       response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -117,6 +141,10 @@ export async function startFakeModel(): Promise<FakeModel> {
         for (const piece of pieces(call.arguments, 5)) send({ tool_calls: [{ index, function: { arguments: piece } }] });
       });
       send({}, step.finish ?? (step.toolCalls?.length ? 'tool_calls' : 'stop'));
+      if (step.promptTokens !== undefined && record.askedUsage) {
+        const usage = { prompt_tokens: step.promptTokens, completion_tokens: 1, total_tokens: step.promptTokens + 1 };
+        response.write(`data: ${JSON.stringify({ id: 'c', object: 'chat.completion.chunk', created: 0, model: 'fake', choices: [], usage })}\n\n`);
+      }
       response.end('data: [DONE]\n\n');
     })();
   });

@@ -43,6 +43,61 @@ test('anything not understood turns the app off', () => {
   }
 });
 
+test('the context settings have defaults, and inconsistent ones turn the app off', () => {
+  const loaded = interpret(minimal);
+  assert.ok(loaded.ok);
+  assert.deepEqual(loaded.settings.context, {
+    window_tokens: 131072,
+    reply_tokens: 8192,
+    clear_after_tokens: 45000,
+    keep_results: 4,
+    step_tokens: 70000,
+    bytes_per_token: 3,
+  });
+  const refused: [Record<string, unknown>, RegExp][] = [
+    [{ reply_tokens: 131072 }, /reply_tokens must be less than context.window_tokens/],
+    [{ clear_after_tokens: 122880 }, /clear_after_tokens must be less than/],
+    [{ step_tokens: 122880 }, /step_tokens must be less than/],
+    [{ window_tokens: 16000, reply_tokens: 8000, clear_after_tokens: 2000 }, /step_tokens must be less than/],
+    [{ keep_results: 0 }, /context.keep_results must be a positive whole number/],
+    [{ bytes_per_token: 0.5 }, /context.bytes_per_token must be a number of at least 1/],
+    [{ bytes_per_token: '3' }, /context.bytes_per_token must be a number of at least 1/],
+    [{ reply_tokens: 1.5 }, /context.reply_tokens must be a positive whole number/],
+    [{ chars_per_token: 3 }, /unknown setting context.chars_per_token/],
+    [{ summarise: true }, /unknown setting context.summarise/],
+  ];
+  for (const [context, reason] of refused) {
+    const loaded = interpret({ ...minimal, context });
+    assert.equal(loaded.ok, false, JSON.stringify(context));
+    assert.match((loaded as { reason: string }).reason, reason);
+  }
+  assert.ok(interpret({ ...minimal, context: { window_tokens: 32768, reply_tokens: 4096, clear_after_tokens: 12000, step_tokens: 16000 } }).ok);
+});
+
+test('unset thresholds scale with the window, a decimal bytes_per_token is accepted, and max_tokens is sent only when set', () => {
+  const small = interpret({ ...minimal, context: { window_tokens: 32768, bytes_per_token: 2.5 } });
+  assert.ok(small.ok);
+  assert.deepEqual(small.settings.context, {
+    window_tokens: 32768,
+    reply_tokens: 8192,
+    clear_after_tokens: 11250,
+    keep_results: 4,
+    step_tokens: 17500,
+    bytes_per_token: 2.5,
+  });
+  assert.equal(small.settings.context.max_tokens, undefined, 'the default reply room is not sent');
+  for (const window of [8192, 12000, 16384, 17000]) {
+    const only = interpret({ ...minimal, context: { window_tokens: window } });
+    assert.ok(only.ok, `window_tokens ${window} alone works`);
+    assert.equal(only.settings.context.reply_tokens, Math.floor(window / 4), `a quarter of ${window} for the reply`);
+    assert.equal(only.settings.context.max_tokens, undefined);
+  }
+  const set = interpret({ ...minimal, context: { reply_tokens: 4096 } });
+  assert.ok(set.ok);
+  assert.equal(set.settings.context.max_tokens, 4096);
+  assert.equal(set.settings.context.reply_tokens, 4096);
+});
+
 test('theme colours are accepted', () => {
   const loaded = interpret({ ...minimal, ui: { theme: { accent: '#1f6feb', background: 'white', text: 'rgb(0, 0, 0)' } } });
   assert.ok(loaded.ok);
@@ -83,4 +138,17 @@ test('storage.host_name names the store directory', () => {
     '/home/u/.config/ondemand/ood-agent/campus/ondemand-1',
   );
   assert.match(defaultRoot(undefined, {}, '/home/u'), /^\/home\/u\/.config\/ondemand\/ood-agent\/ondemand\/[^./]+$/);
+});
+
+test('the disclaimer defaults to the ACCESS wording, can be turned off, and links must be addresses', () => {
+  const ui = (extra: Record<string, unknown>) => interpret({ ...minimal, ui: extra });
+  const plain = ui({});
+  assert.ok(plain.ok && plain.settings.ui.disclaimer === "AI can make mistakes. Don't share passwords or secrets.");
+  const off = ui({ disclaimer: '' });
+  assert.ok(off.ok && off.settings.ui.disclaimer === '');
+  const linked = ui({ support_url: 'https://help.example.edu/ondemand', privacy_url: '/public/privacy.html' });
+  assert.ok(linked.ok && linked.settings.ui.support_url === 'https://help.example.edu/ondemand' && linked.settings.ui.privacy_url === '/public/privacy.html');
+  for (const bad of ['javascript:alert(1)', '//evil.example/x', '/\\evil.example/x', 'https://a\\@evil.example', 'help.example.edu', 'https://a b']) {
+    assert.equal(ui({ support_url: bad }).ok, false, bad);
+  }
 });

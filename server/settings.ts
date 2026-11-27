@@ -14,8 +14,27 @@ export interface Limits {
   write_seconds: number;
   turn_seconds: number;
   steps_per_turn: number;
+  turns_running: number;
   tool_result_bytes: number;
   preview_chars: number;
+}
+
+/** How much of a conversation each model request carries; see server/agent/context.ts. */
+export interface ContextSettings {
+  /** The model's context size, in tokens. */
+  window_tokens: number;
+  /** Room kept for the reply when estimating. Unset, a quarter of window_tokens, at most 8192. */
+  reply_tokens: number;
+  /** Set only when the site sets reply_tokens, and then sent as each request's max_tokens. */
+  max_tokens?: number;
+  /** Past this estimate, the oldest tool results are set aside. Unset, it scales with window_tokens. */
+  clear_after_tokens: number;
+  /** The most recent tool results, which are never set aside for the threshold. */
+  keep_results: number;
+  /** The budget shared by the results of one step's reads. Unset, it scales with window_tokens. */
+  step_tokens: number;
+  /** UTF-8 bytes counted as one token when estimating; at least 1, and may be a decimal. */
+  bytes_per_token: number;
 }
 
 export interface Theme {
@@ -29,8 +48,15 @@ export interface Settings {
   ood_api: { command: string };
   tools: { writes: string[] };
   limits: Limits;
-  approvals: { expire_minutes: number };
-  ui: { name: string; welcome: string; starters: string[]; theme: Theme };
+  context: ContextSettings;
+  approvals: {
+    expire_minutes: number;
+    /** Whether reads that came before a proposed change are checked for instructions addressed to the assistant. */
+    injection_check: boolean;
+    /** The model that checks them, on the same endpoint; the chat model when unset. */
+    injection_model?: string;
+  };
+  ui: { name: string; welcome: string; starters: string[]; theme: Theme; disclaimer: string; support_url?: string; privacy_url?: string };
   prompt: { file?: string };
   storage: { host_name?: string };
 }
@@ -43,8 +69,18 @@ const DEFAULT_LIMITS: Limits = {
   write_seconds: 300,
   turn_seconds: 600,
   steps_per_turn: 12,
+  turns_running: 3,
   tool_result_bytes: 32768,
   preview_chars: 8000,
+};
+
+const DEFAULT_CONTEXT: ContextSettings = {
+  window_tokens: 131072,
+  reply_tokens: 8192,
+  clear_after_tokens: 45000,
+  keep_results: 4,
+  step_tokens: 70000,
+  bytes_per_token: 3,
 };
 
 const KNOWN: Record<string, readonly string[] | null> = {
@@ -53,8 +89,9 @@ const KNOWN: Record<string, readonly string[] | null> = {
   ood_api: ['command'],
   tools: ['writes'],
   limits: Object.keys(DEFAULT_LIMITS),
-  approvals: ['expire_minutes'],
-  ui: ['name', 'welcome', 'starters', 'theme'],
+  context: Object.keys(DEFAULT_CONTEXT),
+  approvals: ['expire_minutes', 'injection_check', 'injection_model'],
+  ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
   storage: ['host_name'],
 };
@@ -97,12 +134,46 @@ function positive(value: unknown, name: string, fallback: number): number {
   return value;
 }
 
+function flag(value: unknown, name: string, fallback: boolean): boolean {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'boolean') fail(`${name} must be true or false`);
+  return value;
+}
+
 function strings(value: unknown, name: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every((v) => typeof v === 'string' && v !== '')) {
     fail(`${name} must be a list of strings`);
   }
   return value;
+}
+
+function contextSettings(raw: Record<string, unknown>): ContextSettings {
+  const window = positive(raw.window_tokens, 'context.window_tokens', DEFAULT_CONTEXT.window_tokens);
+  // The thresholds keep the defaults' proportions of the window unless set.
+  const scaled = (key: 'clear_after_tokens' | 'step_tokens'): number =>
+    positive(raw[key], `context.${key}`, Math.round((window * DEFAULT_CONTEXT[key]) / DEFAULT_CONTEXT.window_tokens));
+  const perToken = raw.bytes_per_token ?? DEFAULT_CONTEXT.bytes_per_token;
+  if (typeof perToken !== 'number' || !Number.isFinite(perToken) || perToken < 1) fail('context.bytes_per_token must be a number of at least 1');
+  return {
+    window_tokens: window,
+    reply_tokens: positive(raw.reply_tokens, 'context.reply_tokens', Math.min(DEFAULT_CONTEXT.reply_tokens, Math.floor(window / 4))),
+    ...(raw.reply_tokens === undefined ? {} : { max_tokens: raw.reply_tokens as number }),
+    clear_after_tokens: scaled('clear_after_tokens'),
+    keep_results: positive(raw.keep_results, 'context.keep_results', DEFAULT_CONTEXT.keep_results),
+    step_tokens: scaled('step_tokens'),
+    bytes_per_token: perToken,
+  };
+}
+
+const DISCLAIMER = "AI can make mistakes. Don't share passwords or secrets.";
+
+/** A link the page shows: an https or http address, or a path on the portal. */
+function link(value: unknown, key: 'support_url' | 'privacy_url'): Partial<Record<typeof key, string>> {
+  if (value === undefined) return {};
+  // A browser reads a backslash as a slash, so "/\\host" would leave the portal; neither is allowed after the first slash.
+  if (typeof value === 'string' && (/^https?:\/\/[^\s\\]+$/i.test(value) || /^\/(?![/\\])[^\s\\]*$/.test(value))) return { [key]: value };
+  return fail(`ui.${key} must be an http or https address, or a path starting with /`);
 }
 
 function theme(value: unknown): Theme {
@@ -156,6 +227,7 @@ export function interpret(raw: unknown): Loaded {
     const oodApi = section(raw, 'ood_api');
     const tools = section(raw, 'tools');
     const limits = section(raw, 'limits');
+    const context = section(raw, 'context');
     const approvals = section(raw, 'approvals');
     const ui = section(raw, 'ui');
     const prompt = section(raw, 'prompt');
@@ -173,12 +245,21 @@ export function interpret(raw: unknown): Loaded {
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
       ) as unknown as Limits,
-      approvals: { expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30) },
+      context: contextSettings(context),
+      approvals: {
+        expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
+        injection_check: flag(approvals.injection_check, 'approvals.injection_check', true),
+        ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
+      },
       ui: {
         name: text(ui.name, 'ui.name', 'Assistant'),
         welcome: text(ui.welcome, 'ui.welcome', 'Ask about your jobs and files.'),
         starters: strings(ui.starters, 'ui.starters'),
         theme: theme(ui.theme),
+        // The ACCESS client's wording. An empty string shows none.
+        disclaimer: ui.disclaimer === undefined ? DISCLAIMER : typeof ui.disclaimer === 'string' ? ui.disclaimer.trim() : fail('ui.disclaimer must be text'),
+        ...link(ui.support_url, 'support_url'),
+        ...link(ui.privacy_url, 'privacy_url'),
       },
       prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
       storage: host === undefined ? {} : { host_name: host },
@@ -186,6 +267,14 @@ export function interpret(raw: unknown): Loaded {
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
+    }
+    const room = settings.context.window_tokens - settings.context.reply_tokens;
+    if (room <= 0) fail('context.reply_tokens must be less than context.window_tokens');
+    if (settings.context.clear_after_tokens >= room) {
+      fail('context.clear_after_tokens must be less than context.window_tokens minus context.reply_tokens');
+    }
+    if (settings.context.step_tokens >= room) {
+      fail('context.step_tokens must be less than context.window_tokens minus context.reply_tokens');
     }
     return { ok: true, settings };
   } catch (error) {

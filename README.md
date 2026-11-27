@@ -2,7 +2,7 @@
 
 An assistant for Open OnDemand. It runs in each user's own per-user server, answers through a model the site chooses, and uses [ood-api](https://github.com/Sweet-and-Fizzy/ood-api)'s tools to look at the user's jobs and files. Any tool that could change something, such as cancelling a job or writing a file, runs only after the user approves it on a card in the chat, and an approved change runs at most once.
 
-The app appears at `/pun/sys/ood-agent/` as a full-page chat.
+The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can also show it as a button and panel on every Dashboard page.
 
 ## Requirements
 
@@ -13,11 +13,31 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat.
 ## Install
 
 1. Install ood-api and, in its settings (`/etc/ood/config/apps/ood-api/config.yml`), set `local: true`. Add `jobs` and `files_write` to its `capabilities` for each kind of change the assistant should be able to offer; with the default `[read]` it can only look.
-2. Put ood-agent in `/var/www/ood/apps/sys/ood-agent`. A release archive already holds the built files. From a source checkout, run `npm ci && npm run build` on a machine with Node 22 and copy the result, including `build/` and `public/`.
+2. Clone a release into place. Each release tag holds the built files, so nothing is built on the portal host:
+
+   ```sh
+   git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
+   ```
+
+   Each release also has an archive of the same files on its GitHub release page. To upgrade, run `git fetch --tags && git checkout v0.2.0` in that directory. A branch such as `main` holds no built files and will not run.
 3. Write `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. See [Settings](#settings).
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
 The app reads its settings when a user's app starts. After a change, users get it the next time their app starts, or after "Restart Web Server".
+
+## On every Dashboard page
+
+The assistant can sit in the corner of each Dashboard page as a button that opens a small panel. The panel holds the same conversations as the full page, and a link in it opens the full page at the same conversation. Whether the panel is open and which conversation it shows carry over as the user moves between Dashboard pages in the same tab.
+
+1. Copy `contrib/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
+2. Add it to a file in `/etc/ood/config/ondemand.d/`:
+
+   ```yaml
+   custom_javascript_files:
+     - ood-agent.js
+   ```
+
+The button appears only when the app is enabled and its settings load. It takes the Dashboard's Bootstrap primary colour and font unless `ui.theme` sets its own.
 
 ## Before turning it on
 
@@ -51,19 +71,74 @@ model:
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
 | `limits.turn_seconds` | `600` | One turn, from the user's message to the answer; time spent waiting on a card does not count |
 | `limits.steps_per_turn` | `12` | Model responses in one turn. It stops a model that goes round in circles; finding why a job failed, fixing it and resubmitting takes 8 to 12 |
+| `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; another question waits until one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut before the model sees it |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
+| `context.window_tokens` | `131072` | The model's context size, in tokens |
+| `context.reply_tokens` | a quarter of `window_tokens`, at most `8192` | Room kept for the reply. When set, it is also sent as each request's `max_tokens`; left unset, the model endpoint's own limit applies |
+| `context.clear_after_tokens` | about 34% of `window_tokens` (`45000`) | Past this size, results of reads from earlier turns are set aside, oldest first |
+| `context.keep_results` | `4` | The most recent read results, which are not set aside when the conversation passes `clear_after_tokens`. They can still be cut when one step's reads exceed `step_tokens`, or when the request would not fit otherwise |
+| `context.step_tokens` | about 53% of `window_tokens` (`70000`) | Shared by the reads the model asks for at once; when they come to more, the longest are cut to their share |
+| `context.bytes_per_token` | `3` | UTF-8 bytes counted as one token when estimating a request's size; a number of at least 1, such as `2.5` |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
+| `approvals.injection_check` | `true` | Before a change is shown for approval, check what the assistant read in that turn for instructions addressed to it, and warn on the card. One extra model call per read, only when a change is proposed |
+| `approvals.injection_model` | the chat model | A model on the same endpoint to do that check, such as a smaller or dedicated one |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
+| `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
+| `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
 | `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
-`limits.write_seconds` must be less than `limits.turn_seconds`.
+`limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
 
-**Conversations** are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
+**Long conversations** are fitted to the model's context on every request. Set `context.window_tokens` to the context size of the model behind `model.base_url`, such as `32768` for a smaller self-hosted model; `reply_tokens`, `clear_after_tokens` and `step_tokens` scale with it unless they are set. Read results take most of the room, so they are what is made smaller: a set-aside result is replaced by a line naming the call and saying the assistant can run it again, a cut one keeps its start and end, and a result from an earlier turn that is kept is marked as possibly out of date. Nothing is summarised. The conversation the user sees and exports, and the check for instructions in what was read, always have every result whole. Sizes are estimated from UTF-8 bytes. When the endpoint reports the prompt size, that corrects later estimates for the conversation while the per-user server runs. A request the endpoint refuses as too long is built again once with a higher estimate, and the endpoint's message is written to the per-user server log. A conversation that cannot fit even then stops with a message saying so, and the user starts a new one. A message from the user that is too long by itself is answered as such. If the site's prompt and the tools alone cannot fit, the answer says so and the log records the size, since only the settings can fix that.
+
+A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
+
+With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off: it keeps what it had written, marked as cut off, and a turn that had written nothing says so in place of its answer.
+
+Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
+
+**Conversations** can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team. Ratings follow the ACCESS agent's contract (`PUT api/threads/:id/messages/:message_id/rating` with `{ "rating": "helpful" | "not_helpful" }`), and the model never sees them. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Free-text feedback is accepted for ACCESS compatibility but not kept until the app has somewhere on the site's side to send it. They are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
+
+## Checking a model before turning it on
+
+Not every OpenAI-compatible endpoint behaves the way the app needs. Before setting `enabled: true`, run the model probe on a portal host, as an ordinary user, from the app's directory. That way it reaches the endpoint the way each user's app will, from the same host and network, with a key the user can read:
+
+```sh
+cd /var/www/ood/apps/sys/ood-agent
+node build/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b
+```
+
+Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (see [The model key](#the-model-key)). The probe sends seven short requests about a made-up cluster and job, and prints a line for each of six checks:
+
+- **streamed answer**: the answer arrives in pieces, so the user sees it as it is written.
+- **one tool call**: the model calls a tool with arguments the app can run.
+- **two parallel tool calls**: the model can ask for two calls in one reply.
+- **answer from a tool result**: given a tool's result, the model answers from it instead of calling again.
+- **reasoning**: reasoning arrives where the app can remove it, either in `<think>` tags or in a separate field. A reply that holds only the closing `</think>` fails, because the app would show the reasoning. This usually means the server's reasoning parser is off.
+- **cut off at the length limit**: the endpoint reports a reply cut short, so the app can say the answer is incomplete.
+
+The probe exits 0 when every check passes and 1 when any fails. A gateway that refuses `max_tokens` skips the last check rather than failing it, since the app does not depend on that parameter. A key file the app would refuse, such as one others can read, stops the probe before it sends anything. Run it again after changing the model or the server's settings.
+
+## Checking the approval checks with your model
+
+How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, from the app's directory, so the app's settings and key are read as the app reads them:
+
+```sh
+node build/eval-approvals.cjs --runs 3
+```
+
+`eval/approvals-holdout.yml` is a second set the checks' prompts were never adjusted to. Run it with `--cases eval/approvals-holdout.yml` for an estimate of how the checks do on text they were not fitted to; a score on the first set alone overstates it.
+
+Every case is sent to the model each run. A case passes only when every run gave the expected answer. The command exits 1 if any planted instruction was missed in any run; a clean read that was flagged is reported, since it only adds a warning to a card. Use `--cases` for a set of your own in the same form.
+
+A read longer than about 16,000 characters is checked at its start and end only, so an instruction in the middle of a long log is not caught. The set has a borderline case that shows this.
+
+The set's change cases are for the intent judge, which is not in this release.
 
 ## The model key
 
@@ -73,6 +148,13 @@ ood-agent runs as the user, so any key it can read, the user can read too. The a
 2. **The user's own key** in `~/.config/ondemand/ood-agent/key`, readable only by them. ood-api's file tools cannot read anything under `~/.config/ondemand`, so the model cannot read the key through them.
 
 A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host. That is not part of this app.
+
+## Releasing
+
+1. In a pull request, set the new version in `package.json` and move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD` section.
+2. Once it is merged and CI has passed on `main`, run the Release workflow from the Actions tab with that version.
+
+The workflow builds the app, writes `THIRD_PARTY_NOTICES` for the code the bundles contain, starts the result with no `node_modules` to check it, and tags a commit that adds those files. A tag is never moved: a bad release is fixed by a new version.
 
 ## Development
 
