@@ -49,7 +49,8 @@ function whenLine(context: PromptContext): string {
   if (!context.timeZone) {
     return `${utc} The user's time zone is not known. Times from tools carry their UTC offset; give them as they are and say which offset.`;
   }
-  return `${utc} The user's time zone is ${context.timeZone}, where it is ${localTime(context.now, context.timeZone)}. Times from tools are already in the user's time zone, with its UTC offset: give them as they are, without converting them, and say they are ${context.timeZone} time.`;
+  const zone = context.timeZone;
+  return `It is now ${localTime(context.now, zone)} in the user's time zone, ${zone} (${context.now.toISOString()} in UTC). Times from tools carry their UTC offset. Give every time to the user in ${zone} time and say so, converting any time whose offset is not ${zone}'s.`;
 }
 
 /** What the run's tools are, for the prompt. */
