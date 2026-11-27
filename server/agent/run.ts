@@ -333,6 +333,23 @@ function offeredName(server: string, remote: string): string {
   return server === '' ? remote : `${server}__${remote}`;
 }
 
+const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
+/** The longest tool name the model endpoints the agent works with take. */
+const MAX_TOOL_NAME = 64;
+
+/**
+ * Why an extra server's tool cannot be offered, if it cannot. The name is
+ * the server's to choose, so it is named in the reason only once it is
+ * known to be plain.
+ */
+function refusedName(server: string, remote: string, seen: Set<string>): string | undefined {
+  if (!TOOL_NAME.test(remote)) return 'its name has characters other than letters, digits, _ and -';
+  const name = offeredName(server, remote);
+  if (name.length > MAX_TOOL_NAME) return `its name ${name.slice(0, MAX_TOOL_NAME)}... is longer than ${MAX_TOOL_NAME} characters`;
+  if (seen.has(remote)) return `the server lists ${remote} more than once`;
+  return undefined;
+}
+
 /**
  * The tools of one run, and the child processes that serve them, one per
  * tool server. A server that cannot start or list its tools is left out of
@@ -367,7 +384,14 @@ export class RunTools {
       }
       if (result.value.length === 0) return;
       this.up.add(server);
+      const seen = new Set<string>();
       for (const tool of result.value) {
+        const refused = server === '' ? undefined : refusedName(server, tool.name, seen);
+        seen.add(tool.name);
+        if (refused) {
+          process.stderr.write(`ood-agent: tool server ${server}: a tool was left out, since ${refused}\n`);
+          continue;
+        }
         const name = offeredName(server, tool.name);
         const entry = { server, tool: { ...tool, name }, remote: tool.name };
         this.offered.set(name, entry);
