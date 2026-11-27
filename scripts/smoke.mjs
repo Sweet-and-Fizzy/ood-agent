@@ -1,6 +1,6 @@
 // Starts a release tree the way a portal host would, with no node_modules,
 // in a fresh directory, then loads the page, its assets and the config
-// endpoint.
+// endpoint, and starts the commands an operator runs there by hand.
 //
 //   node scripts/smoke.mjs          the committed files of HEAD plus the
 //                                   built files (after `npm run build` and
@@ -85,3 +85,19 @@ try {
 } finally {
   app.kill();
 }
+
+/** Runs one of the release's commands in the tree, and returns its exit code and output. */
+function command(args, env = {}) {
+  try {
+    const out = execFileSync(process.execPath, args, { cwd: tree, env: { PATH: process.env.PATH, HOME: work, ...env }, timeout: 60_000, stdio: 'pipe' });
+    return { code: 0, out: out.toString() };
+  } catch (error) {
+    if (error.status === null) throw error;
+    return { code: error.status, out: `${error.stdout}${error.stderr}` };
+  }
+}
+
+const probeRun = command(['build/probe-model.mjs']);
+check(probeRun.code === 2 && /usage: probe-model\.mjs/.test(probeRun.out), 'the model probe starts and explains how to run it');
+const evaluation = command(['build/eval-approvals.cjs', '--runs', '1'], { OOD_AGENT_CONFIG: config, OOD_AGENT_ENV: 'development' });
+check(/Injection check with smoke, \d+ reads/.test(evaluation.out), 'the approval evaluation starts and finds its cases');

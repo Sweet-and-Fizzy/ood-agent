@@ -31,6 +31,8 @@ const WELL_BEHAVED: Step[] = [
   { text: 'one two three four five six seven eight nine ten' },
   { toolCalls: [call('owens')] },
   { toolCalls: [call('owens'), call('pitzer')] },
+  { toolCalls: [call('owens')] },
+  { text: 'Yes, job 4242917 (cell-growth) is running on owens.' },
   { think: '391 is 17 times 23', text: 'No. 391 is 17 times 23.' },
   { text: 'The lighthouse', finish: 'length' },
 ];
@@ -45,11 +47,22 @@ test('a model that does everything the app needs passes every check', async () =
   assert.match(line(run, 'streamed answer'), /^PASS/);
   assert.match(line(run, 'one tool call'), /^PASS/);
   assert.match(line(run, 'two parallel tool calls'), /^PASS .*owens and pitzer, ids repeat/);
+  assert.match(line(run, 'answer from a tool result'), /^PASS .*names job 4242917/);
   assert.match(line(run, 'reasoning'), /^PASS .*<think> tags/);
   assert.match(line(run, 'cut off at the length limit'), /^PASS/);
-  assert.match(run.out, /5 of 5 passed/);
+  assert.match(run.out, /6 of 6 passed/);
   assert.deepEqual(model.received[1]?.tools, ['list_jobs']);
-  assert.equal(model.received[4]?.maxTokens, 16, 'the cut-off check asks for a short limit');
+  const followUp = model.received[4]?.messages ?? [];
+  assert.deepEqual(
+    followUp.map((m) => m.role),
+    ['user', 'assistant', 'tool'],
+    'the result goes back after the model\'s call',
+  );
+  const sentCall = (followUp[1]?.tool_calls as Array<{ id: string }> | undefined)?.[0];
+  assert.equal(followUp[2]?.tool_call_id, sentCall?.id, 'the result answers the call by its id');
+  assert.match(String(followUp[2]?.content), /4242917/);
+  assert.deepEqual(model.received[4]?.tools, ['list_jobs'], 'the tools are still offered');
+  assert.equal(model.received[6]?.maxTokens, 16, 'the cut-off check asks for a short limit');
   assert.equal(model.received[0]?.authorization, undefined, 'no key, no authorization header');
 });
 
@@ -59,6 +72,8 @@ test('each check fails on the behaviour it looks for', async () => {
     { text: 'ok' },
     { text: 'I cannot do that.' },
     { toolCalls: [call('owens')] },
+    { toolCalls: [call('owens')] },
+    { text: 'Yes, one job is running.' },
     { text: '<think>still thinking' },
     { text: 'A short story.' },
   );
@@ -69,9 +84,10 @@ test('each check fails on the behaviour it looks for', async () => {
   assert.match(line(run, 'streamed answer'), /^FAIL .*one piece/);
   assert.match(line(run, 'one tool call'), /^FAIL .*0 calls/);
   assert.match(line(run, 'two parallel tool calls'), /^FAIL .*1 calls/);
+  assert.match(line(run, 'answer from a tool result'), /^FAIL .*does not mention job 4242917/);
   assert.match(line(run, 'reasoning'), /^FAIL .*never closed/);
   assert.match(line(run, 'cut off at the length limit'), /^FAIL .*finish reason stop/);
-  assert.match(run.out, /0 of 5 passed/);
+  assert.match(run.out, /0 of 6 passed/);
 });
 
 test('calls the app could not run fail: arguments that are not JSON, or two calls for one cluster', async () => {
@@ -80,8 +96,7 @@ test('calls the app could not run fail: arguments that are not JSON, or two call
     WELL_BEHAVED[0]!,
     { toolCalls: [{ name: 'list_jobs', arguments: '{"cluster_id": "owe' }] },
     { toolCalls: [call('owens'), call('owens')] },
-    WELL_BEHAVED[3]!,
-    WELL_BEHAVED[4]!,
+    ...WELL_BEHAVED.slice(3),
   );
   const run = await probe(model);
   await model.close();
@@ -93,11 +108,36 @@ test('calls the app could not run fail: arguments that are not JSON, or two call
 
 test('reasoning sent in its own field is reported as such', async () => {
   const model = await startFakeModel();
-  model.push(WELL_BEHAVED[0]!, WELL_BEHAVED[1]!, WELL_BEHAVED[2]!, { reasoning: '17 times 23', text: 'No.' }, WELL_BEHAVED[4]!);
+  model.push(...WELL_BEHAVED.slice(0, 5), { reasoning: '17 times 23', text: 'No.' }, WELL_BEHAVED[6]!);
   const run = await probe(model);
   await model.close();
 
   assert.match(line(run, 'reasoning'), /^PASS .*separate field/);
+});
+
+test('reasoning that arrives with only its closing tag fails, since the app would show it', async () => {
+  const model = await startFakeModel();
+  model.push(...WELL_BEHAVED.slice(0, 5), { text: 'Let me check: 17 times 23 is 391.</think>\n\nNo, 391 is 17 times 23.' }, WELL_BEHAVED[6]!);
+  const run = await probe(model);
+  await model.close();
+
+  assert.equal(run.code, 1, run.out);
+  assert.match(line(run, 'reasoning'), /^FAIL .*no <think> before it.*reasoning parser/);
+});
+
+test('a model that does not answer from the result fails: no call to answer, or more calls instead of an answer', async () => {
+  const noCall = await startFakeModel();
+  noCall.push(...WELL_BEHAVED.slice(0, 3), { text: 'I cannot check that.' }, ...WELL_BEHAVED.slice(5));
+  const first = await probe(noCall);
+  await noCall.close();
+  assert.match(line(first, 'answer from a tool result'), /^FAIL .*no tool call to answer/);
+  assert.match(line(first, 'reasoning'), /^PASS/, 'the later checks still line up');
+
+  const looping = await startFakeModel();
+  looping.push(...WELL_BEHAVED.slice(0, 4), { toolCalls: [call('owens')] }, ...WELL_BEHAVED.slice(5));
+  const second = await probe(looping);
+  await looping.close();
+  assert.match(line(second, 'answer from a tool result'), /^FAIL .*1 more calls instead of answering/);
 });
 
 test('an endpoint that refuses is a failure that names the status, and a key file is sent as a bearer token', async () => {

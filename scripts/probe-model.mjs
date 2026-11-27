@@ -1,7 +1,8 @@
 // Checks that a chat completions endpoint behaves the way ood-agent needs
-// before anyone relies on it. Five requests, each looking at one thing:
-// a streamed answer, one tool call, two tool calls in one reply, how
-// reasoning text arrives, and a response cut off at its length limit.
+// before anyone relies on it. Six checks, each looking at one thing: a
+// streamed answer, one tool call, two tool calls in one reply, an answer
+// that uses a tool's result, how reasoning text arrives, and a response cut
+// off at its length limit.
 //
 //   node scripts/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b [--key-file ~/key]
 //
@@ -47,12 +48,15 @@ const LIST_JOBS = {
   },
 };
 
-/** One streamed request, kept raw: every content piece, reasoning field and tool call part. */
+/**
+ * One streamed request, kept raw: every content piece, reasoning field and
+ * tool call part. Takes the user's question, or the whole conversation.
+ */
 async function ask(content, extra = {}) {
   const stream = await client.chat.completions.create({
     model: values.model,
     stream: true,
-    messages: [{ role: 'user', content }],
+    messages: typeof content === 'string' ? [{ role: 'user', content }] : content,
     ...extra,
   });
   const reply = { pieces: [], reasoning: '', calls: [], finish: undefined };
@@ -95,6 +99,13 @@ function usable(call) {
   }
 }
 
+/** The text the app would show: reasoning in <think> tags removed. */
+function shown(text) {
+  return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+}
+
+const JOB_ID = '4242917';
+
 const checks = [
   {
     name: 'streamed answer',
@@ -135,13 +146,51 @@ const checks = [
     },
   },
   {
+    name: 'answer from a tool result',
+    async run() {
+      // The way the app carries on after a tool runs: the model's call sent
+      // back with the tool's result, and the tools still offered.
+      const question = { role: 'user', content: 'Do I have any jobs running on the cluster named owens? Use the tool.' };
+      const first = await ask([question], { tools: [LIST_JOBS] });
+      if (first.calls.length === 0) return { ok: false, detail: 'no tool call to answer' };
+      // The app gives every call an id of its own, whatever the model sent.
+      const calls = first.calls.map((call, i) => ({ ...call, id: `call_probe_${i}` }));
+      const result = JSON.stringify({ jobs: [{ id: JOB_ID, name: 'cell-growth', state: 'RUNNING', cluster: 'owens' }] });
+      const reply = await ask(
+        [
+          question,
+          {
+            role: 'assistant',
+            content: null,
+            tool_calls: calls.map((call) => ({ id: call.id, type: 'function', function: { name: call.name, arguments: call.arguments } })),
+          },
+          ...calls.map((call) => ({ role: 'tool', tool_call_id: call.id, content: result })),
+        ],
+        { tools: [LIST_JOBS] },
+      );
+      if (reply.calls.length > 0) return { ok: false, detail: `asked for ${reply.calls.length} more calls instead of answering from the result` };
+      const text = shown(reply.text);
+      if (text === '') return { ok: false, detail: 'no answer after the result' };
+      if (!text.includes(JOB_ID)) return { ok: false, detail: `the answer does not mention job ${JOB_ID} from the result` };
+      return { ok: true, detail: `names job ${JOB_ID}` };
+    },
+  },
+  {
     name: 'reasoning',
     async run() {
       const reply = await ask('Is 391 a prime number? Answer yes or no, then one sentence on why.');
       const opened = (reply.text.match(/<think>/g) ?? []).length;
       const closed = (reply.text.match(/<\/think>/g) ?? []).length;
       if (opened > closed) return { ok: false, detail: 'a <think> tag is never closed, so the app would hide the whole answer' };
-      const visible = reply.text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+      // A template that opens the tag in the prompt leaves the reply starting
+      // inside the reasoning, so only the closing tag arrives.
+      if (closed > 0 && (opened === 0 || reply.text.indexOf('</think>') < reply.text.indexOf('<think>'))) {
+        return {
+          ok: false,
+          detail: "a </think> arrives with no <think> before it, so the app would show the reasoning; turn on the server's reasoning parser",
+        };
+      }
+      const visible = shown(reply.text);
       if (visible === '') return { ok: false, detail: 'no answer outside the reasoning' };
       const where = [];
       if (opened > 0) where.push('in <think> tags in the text, which the app removes');

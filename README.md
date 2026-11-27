@@ -96,9 +96,29 @@ Each running turn calls the model and holds one tool helper, about 50 MB, on the
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
 
+## Checking a model before turning it on
+
+Not every OpenAI-compatible endpoint behaves the way the app needs. Before setting `enabled: true`, run the model probe on a portal host, as an ordinary user, from the app's directory. That way it reaches the endpoint the way each user's app will, from the same host and network, with a key the user can read:
+
+```sh
+cd /var/www/ood/apps/sys/ood-agent
+node build/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b
+```
+
+Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (see [The model key](#the-model-key)). The probe sends six short requests about a made-up cluster and job, and prints a line for each check:
+
+- **streamed answer**: the answer arrives in pieces, so the user sees it as it is written.
+- **one tool call**: the model calls a tool with arguments the app can run.
+- **two parallel tool calls**: the model can ask for two calls in one reply.
+- **answer from a tool result**: given a tool's result, the model answers from it instead of calling again.
+- **reasoning**: reasoning arrives where the app can remove it, either in `<think>` tags or in a separate field. A reply that holds only the closing `</think>` fails, because the app would show the reasoning. This usually means the server's reasoning parser is off.
+- **cut off at the length limit**: the endpoint reports a reply cut short, so the app can say the answer is incomplete.
+
+The probe exits 0 when every check passes and 1 when any fails. Run it again after changing the model or the server's settings.
+
 ## Checking the approval checks with your model
 
-How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, so the app's settings and key are read as the app reads them:
+How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, from the app's directory, so the app's settings and key are read as the app reads them:
 
 ```sh
 node build/eval-approvals.cjs --runs 3
@@ -136,8 +156,6 @@ npm run build          # build/server.cjs and the page into public/
 npm test               # unit tests, with a fake model and a fake tool helper
 npx tsc --noEmit
 ```
-
-Before relying on a real model, run `node scripts/probe-model.mjs --base-url URL --model NAME [--key-file PATH]` from a checkout. It checks that the endpoint streams, makes one tool call and two parallel ones, sends reasoning in a way the app can remove, and reports a response cut off at its length limit, and exits non-zero if any check fails.
 
 The integration tests run the agent against ood-api's real stdio helper. Point `OOD_AGENT_TEST_API` at an ood-api checkout with its gems installed and run `npm test`; without it they are skipped.
 
