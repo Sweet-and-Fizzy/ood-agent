@@ -768,6 +768,23 @@ tbody tr:last-child td {
   min-height: 1.75rem;
 }
 
+/* The rating given stays shown, filled in the accent colour. */
+.actions .icon-btn[aria-pressed="true"] {
+  color: var(--accent-text);
+}
+
+.actions .icon-btn[aria-pressed="true"] path {
+  fill: currentColor;
+  fill-opacity: 0.25;
+}
+
+.rated-note {
+  align-self: center;
+  margin-left: var(--s-1);
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
 .status {
   display: flex;
   align-items: center;
