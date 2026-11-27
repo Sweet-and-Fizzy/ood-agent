@@ -1142,7 +1142,7 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.locator('.md table').waitFor();
     check('narrow: opening a conversation closes the list and focuses the thread', (await page.locator('.main').isVisible()) && (await focused(page))?.tag === 'ood-agent-thread');
     const shown = await page.locator('.code-block .open-pane').first().waitFor({ timeout: 8000 }).then(() => true, () => false);
-    check('narrow: the opened conversation shows its code block', shown, shown ? '' : JSON.stringify({
+    check('narrow: the opened conversation shows its code block', shown, JSON.stringify({
       title: await page.locator('.bar-title').textContent(),
       messages: await page.locator('.msg').count(),
       tables: await page.locator('.md table').count(),
@@ -1151,7 +1151,7 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
       rows: await page.locator('.row').allTextContents(),
       head: ((await page.locator('ood-agent-thread').textContent()) ?? '').replace(/\s+/g, ' ').slice(0, 600),
     }));
-    await page.locator('.code-block .open-pane').click();
+    await page.locator('.code-block .open-pane').first().click();
     await page.locator('.pane').waitFor();
     const sheet = await page.locator('.pane').evaluate((el) => el.getBoundingClientRect().width);
     check('narrow: the pane is a sheet over the thread, which is hidden, under the header', sheet >= 419 && !(await page.locator('ood-agent-thread').isVisible()) && (await page.locator('#oa-title').isVisible()), `${sheet}px`);
