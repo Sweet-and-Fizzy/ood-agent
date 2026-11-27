@@ -6,8 +6,9 @@
 //                                   built files (after `npm run build` and
 //                                   scripts/notices.mjs)
 //   node scripts/smoke.mjs v0.1.0   a release commit exactly as tagged
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer } from 'node:http';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,5 +100,22 @@ function command(args, env = {}) {
 
 const probeRun = command(['build/probe-model.mjs']);
 check(probeRun.code === 2 && /usage: probe-model\.mjs/.test(probeRun.out), 'the model probe starts and explains how to run it');
+
+// A model that answers every request with one streamed piece, so the probe
+// makes its requests through the bundled client.
+const fake = createHttpServer((request, response) => {
+  request.resume();
+  request.on('end', () => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    const chunk = { id: 'x', object: 'chat.completion.chunk', created: 0, model: 'smoke', choices: [{ index: 0, delta: { content: 'hi' }, finish_reason: 'stop' }] };
+    response.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+  });
+});
+await new Promise((ready) => fake.listen(0, '127.0.0.1', ready));
+const asked = await new Promise((done) => {
+  execFile(process.execPath, ['build/probe-model.mjs', '--base-url', `http://127.0.0.1:${fake.address().port}/v1`, '--model', 'smoke', '--timeout', '10'], { cwd: tree, env: { PATH: process.env.PATH, HOME: work }, timeout: 60_000 }, (_error, stdout) => done(stdout));
+});
+fake.close();
+check(/FAIL {2}one tool call: 0 calls/.test(asked) && /of 6 passed/.test(asked), 'the model probe sends its requests and reads the streamed replies');
 const evaluation = command(['build/eval-approvals.cjs', '--runs', '1'], { OOD_AGENT_CONFIG: config, OOD_AGENT_ENV: 'development' });
 check(/Injection check with smoke, \d+ reads/.test(evaluation.out), 'the approval evaluation starts and finds its cases');

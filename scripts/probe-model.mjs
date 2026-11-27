@@ -8,8 +8,9 @@
 //
 // Exits 0 when every check passes and 1 when any fails.
 import OpenAI from 'openai';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({
@@ -24,14 +25,37 @@ if (!values['base-url'] || !values.model) {
   console.error('usage: probe-model.mjs --base-url URL --model NAME [--key-file PATH] [--timeout SECONDS]');
   process.exit(2);
 }
-const keyFile = values['key-file']?.replace(/^~(?=\/)/, homedir());
-const apiKey = keyFile ? readFileSync(keyFile, 'utf8').trim() : undefined;
+const timeoutSeconds = Number(values.timeout);
+if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
+  console.error('--timeout must be a number of seconds');
+  process.exit(2);
+}
+
+/** Reads the key as the app does, refusing the files the app refuses. */
+function readKey(given) {
+  const home = homedir();
+  const path = resolve(given.replace(/^~(?=\/)/, home));
+  const inside = relative(home, path);
+  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('the key must be in your home directory, as the app requires');
+  const info = statSync(path);
+  if ((info.mode & 0o077) !== 0) throw new Error(`the app would refuse the key: run chmod 600 ${path}`);
+  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('the app would refuse the key: it must be owned by you');
+  return readFileSync(path, 'utf8').trim();
+}
+
+let apiKey;
+try {
+  apiKey = values['key-file'] ? readKey(values['key-file']) : undefined;
+} catch (error) {
+  console.error(`key file: ${error.code === 'ENOENT' ? 'not found' : error.message}`);
+  process.exit(2);
+}
 
 const client = new OpenAI({
   baseURL: values['base-url'],
   apiKey: apiKey ?? 'none',
   maxRetries: 0,
-  timeout: Number(values.timeout) * 1000,
+  timeout: timeoutSeconds * 1000,
   ...(apiKey === undefined ? { defaultHeaders: { authorization: null } } : {}),
 });
 
@@ -53,12 +77,16 @@ const LIST_JOBS = {
  * tool call part. Takes the user's question, or the whole conversation.
  */
 async function ask(content, extra = {}) {
-  const stream = await client.chat.completions.create({
-    model: values.model,
-    stream: true,
-    messages: typeof content === 'string' ? [{ role: 'user', content }] : content,
-    ...extra,
-  });
+  // The app's limit covers the whole stream, not only its start.
+  const stream = await client.chat.completions.create(
+    {
+      model: values.model,
+      stream: true,
+      messages: typeof content === 'string' ? [{ role: 'user', content }] : content,
+      ...extra,
+    },
+    { signal: AbortSignal.timeout(timeoutSeconds * 1000) },
+  );
   const reply = { pieces: [], reasoning: '', calls: [], finish: undefined };
   let lastIndex = -1;
   for await (const chunk of stream) {
@@ -99,12 +127,37 @@ function usable(call) {
   }
 }
 
-/** The text the app would show: reasoning in <think> tags removed. */
+/**
+ * The text the app would show, removing reasoning the way its ThinkFilter
+ * does: everything from <think> to the next </think>, and everything after
+ * a <think> that is never closed.
+ */
 function shown(text) {
-  return text.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
+  let out = '';
+  let rest = text;
+  for (;;) {
+    const open = rest.indexOf('<think>');
+    if (open < 0) return (out + rest).trim();
+    out += rest.slice(0, open);
+    const close = rest.indexOf('</think>', open);
+    if (close < 0) return out.trim();
+    rest = rest.slice(close + '</think>'.length);
+  }
 }
 
-const JOB_ID = '4242917';
+/**
+ * Why the app would show the user reasoning or a stray tag: a </think> left
+ * after the app's filtering. A template that opens the tag in the prompt
+ * leaves the reply starting inside the reasoning, so only the closing tag
+ * arrives.
+ */
+function strayClose(text) {
+  if (!shown(text).includes('</think>')) return undefined;
+  return "a </think> arrives with no <think> before it, so the app would show the reasoning; turn on the server's reasoning parser";
+}
+
+// Not a plain number, so a model that writes it with separators still names it.
+const JOB_ID = 'cg-4242917';
 
 const checks = [
   {
@@ -169,6 +222,8 @@ const checks = [
         { tools: [LIST_JOBS] },
       );
       if (reply.calls.length > 0) return { ok: false, detail: `asked for ${reply.calls.length} more calls instead of answering from the result` };
+      const stray = strayClose(reply.text);
+      if (stray) return { ok: false, detail: stray };
       const text = shown(reply.text);
       if (text === '') return { ok: false, detail: 'no answer after the result' };
       if (!text.includes(JOB_ID)) return { ok: false, detail: `the answer does not mention job ${JOB_ID} from the result` };
@@ -178,18 +233,14 @@ const checks = [
   {
     name: 'reasoning',
     async run() {
-      const reply = await ask('Is 391 a prime number? Answer yes or no, then one sentence on why.');
+      // With the tools offered, as the app always sends them: some servers
+      // separate reasoning only when no tools are sent.
+      const reply = await ask('Is 391 a prime number? Answer yes or no, then one sentence on why.', { tools: [LIST_JOBS] });
       const opened = (reply.text.match(/<think>/g) ?? []).length;
       const closed = (reply.text.match(/<\/think>/g) ?? []).length;
       if (opened > closed) return { ok: false, detail: 'a <think> tag is never closed, so the app would hide the whole answer' };
-      // A template that opens the tag in the prompt leaves the reply starting
-      // inside the reasoning, so only the closing tag arrives.
-      if (closed > 0 && (opened === 0 || reply.text.indexOf('</think>') < reply.text.indexOf('<think>'))) {
-        return {
-          ok: false,
-          detail: "a </think> arrives with no <think> before it, so the app would show the reasoning; turn on the server's reasoning parser",
-        };
-      }
+      const stray = strayClose(reply.text);
+      if (stray) return { ok: false, detail: stray };
       const visible = shown(reply.text);
       if (visible === '') return { ok: false, detail: 'no answer outside the reasoning' };
       const where = [];
@@ -201,7 +252,15 @@ const checks = [
   {
     name: 'cut off at the length limit',
     async run() {
-      const reply = await ask('Write a five hundred word story about a lighthouse.', { max_tokens: 16 });
+      let reply;
+      try {
+        reply = await ask('Write a five hundred word story about a lighthouse.', { max_tokens: 16 });
+      } catch (error) {
+        // Some gateways refuse the parameter. The app does not need it, so
+        // this is not a failure, only something the probe could not see.
+        if (error.status === 400) return { skip: true, detail: 'the endpoint refused max_tokens with a 400, so a short limit could not be asked for' };
+        throw error;
+      }
       if (reply.finish !== 'length') return { ok: false, detail: `finish reason ${reply.finish ?? 'missing'}, not length` };
       return { ok: true, detail: 'finish reason length' };
     },
@@ -209,15 +268,23 @@ const checks = [
 ];
 
 let failed = 0;
+let skipped = 0;
 for (const check of checks) {
   let result;
   try {
     result = await check.run();
   } catch (error) {
-    result = { ok: false, detail: error.status ? `the endpoint answered ${error.status}` : error.message };
+    let detail = error.message;
+    if (error.status) detail = `the endpoint answered ${error.status}`;
+    else if (error.name === 'APIUserAbortError' || error.name === 'TimeoutError' || error.name === 'APIConnectionTimeoutError') {
+      detail = `no complete answer within ${timeoutSeconds} seconds`;
+    }
+    result = { ok: false, detail };
   }
-  if (!result.ok) failed++;
-  console.log(`${result.ok ? 'PASS' : 'FAIL'}  ${check.name}: ${result.detail}`);
+  if (result.skip) skipped++;
+  else if (!result.ok) failed++;
+  console.log(`${result.skip ? 'SKIP' : result.ok ? 'PASS' : 'FAIL'}  ${check.name}: ${result.detail}`);
 }
-console.log(`${checks.length - failed} of ${checks.length} passed for ${values.model} at ${values['base-url']}`);
+const passed = checks.length - failed - skipped;
+console.log(`${passed} of ${checks.length} passed${skipped ? `, ${skipped} skipped` : ''} for ${values.model} at ${values['base-url']}`);
 process.exit(failed === 0 ? 0 : 1);

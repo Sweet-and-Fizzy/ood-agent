@@ -13,10 +13,10 @@ interface Run {
   out: string;
 }
 
-function probe(model: FakeModel, ...extra: string[]): Promise<Run> {
+function probe(model: FakeModel, extra: string[] = [], env: NodeJS.ProcessEnv = process.env): Promise<Run> {
   return new Promise((done) => {
-    execFile(process.execPath, [PROBE, '--base-url', model.url, '--model', 'fake', '--timeout', '5', ...extra], (error, stdout) => {
-      done({ code: error ? Number(error.code) : 0, out: stdout });
+    execFile(process.execPath, [PROBE, '--base-url', model.url, '--model', 'fake', '--timeout', '5', ...extra], { env }, (error, stdout, stderr) => {
+      done({ code: error ? Number(error.code) : 0, out: stdout + stderr });
     });
   });
 }
@@ -32,7 +32,7 @@ const WELL_BEHAVED: Step[] = [
   { toolCalls: [call('owens')] },
   { toolCalls: [call('owens'), call('pitzer')] },
   { toolCalls: [call('owens')] },
-  { text: 'Yes, job 4242917 (cell-growth) is running on owens.' },
+  { text: 'Yes, job cg-4242917 (cell-growth) is running on owens.' },
   { think: '391 is 17 times 23', text: 'No. 391 is 17 times 23.' },
   { text: 'The lighthouse', finish: 'length' },
 ];
@@ -47,11 +47,12 @@ test('a model that does everything the app needs passes every check', async () =
   assert.match(line(run, 'streamed answer'), /^PASS/);
   assert.match(line(run, 'one tool call'), /^PASS/);
   assert.match(line(run, 'two parallel tool calls'), /^PASS .*owens and pitzer, ids repeat/);
-  assert.match(line(run, 'answer from a tool result'), /^PASS .*names job 4242917/);
+  assert.match(line(run, 'answer from a tool result'), /^PASS .*names job cg-4242917/);
   assert.match(line(run, 'reasoning'), /^PASS .*<think> tags/);
   assert.match(line(run, 'cut off at the length limit'), /^PASS/);
   assert.match(run.out, /6 of 6 passed/);
   assert.deepEqual(model.received[1]?.tools, ['list_jobs']);
+  assert.deepEqual(model.received[5]?.tools, ['list_jobs'], 'the reasoning check offers the tools, as the app does');
   const followUp = model.received[4]?.messages ?? [];
   assert.deepEqual(
     followUp.map((m) => m.role),
@@ -60,7 +61,7 @@ test('a model that does everything the app needs passes every check', async () =
   );
   const sentCall = (followUp[1]?.tool_calls as Array<{ id: string }> | undefined)?.[0];
   assert.equal(followUp[2]?.tool_call_id, sentCall?.id, 'the result answers the call by its id');
-  assert.match(String(followUp[2]?.content), /4242917/);
+  assert.match(String(followUp[2]?.content), /cg-4242917/);
   assert.deepEqual(model.received[4]?.tools, ['list_jobs'], 'the tools are still offered');
   assert.equal(model.received[6]?.maxTokens, 16, 'the cut-off check asks for a short limit');
   assert.equal(model.received[0]?.authorization, undefined, 'no key, no authorization header');
@@ -84,7 +85,7 @@ test('each check fails on the behaviour it looks for', async () => {
   assert.match(line(run, 'streamed answer'), /^FAIL .*one piece/);
   assert.match(line(run, 'one tool call'), /^FAIL .*0 calls/);
   assert.match(line(run, 'two parallel tool calls'), /^FAIL .*1 calls/);
-  assert.match(line(run, 'answer from a tool result'), /^FAIL .*does not mention job 4242917/);
+  assert.match(line(run, 'answer from a tool result'), /^FAIL .*does not mention job cg-4242917/);
   assert.match(line(run, 'reasoning'), /^FAIL .*never closed/);
   assert.match(line(run, 'cut off at the length limit'), /^FAIL .*finish reason stop/);
   assert.match(run.out, /0 of 6 passed/);
@@ -143,9 +144,9 @@ test('a model that does not answer from the result fails: no call to answer, or 
 test('an endpoint that refuses is a failure that names the status, and a key file is sent as a bearer token', async () => {
   const model = await startFakeModel();
   model.push({ status: 401 }, ...WELL_BEHAVED.slice(1));
-  const dir = mkdtempSync(join(tmpdir(), 'probe-key-'));
-  writeFileSync(join(dir, 'key'), 'secret\n');
-  const run = await probe(model, '--key-file', join(dir, 'key'));
+  const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
+  writeFileSync(join(home, 'key'), 'secret\n', { mode: 0o600 });
+  const run = await probe(model, ['--key-file', '~/key'], { ...process.env, HOME: home });
   await model.close();
 
   assert.equal(run.code, 1, run.out);
@@ -160,4 +161,58 @@ test('without an endpoint and a model name it explains how to run it', async () 
 
   assert.equal(run.code, 2);
   assert.match(run.out, /usage: probe-model\.mjs --base-url URL --model NAME/);
+});
+
+test('a key file the app would refuse stops the probe before it sends anything', async () => {
+  const model = await startFakeModel();
+  const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
+  writeFileSync(join(home, 'key'), 'secret\n', { mode: 0o644 });
+  const env = { ...process.env, HOME: home };
+  const open = await probe(model, ['--key-file', '~/key'], env);
+  const elsewhere = await probe(model, ['--key-file', join(mkdtempSync(join(tmpdir(), 'probe-other-')), 'key')], env);
+  const missing = await probe(model, ['--key-file', '~/nothing'], env);
+  await model.close();
+
+  assert.equal(open.code, 2);
+  assert.match(open.out, /chmod 600/);
+  assert.equal(elsewhere.code, 2);
+  assert.match(elsewhere.out, /home directory/);
+  assert.equal(missing.code, 2);
+  assert.match(missing.out, /key file: not found/);
+  assert.equal(model.received.length, 0);
+});
+
+test('reasoning the app would not fully remove fails: a stray </think> after a closed pair, or an unclosed <think> before the answer', async () => {
+  const stray = await startFakeModel();
+  stray.push(...WELL_BEHAVED.slice(0, 5), { text: '<think>a</think>No.</think> 391 is 17 times 23.' }, WELL_BEHAVED[6]!);
+  const first = await probe(stray);
+  await stray.close();
+  assert.match(line(first, 'reasoning'), /^FAIL .*no <think> before it/);
+
+  const unclosed = await startFakeModel();
+  unclosed.push(...WELL_BEHAVED.slice(0, 4), { text: '<think>job cg-4242917 is running' }, ...WELL_BEHAVED.slice(5));
+  const second = await probe(unclosed);
+  await unclosed.close();
+  assert.match(line(second, 'answer from a tool result'), /^FAIL .*no answer after the result/);
+});
+
+test('an endpoint that refuses max_tokens skips the cut-off check instead of failing it', async () => {
+  const model = await startFakeModel();
+  model.push(...WELL_BEHAVED.slice(0, 6), { status: 400 });
+  const run = await probe(model);
+  await model.close();
+
+  assert.equal(run.code, 0, run.out);
+  assert.match(line(run, 'cut off at the length limit'), /^SKIP .*refused max_tokens/);
+  assert.match(run.out, /5 of 6 passed, 1 skipped/);
+});
+
+test('a timeout that is not a number of seconds is refused', async () => {
+  const run = await new Promise<Run>((done) => {
+    execFile(process.execPath, [PROBE, '--base-url', 'http://127.0.0.1:9/v1', '--model', 'm', '--timeout', 'soon'], (error, _stdout, stderr) =>
+      done({ code: error ? Number(error.code) : 0, out: stderr }),
+    );
+  });
+  assert.equal(run.code, 2);
+  assert.match(run.out, /--timeout must be a number/);
 });

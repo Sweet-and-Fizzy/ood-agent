@@ -105,7 +105,7 @@ cd /var/www/ood/apps/sys/ood-agent
 node build/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b
 ```
 
-Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (see [The model key](#the-model-key)). The probe sends six short requests about a made-up cluster and job, and prints a line for each check:
+Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (see [The model key](#the-model-key)). The probe sends seven short requests about a made-up cluster and job, and prints a line for each of six checks:
 
 - **streamed answer**: the answer arrives in pieces, so the user sees it as it is written.
 - **one tool call**: the model calls a tool with arguments the app can run.
@@ -114,7 +114,7 @@ Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (s
 - **reasoning**: reasoning arrives where the app can remove it, either in `<think>` tags or in a separate field. A reply that holds only the closing `</think>` fails, because the app would show the reasoning. This usually means the server's reasoning parser is off.
 - **cut off at the length limit**: the endpoint reports a reply cut short, so the app can say the answer is incomplete.
 
-The probe exits 0 when every check passes and 1 when any fails. Run it again after changing the model or the server's settings.
+The probe exits 0 when every check passes and 1 when any fails. A gateway that refuses `max_tokens` skips the last check rather than failing it, since the app does not depend on that parameter. A key file the app would refuse, such as one others can read, stops the probe before it sends anything. Run it again after changing the model or the server's settings.
 
 ## Checking the approval checks with your model
 
