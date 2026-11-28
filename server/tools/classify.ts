@@ -1,7 +1,7 @@
 // Which tools need the user's approval. A tool is read-only only when its
 // hint says so, no word of its name is a write verb, and the site has not
 // listed it as a write. Any one of the three can make it a write.
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { Tool } from '@modelcontextprotocol/client';
 
 export const WRITE_VERBS = [
   'submit', 'cancel', 'hold', 'release', 'write', 'create', 'delete', 'move',

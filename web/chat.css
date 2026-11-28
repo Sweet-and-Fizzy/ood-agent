@@ -988,7 +988,8 @@ ood-agent-composer {
 
 /* ---- Confirmation -------------------------------------------------------- */
 
-.confirm {
+.confirm,
+.connect {
   width: min(26rem, calc(100vw - 2rem));
   padding: var(--s-5);
   border: 1px solid var(--border);
@@ -998,16 +999,19 @@ ood-agent-composer {
   box-shadow: var(--shadow-2);
 }
 
-.confirm::backdrop {
+.confirm::backdrop,
+.connect::backdrop {
   background: rgb(10 14 18 / 0.45);
 }
 
-.confirm h3 {
+.confirm h3,
+.connect h3 {
   font-size: var(--t-lg);
   font-weight: 600;
 }
 
-.confirm p {
+.confirm p,
+.connect p {
   margin-top: var(--s-2);
   color: var(--muted);
   overflow-wrap: anywhere;
@@ -1020,6 +1024,79 @@ ood-agent-composer {
   margin-top: var(--s-5);
 }
 
+/* ---- Connecting an account ------------------------------------------------ */
+
+.connect {
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+}
+
+.connect-link {
+  color: var(--accent-text);
+}
+
+.connect-label {
+  display: block;
+  margin-top: var(--s-4);
+  font-size: var(--t-sm);
+  font-weight: 500;
+}
+
+.connect-token {
+  display: block;
+  width: 100%;
+  min-height: 2.25rem;
+  margin-top: var(--s-1);
+  padding: 0 var(--s-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--mono);
+}
+
+.connect-token[aria-invalid="true"] {
+  border-color: var(--danger-border);
+}
+
+.connect-message {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--s-2);
+  margin-top: var(--s-3);
+  padding: var(--s-3);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--r);
+  background: var(--danger-bg);
+  font-size: var(--t-sm);
+}
+
+.connect .connect-message p {
+  margin: 0;
+  color: var(--danger-fg);
+}
+
+.connect-message[data-warning] {
+  border-color: var(--warn-border);
+  background: var(--warn-bg);
+}
+
+.connect .connect-message[data-warning] p {
+  color: var(--warn-fg);
+}
+
+.connect-message .ic {
+  margin-top: 0.125rem;
+}
+
+.connect-open[data-connected] {
+  color: var(--ok-fg);
+}
+
+.connect-short {
+  display: none;
+}
 
 /* ---- Additions for the agent's protocol ------------------------------------ */
 
@@ -1212,8 +1289,13 @@ ood-agent-composer {
 /* A narrow thread column, beside the pane, keeps its header on one line. */
 @container main (max-width: 36rem) {
   .new-label,
-  .home-label {
+  .home-label,
+  .connect-label {
     display: none;
+  }
+
+  .connect-short {
+    display: inline;
   }
 
   .new,
@@ -1416,8 +1498,13 @@ ood-agent-composer {
   }
 
   .new-label,
-  .home-label {
+  .home-label,
+  .connect-label {
     display: none;
+  }
+
+  .connect-short {
+    display: inline;
   }
 
   .home {

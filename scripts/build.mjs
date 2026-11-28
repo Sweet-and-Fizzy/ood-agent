@@ -7,6 +7,8 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync }
 import { join } from 'node:path';
 
 const withTests = process.argv.includes('--tests');
+// The package version, which the MCP client reports to its tool servers.
+const define = { AGENT_VERSION: JSON.stringify(JSON.parse(readFileSync('package.json', 'utf8')).version) };
 
 function sources(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -30,6 +32,7 @@ if (!withTests) keepMeta('server', await build({
   platform: 'node',
   target: 'node22',
   format: 'cjs',
+  define,
   // The map is written beside the bundle with no reference from it, since
   // a release ships the bundle alone.
   sourcemap: 'external',
@@ -103,6 +106,7 @@ if (withTests) {
     outdir: 'build',
     outbase: '.',
     bundle: false,
+    define,
     platform: 'node',
     target: 'node22',
     format: 'cjs',

@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
+import { CLOSE_GRACE_MS, ChildTransport } from '../server/tools/transport.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
 function lines(log: string): string[] {
@@ -39,31 +42,181 @@ test('read_file is held to 1 MiB', () => {
 
 test('the helper lists tools and runs a read', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  const names = (await child.listTools(5000)).map((t) => t.name).sort();
-  assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
-  const result = await child.read('list_jobs', {}, 5000);
-  assert.equal(result.isError, false);
-  assert.match(result.text, /job 101/);
-  child.close();
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  try {
+    const names = (await child.listTools(5000)).map((t) => t.name).sort();
+    assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
+    const result = await child.read('list_jobs', {}, 5000);
+    assert.equal(result.isError, false);
+    assert.match(result.text, /job 101/);
+  } finally {
+    child.close();
+  }
+});
+
+test('the child negotiates the current protocol with a server that offers it', async () => {
+  const { command } = fakeToolsCommand();
+  const child = await ToolChild.start(command, [], process.env, 10_000);
+  try {
+    assert.equal(child.protocolVersion, '2026-07-28');
+  } finally {
+    child.close();
+  }
+});
+
+test('the child falls back to the 2025 protocol for a server that only offers it', async () => {
+  const { command } = fakeToolsCommand();
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_ERA: 'legacy' }, 10_000);
+  try {
+    assert.equal(child.protocolVersion, '2025-11-25');
+    assert.ok((await child.listTools(10_000)).length > 0);
+  } finally {
+    child.close();
+  }
+});
+
+test('close waits for a read in flight, since a v2 server drops requests still in flight', async () => {
+  const { command, log } = fakeToolsCommand();
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  try {
+    const read = child.read('list_jobs', { delay_ms: 300 }, 5000);
+    await waitFor(() => lines(log).some((l) => l.startsWith('received list_jobs')));
+    child.close();
+    const result = await read;
+    assert.match(result.text, /job 101/);
+  } finally {
+    child.close();
+  }
 });
 
 test('a write in flight is never cut off by close, and its child refuses more calls', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  const write = child.write('cancel_job', { job_id: '7', delay_ms: 500 });
-  await waitFor(() => lines(log).includes('received cancel_job {"job_id":"7","delay_ms":500}'));
-  child.close();
-  assert.throws(() => child.kill(), ChildBusy);
-  await assert.rejects(child.read('list_jobs', {}, 1000), ChildBusy);
-  const result = await write;
-  assert.equal(result.text, 'cancelled 7');
-  assert.ok(lines(log).includes('finished cancel_job'));
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  try {
+    const write = child.write('cancel_job', { job_id: '7', delay_ms: 500 });
+    await waitFor(() => lines(log).includes('received cancel_job {"job_id":"7","delay_ms":500}'));
+    child.close();
+    assert.throws(() => child.kill(), ChildBusy);
+    await assert.rejects(child.read('list_jobs', {}, 1000), ChildBusy);
+    const result = await write;
+    assert.equal(result.text, 'cancelled 7');
+    assert.ok(lines(log).includes('finished cancel_job'));
+  } finally {
+    child.close();
+  }
 });
 
 test('a read past its limit fails, and the child can then be stopped', async () => {
   const { command, log } = fakeToolsCommand();
-  const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
-  await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
-  child.kill();
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
+  try {
+    await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
+  } finally {
+    child.kill();
+  }
+});
+
+test('the child is started with the arguments it is given', async () => {
+  const { command, log } = fakeToolsCommand();
+  const argvLog = join(log, '..', 'argv.log');
+  const child = await ToolChild.start(command, ['serve', '--flag'], { ...process.env, FAKE_TOOLS_ARGV_LOG: argvLog }, 10_000);
+  try {
+    assert.deepEqual(JSON.parse(readFileSync(argvLog, 'utf8')), ['serve', '--flag']);
+  } finally {
+    child.close();
+  }
+});
+
+test('a token reaches the child on descriptor 3, never in its arguments or environment', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const dir = join(log, '..');
+  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
+  const child = await ToolChild.start(command, ['serve'], { ...process.env, ...logs }, 10_000, 't0k');
+  try {
+    assert.equal(readFileSync(logs.FAKE_TOOLS_TOKEN_LOG, 'utf8'), 'token=t0k\ntoken-in-env=no\n');
+    const argv = JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[];
+    assert.deepEqual(argv.slice(-2), ['--token-fd', '3']);
+    assert.ok(!argv.some((a) => a.includes('t0k')));
+    const names = (await child.listTools(5000)).map((t) => t.name).sort();
+    assert.deepEqual(names, ['describe_xdmod', 'find_my_job']);
+  } finally {
+    child.close();
+  }
+});
+
+test('a child started without a token is given no token descriptor', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const dir = join(log, '..');
+  const logs = { FAKE_TOOLS_ARGV_LOG: join(dir, 'argv.log'), FAKE_TOOLS_TOKEN_LOG: join(dir, 'token.log') };
+  const child = await ToolChild.start(command, ['serve'], { ...process.env, ...logs }, 10_000);
+  try {
+    assert.ok(!(JSON.parse(readFileSync(logs.FAKE_TOOLS_ARGV_LOG, 'utf8')) as string[]).includes('--token-fd'));
+    assert.ok(!existsSync(logs.FAKE_TOOLS_TOKEN_LOG));
+  } finally {
+    child.close();
+  }
+});
+
+test('the fake reports a token that is also in its environment', async () => {
+  const { command, log } = fakeToolsCommand('xdmod');
+  const tokenLog = join(log, '..', 'token.log');
+  const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_TOKEN_LOG: tokenLog, XDMOD_TOKEN: 't0k' }, 10_000, 't0k');
+  try {
+    assert.equal(readFileSync(tokenLog, 'utf8'), 'token=t0k\ntoken-in-env=yes\n');
+  } finally {
+    child.close();
+  }
+});
+
+test('a child that never finishes starting is killed, token and all', async () => {
+  const { command, log } = fakeToolsCommand('xdmod', { FAKE_TOOLS_HANG: '1' });
+  const dir = join(log, '..');
+  const pidLog = join(dir, 'pid.log');
+  const tokenLog = join(dir, 'token.log');
+  await assert.rejects(ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_PID_LOG: pidLog, FAKE_TOOLS_TOKEN_LOG: tokenLog }, 500, 't0k'));
+  assert.equal(readFileSync(tokenLog, 'utf8'), 'token=t0k\ntoken-in-env=no\n', 'the child read its token before it hung');
+  const pid = Number(readFileSync(pidLog, 'utf8'));
+  const alive = (): boolean => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const until = Date.now() + 3_000;
+  while (alive() && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+  const left = alive();
+  if (left) process.kill(pid, 'SIGKILL');
+  assert.ok(!left, 'the child that failed to start was left running');
+});
+
+test('neither inspecting nor serializing a started child shows its token', async () => {
+  const { command } = fakeToolsCommand('xdmod');
+  const child = await ToolChild.start(command, [], { ...process.env }, 10_000, 't0k-inspect');
+  try {
+    for (const target of [child, (child as unknown as { transport: object }).transport]) {
+      assert.ok(!inspect(target, { depth: Infinity, showHidden: true }).includes('t0k-inspect'), 'inspect shows the token');
+      assert.ok(!JSON.stringify(target).includes('t0k-inspect'), 'JSON shows the token');
+    }
+  } finally {
+    child.close();
+  }
+});
+
+test('an extra server\'s tool is a write when it has no read-only hint or a write verb in its name, prefix and all', () => {
+  assert.equal(isWrite({ name: 'xdmod__site_usage' }, []), true, 'no annotations');
+  assert.equal(isWrite({ name: 'xdmod__delete_report', annotations: { readOnlyHint: true } }, []), true, 'a write verb after the prefix');
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: { readOnlyHint: true } }, []), false);
+});
+
+test('a closed child that ignores the end of its input is killed after the grace period', async () => {
+  const transport = new ChildTransport(process.execPath, ['-e', "process.stdin.on('end', () => {}); process.stdin.resume(); setInterval(() => {}, 1000);"], process.env);
+  const exited = new Promise<void>((resolve) => (transport.onclose = resolve));
+  await transport.start();
+  const started = Date.now();
+  await transport.close();
+  await exited;
+  const waited = Date.now() - started;
+  assert.ok(waited >= CLOSE_GRACE_MS - 100 && waited < CLOSE_GRACE_MS + 3000, `exited after ${waited} ms`);
 });

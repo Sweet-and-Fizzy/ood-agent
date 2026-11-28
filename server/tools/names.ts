@@ -1,4 +1,4 @@
-// Names the page shows for ood-api's tools, which have no titles of their own.
+// Names the page shows for tools. ood-api's tools have no titles of their own.
 const NAMES: Record<string, string> = {
   list_clusters: 'List clusters',
   get_cluster: 'Look up a cluster',
@@ -21,6 +21,24 @@ const NAMES: Record<string, string> = {
   get_env: 'Read an environment variable',
 };
 
+/** Each extra server's display name, such as XDMoD, by server name. */
+let displays: Record<string, string> = {};
+
+/** Sets the extra servers' display names, once, from the site's settings. */
+export function setServerDisplays(map: Record<string, string>): void {
+  displays = { ...map };
+}
+
+/**
+ * The page's name for a tool: ood-api's own name for it, or for an extra
+ * server's `<server>__<tool>`, the tool's name with spaces and the server's
+ * display name, such as "find my job (XDMoD)".
+ */
 export function displayName(tool: string): string {
+  const at = tool.indexOf('__');
+  if (at > 0) {
+    const display = displays[tool.slice(0, at)];
+    if (display !== undefined) return `${tool.slice(at + 2).replace(/_/g, ' ')} (${display})`;
+  }
   return NAMES[tool] ?? tool;
 }
