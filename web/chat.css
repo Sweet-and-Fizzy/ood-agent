@@ -1290,6 +1290,11 @@ ood-agent-composer {
 
 /* ---- Charts: an XDMoD chart under its answer ------------------------------ */
 
+/* A turn's chart sits under its last message, as close as the message's own parts. */
+.msg-chart {
+  margin-top: calc(var(--s-3) - var(--s-6));
+}
+
 oa-chart {
   display: block;
   min-width: 0;

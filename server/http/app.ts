@@ -195,6 +195,10 @@ function page(name: string): string {
 const ASSET_TYPES: Record<string, string> = {
   'app.js': 'text/javascript; charset=utf-8',
   'widget.js': 'text/javascript; charset=utf-8',
+  // Split from app.js by the build: the chart module, loaded when a chart is
+  // first shown, and the code the two share.
+  'chart.js': 'text/javascript; charset=utf-8',
+  'chunk.js': 'text/javascript; charset=utf-8',
   'app.css': 'text/css; charset=utf-8',
 };
 

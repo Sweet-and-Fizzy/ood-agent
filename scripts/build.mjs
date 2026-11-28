@@ -83,6 +83,13 @@ if (!withTests) {
     outdir: 'public',
     bundle: true,
     format: 'esm',
+    // The chart module (Plot and d3) is its own file, which the thread
+    // imports the first time it shows a chart. Code it shares with the page
+    // goes in one shared file. The names carry no hash, so the release's
+    // file list stays fixed; the check below fails the build if the split
+    // makes any file that list doesn't name.
+    splitting: true,
+    chunkNames: '[name]',
     target: 'es2022',
     minify: true,
     legalComments: 'none',
@@ -90,6 +97,13 @@ if (!withTests) {
     metafile: true,
     logLevel: 'warning',
   }));
+  // Every file the page build wrote must ship in a release and be served.
+  const released = new Set(JSON.parse(readFileSync('scripts/release-files.json', 'utf8')));
+  const served = readFileSync('server/http/app.ts', 'utf8');
+  for (const file of readdirSync('public')) {
+    if (!released.has(`public/${file}`)) throw new Error(`the build wrote public/${file}, which scripts/release-files.json does not list`);
+    if (!served.includes(`'${file}':`)) throw new Error(`the build wrote public/${file}, which ASSET_TYPES in server/http/app.ts does not serve`);
+  }
   keepMeta('page-css', await build({
     entryPoints: { app: 'web/page.css' },
     outdir: 'public',

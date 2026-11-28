@@ -1235,8 +1235,9 @@ interface Drawn {
 const drawn = (page: Page, mid: string): Promise<Drawn> =>
   page.evaluate((id) => {
     const root = (document.querySelector('ood-agent-chat') as HTMLElement).shadowRoot as ShadowRoot;
+    // The chart follows its answer's article and lines up with it.
     const article = root.querySelector(`[data-mid="${id}"]`);
-    const chart = article?.querySelector('oa-chart');
+    const chart = root.querySelector(`[data-chart-for="${id}"] oa-chart`);
     const svg = chart?.querySelector('svg.oa-plot');
     const empty = { found: false, role: null, label: null, series: [], bars: [], xLabels: [], yLabels: [], caption: [], legend: [], width: 0, boxRight: 0, articleRight: 0 };
     if (!article || !chart || !svg) return { ...empty, found: Boolean(chart) };
@@ -1326,7 +1327,12 @@ async function answerShown(page: Page, text: string): Promise<string> {
   return (await answer.getAttribute('data-mid')) ?? '';
 }
 
-const chartIds = (page: Page) => page.locator('oa-chart').evaluateAll((nodes) => nodes.map((n) => ({ call: n.getAttribute('data-call'), mid: n.closest('[data-mid]')?.getAttribute('data-mid') })));
+/** How many times the page fetched the chart module, which carries Plot and d3. */
+const chartModuleLoads = (page: Page): Promise<number> =>
+  page.evaluate(() => performance.getEntriesByType('resource').filter((e) => /\/assets\/chart\.js$/.test(new URL(e.name).pathname)).length);
+const chartDefined = (page: Page): Promise<boolean> => page.evaluate(() => customElements.get('oa-chart') !== undefined);
+
+const chartIds = (page: Page) => page.locator('oa-chart').evaluateAll((nodes) => nodes.map((n) => ({ call: n.getAttribute('data-call'), mid: n.closest('[data-chart-for]')?.getAttribute('data-chart-for') })));
 
 async function charts(browser: Browser): Promise<void> {
   const h = await harness({ ui: { name: 'Cluster Assistant', welcome: 'Ask about your usage.', starters: [], theme: {} } }, undefined, {
@@ -1348,17 +1354,22 @@ async function charts(browser: Browser): Promise<void> {
     let barsMid = '';
     let lineConversation = '';
 
+    await section('charts: Plot loads only with a chart', async () => {
+      check('charts: a page with no chart fetches no chart module', (await chartModuleLoads(page)) === 0 && !(await chartDefined(page)), `${await chartModuleLoads(page)} loads, defined ${await chartDefined(page)}`);
+    });
+
     await section('charts: a chart activity', async () => {
       h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { text: 'Usage by resource is in the chart below.', hang: true });
       await ask(page, 'usage by resource by month');
       lineMid = await answerShown(page, 'Usage by resource is in the chart');
-      await page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      await page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
       const live = await drawn(page, lineMid);
       const ids = await chartIds(page);
       check('charts: a chart activity draws a chart under the answer with its caption', live.found && ids.length === 1 && ids[0]?.mid === lineMid && JSON.stringify(live.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))), `${JSON.stringify(ids)} ${JSON.stringify(live.caption)}`);
       check('charts: the caption says the days are counted in the chart\'s zone, not the viewer\'s', live.caption.includes('Days are counted in America/New_York time.'));
       check('charts: two or more series have a legend naming each', JSON.stringify(live.legend) === JSON.stringify(lineView.series.map((s) => s.name)), JSON.stringify(live.legend));
       check('charts: each series is drawn in its light colour on a light page', live.series.map((s) => s.strokes[0]).join(' ') === lineView.series.map((s) => s.color).join(' '), live.series.map((s) => s.strokes.join('/')).join(' '));
+      check('charts: the first chart fetches the chart module once', (await chartModuleLoads(page)) === 1, `${await chartModuleLoads(page)} loads`);
       await page.locator('.stop').click();
       await idle(page);
       lineConversation = (await page.evaluate(() => fetch('api/threads').then((r) => r.json())) as Array<{ id: string; title: string }>).find((c) => c.title === 'usage by resource by month')?.id ?? '';
@@ -1377,7 +1388,7 @@ async function charts(browser: Browser): Promise<void> {
       h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'The resources are ranked in the chart.', hang: true });
       await ask(page, 'jobs by resource');
       barsMid = await answerShown(page, 'The resources are ranked');
-      await page.locator(`[data-mid="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      await page.locator(`[data-chart-for="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
       const calls = await page.locator('.tool').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-call')));
       const live = await chartIds(page);
       const liveBars = (await drawn(page, barsMid)).bars.length;
@@ -1387,13 +1398,13 @@ async function charts(browser: Browser): Promise<void> {
       check('charts: only the last chart of a turn shows', live.length === 1 && live[0]?.call === calls[1] && liveBars === 7 && JSON.stringify(saved) === JSON.stringify(live), `${JSON.stringify(live)} then ${JSON.stringify(saved)}, calls ${calls.join(',')}`);
       const bars = await drawn(page, barsMid);
       check('charts: ranked bars are drawn by the rules', chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).length === 0, chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).join('; '));
-      const link = page.locator(`[data-mid="${barsMid}"] a.chart-link`);
+      const link = page.locator(`[data-chart-for="${barsMid}"] a.chart-link`);
       check('charts: the XDMoD link names the instance and opens safely', (await link.getAttribute('href')) === BAR_CHART.link && ((await link.textContent()) ?? '').includes(INSTANCE.name) && (await link.getAttribute('rel')) === 'noopener noreferrer');
       check('charts: a chart without a link offers none', (await page.locator('a.chart-link').count()) === 1);
     });
 
     await section('charts: table view', async () => {
-      const chart = page.locator(`[data-mid="${barsMid}"] oa-chart`);
+      const chart = page.locator(`[data-chart-for="${barsMid}"] oa-chart`);
       await chart.locator('button[data-view="table"]').click();
       await chart.locator('.chart-table table').waitFor();
       const rows = await chart.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => (c.textContent ?? '').trim())));
@@ -1405,7 +1416,7 @@ async function charts(browser: Browser): Promise<void> {
 
       // The line chart's table: one row per period, one column per series.
       await page.locator('.row', { hasText: 'usage by resource by month' }).locator('.row-open').click();
-      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
       await line.locator('button[data-view="table"]').click();
       const head = await line.locator('.chart-table thead th').allTextContents();
       const cells = await line.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((c) => (c.textContent ?? '').trim())));
@@ -1419,7 +1430,7 @@ async function charts(browser: Browser): Promise<void> {
     });
 
     await section('charts: downloads', async () => {
-      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
       const [csv] = await Promise.all([page.waitForEvent('download'), line.locator('[data-act="csv"]').click()]);
       const csvText = readFileSync(await csv.path(), 'utf8');
       const expected = chartCsv(lineView).split('\n');
@@ -1434,7 +1445,7 @@ async function charts(browser: Browser): Promise<void> {
     });
 
     await section('charts: larger', async () => {
-      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
       const small = await line.locator('.chart-draw svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
       await line.locator('[data-act="larger"]').click();
       const dialog = page.locator('dialog.chart-dialog[open]');
@@ -1463,13 +1474,46 @@ async function charts(browser: Browser): Promise<void> {
     await section('charts: reloaded', async () => {
       await page.goto(`${url}#${encodeURIComponent(lineConversation)}`);
       await page.reload();
-      await page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      await page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
       const again = await drawn(page, lineMid);
       check('charts: a reloaded conversation shows its charts', again.found && JSON.stringify(again.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))) && again.series.length === lineView.series.length);
       check('charts: no console errors or CSP violations', state.errors.length === 0, state.errors.join(' | '));
     });
 
+    await section('charts: a live chart keeps its state as the answer arrives', async () => {
+      await page.locator('.new').click();
+      // The answer's first token comes well after the chart, so the chart is first shown under the tool call.
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'The live bars are below.', delayMs: 4000, hang: true });
+      await ask(page, 'live bars');
+      const chart = page.locator('oa-chart');
+      await chart.locator('svg.oa-plot').waitFor();
+      check('charts: a live chart shows before the answer starts', (await page.locator('.msg-assistant', { hasText: 'The live bars are below' }).count()) === 0);
+      await chart.locator('button[data-view="table"]').click();
+      await chart.locator('.chart-table table').waitFor();
+      await chart.locator('[data-act="larger"]').click();
+      await page.locator('dialog.chart-dialog[open]').waitFor();
+      await shadow(page, '(r) => { window.__liveChart = r.querySelector("oa-chart"); return true; }');
+      const before = await focused(page);
+      await answerShown(page, 'The live bars are below');
+      await page.waitForTimeout(300);
+      const after = await shadow<{ same: boolean; count: number; open: boolean; table: string | null }>(page, '(r) => { const el = r.querySelector("oa-chart"); return { same: el === window.__liveChart && el.isConnected, count: r.querySelectorAll("oa-chart").length, open: !!el && !!el.querySelector("dialog.chart-dialog[open]"), table: el ? el.querySelector("button[data-view=\'table\']").getAttribute("aria-pressed") : null }; }');
+      const now = await focused(page);
+      check('charts: the chart is not re-created when the answer arrives', after.same && after.count === 1, JSON.stringify(after));
+      check('charts: an open Larger dialog and the Table view stay open', after.open && after.table === 'true', JSON.stringify(after));
+      check('charts: keyboard focus stays where it was', !!before && before.tag !== 'body' && JSON.stringify(now) === JSON.stringify(before), `${JSON.stringify(before)} -> ${JSON.stringify(now)}`);
+      await page.keyboard.press('Escape');
+      await page.locator('.stop').click();
+      await idle(page);
+    });
+
     await section('charts: shared fixtures', async () => {
+      // A conformance check that found nothing to check would pass on nothing.
+      const kinds = chartFixtures.flatMap((f) => {
+        const chart = parsePayload(f.expected);
+        return chart && isChartWorthy(chart) ? [chartView(f.expected).kind] : [];
+      });
+      const counts = Object.fromEntries((['line', 'bar-ranked', 'bar-ordered'] as const).map((k) => [k, kinds.filter((x) => x === k).length]));
+      check('charts: the shared fixtures were found, with every kind of chart', chartFixtures.length > 0 && Object.values(counts).every((n) => n > 0), `${chartFixtures.length} fixtures ${JSON.stringify(counts)}`);
       // One turn per fixture, stored as a run would store it.
       const conversation = h.store.create();
       const answers = new Map<string, string>();
@@ -1517,7 +1561,7 @@ async function charts(browser: Browser): Promise<void> {
 
     await section('charts: narrow', async () => {
       const narrow = await openHere(`${url}#${encodeURIComponent(lineConversation)}`, { viewport: { width: 420, height: 800 } });
-      await narrow.page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      await narrow.page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
       const fit = await drawn(narrow.page, lineMid);
       const sideways = await narrow.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
       const column = await shadow<{ scroll: number; client: number }>(narrow.page, '(r) => { const c = r.querySelector(".column"); return { scroll: c.scrollWidth, client: c.clientWidth }; }');
@@ -1530,14 +1574,16 @@ async function charts(browser: Browser): Promise<void> {
       const widgetPage = await openHere(`${new URL(url).origin}/dashboard/one`);
       const w = widgetPage.page;
       await w.locator('.launcher').click();
+      check('charts: the widget fetches no chart module before it shows a chart', (await chartModuleLoads(w)) === 0 && !(await chartDefined(w)), `${await chartModuleLoads(w)} loads`);
       await w.locator('.list-toggle').click();
       await w.locator('.row', { hasText: 'jobs by resource' }).locator('.row-open').click();
-      await w.locator(`[data-mid="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      await w.locator(`[data-chart-for="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      check('charts: the widget fetches the chart module once it shows a chart', (await chartModuleLoads(w)) === 1, `${await chartModuleLoads(w)} loads`);
       const fit = await drawn(w, barsMid);
       const panel = await w.locator('.panel').evaluate((el) => el.getBoundingClientRect().right);
       const thread = await shadow<{ scroll: number; client: number }>(w, '(r) => { const t = r.querySelector("ood-agent-thread"); return { scroll: t.scrollWidth, client: t.clientWidth }; }');
       check('charts: the widget shows the chart inside its panel, with no sideways scroll', fit.found && fit.boxRight <= panel && fit.boxRight <= fit.articleRight + 1 && thread.scroll <= thread.client, `${fit.boxRight} vs panel ${panel}, ${JSON.stringify(thread)}`);
-      check('charts: the widget offers CSV but not PNG, which the host page\'s CSP decides', (await w.locator(`[data-mid="${barsMid}"] [data-act="csv"]`).count()) === 1 && (await w.locator(`[data-mid="${barsMid}"] [data-act="png"]`).count()) === 0);
+      check('charts: the widget offers CSV but not PNG, which the host page\'s CSP decides', (await w.locator(`[data-chart-for="${barsMid}"] [data-act="csv"]`).count()) === 1 && (await w.locator(`[data-chart-for="${barsMid}"] [data-act="png"]`).count()) === 0);
       await axe(w, 'widget with a chart');
       check('charts: widget, no console errors or CSP violations', widgetPage.state.errors.length === 0, widgetPage.state.errors.join(' | '));
     });
