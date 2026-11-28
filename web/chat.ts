@@ -648,8 +648,7 @@ export class AgentChat extends LitElement {
           <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
           <p>${t('connect_allows', { name })}</p>
           <p>${t('connect_one_token', { name })}</p>
-          <p>${t('connect_password', { name })}</p>
-          <p>${t('connect_memory')}</p>
+          <p>${t('connect_keep')}</p>
           <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
           <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
           <input id="oa-connect-token" class="connect-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
