@@ -1501,6 +1501,11 @@ async function charts(browser: Browser): Promise<void> {
       await chart.locator('svg.oa-plot').waitFor();
 
       // The line chart's table: one row per period, one column per series.
+      // The full page opens with the conversation list hidden (#25).
+      if (!(await page.locator('.side').isVisible())) {
+        await page.locator('.list-toggle').click();
+        await page.locator('.side').waitFor();
+      }
       await page.locator('.row', { hasText: 'usage by resource by month' }).locator('.row-open').click();
       const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
       await line.locator('button[data-view="table"]').click();
