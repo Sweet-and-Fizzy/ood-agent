@@ -132,6 +132,13 @@ function buildOodApi(): McpServer {
     { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
     handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
   );
+  for (const name of ['list_projects', 'get_project', 'open_launcher']) {
+    server.registerTool(
+      name,
+      { description: name, inputSchema: { project_id: z.string().optional(), launcher_id: z.string().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+      handler(name, (args) => (typeof args.text === 'string' ? args.text : 'none')),
+    );
+  }
   return server;
 }
 

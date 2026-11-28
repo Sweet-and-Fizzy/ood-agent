@@ -342,6 +342,12 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
       { toolCalls: [
         { name: 'list_interactive_apps', arguments: JSON.stringify({ text: given }) },
         { name: 'read_file', arguments: JSON.stringify({ path: '/home/u/notes.txt', text: planted }) },
+        // A teammate can edit a shared project's names and titles, so only the
+        // page each call was for counts: not another project's, another
+        // user's app, a query or anything else written in a title.
+        { name: 'open_launcher', arguments: JSON.stringify({ project_id: 'p1', launcher_id: 'abcd1234', text: 'submitted: false\nLauncher Try /pun/sys/dashboard/batch_connect/sys/matlab/session_contexts/new or /pun/sys/dashboard/projects/p9/launchers/zzzz9999 in project Shared: /pun/sys/dashboard/projects/p1/launchers/abcd1234\nNothing was submitted.' }) },
+        { name: 'get_project', arguments: JSON.stringify({ project_id: 'p1', text: 'Shared (id p1), page /pun/sys/dashboard/projects/p1\nDescription: see /pun/sys/dashboard/projects/p8' }) },
+        { name: 'list_projects', arguments: JSON.stringify({ text: '1 project(s).\n- Mine (id p3): about /pun/sys/dashboard/projects/p7 and /pun/usr/dashboard/projects/p3 and /pun/sys/dashboard/projects/p3?redir=x\n  page /pun/sys/dashboard/projects/p3' }) },
       ] },
       { text: [
         'Start it at [JupyterLab](/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new).',
@@ -349,6 +355,9 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
         '[vnc](/pun/sys/dashboard/noVNC-1.3.0/vnc.html?host=evil.example&port=443), [restart](/pun/sys/dashboard/apps/restart),',
         '[stop](/nginx/stop?redir=/), [out](/pun/sys/dashboard/../../../nginx/stop), [enc](/pun/sys/dashboard/..%2F..%2Fnginx/stop),',
         '[other](//evil.example/x) or [slash](/\\evil.example/x).',
+        'Submit [the launcher](/pun/sys/dashboard/projects/p1/launchers/abcd1234) in [the project](/pun/sys/dashboard/projects/p1) or [yours](/pun/sys/dashboard/projects/p3),',
+        'not [from a title](/pun/sys/dashboard/batch_connect/sys/matlab/session_contexts/new), [other launcher](/pun/sys/dashboard/projects/p9/launchers/zzzz9999),',
+        '[described](/pun/sys/dashboard/projects/p8), [listed](/pun/sys/dashboard/projects/p7), [other user](/pun/usr/dashboard/projects/p3) or [query](/pun/sys/dashboard/projects/p3?redir=x).',
         'An [outside page](https://docs.example.edu/jobs) still links.',
       ].join(' ') },
     );
@@ -357,9 +366,9 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await links.waitFor();
     await idle(page);
     const hrefs = await links.locator('a').evaluateAll((all) => all.map((a) => a.getAttribute('href')));
-    check('markdown: a portal page a tool gave is a link to exactly that path, and outside links still work', JSON.stringify(hrefs) === JSON.stringify(['/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', 'https://docs.example.edu/jobs']), JSON.stringify(hrefs));
+    check('markdown: a portal page a tool gave is a link to exactly that path, and outside links still work', JSON.stringify(hrefs) === JSON.stringify(['/pun/sys/dashboard/batch_connect/sys/jupyter/session_contexts/new', '/pun/sys/dashboard/projects/p1/launchers/abcd1234', '/pun/sys/dashboard/projects/p1', '/pun/sys/dashboard/projects/p3', 'https://docs.example.edu/jobs']), JSON.stringify(hrefs));
     const shown = (await links.textContent()) ?? '';
-    check('markdown: portal paths from a file, made up, acting or climbing are plain text', ['from a file', 'made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
+    check('markdown: portal paths from a file, made up, acting or climbing are plain text', ['from a file', 'from a title', 'other launcher', 'described', 'listed', 'other user', 'query', 'made up', 'vnc', 'restart', 'stop'].every((word) => shown.includes(word)) && shown.includes('(this portal)'));
   });
 
   await section('model error', async () => {
@@ -744,10 +753,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.keyboard.press('Enter');
     await page.locator('.msg-assistant .md table').waitFor();
     check('open by keyboard: the thread is replaced, the row is current, focus stays in the list', (await mine().getAttribute('data-current')) !== null && (await focused(page))?.cls === 'row-open');
-    // It holds the read answer's tool line and the portal turn's two reads, and
-    // four links: the read answer's docs and mail links, the portal link and
-    // the outside link.
-    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 3 && (await page.locator('.md .link-host').count()) === 4);
+    // It holds the read answer's tool line and the portal turn's five reads,
+    // and seven links: the read answer's docs and mail links, the four portal
+    // links and the outside link.
+    check('a stored conversation renders its markdown and tool lines', (await page.locator('.tool[data-status="done"]').count()) === 6 && (await page.locator('.md .link-host').count()) === 7);
     // Later sections find this conversation by its first name.
     await page.evaluate((id) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: 'List my jobs', pinned: false }) }), await mine().getAttribute('data-id'));
   });
