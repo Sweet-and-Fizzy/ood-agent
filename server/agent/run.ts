@@ -373,6 +373,11 @@ function refusedName(server: string, remote: string, seen: Set<string>): string 
  * tool server. A server that cannot start or list its tools is left out of
  * the run; the others carry on.
  */
+/** ood-api's resource holding the site's policies for assistants, from /etc/ood/config/agents.d. */
+export const SITE_CONTEXT_URI = 'ood://context';
+/** How much of the site's policies goes into the prompt. ood-api allows far more, which would crowd out the conversation. */
+export const MAX_SITE_CONTEXT_BYTES = 32 * 1024;
+
 export class RunTools {
   tools: Tool[] = [];
   private readonly offered = new Map<string, Offered>();
@@ -385,6 +390,8 @@ export class RunTools {
   /** Connecting servers whose connection changed during the turn. */
   private readonly changed = new Set<string>();
   private unsubscribe?: () => void;
+  /** The site's policies for assistants, read from ood-api when the run opens. */
+  private context = '';
 
   constructor(
     private readonly start: StartServer,
@@ -461,7 +468,29 @@ export class RunTools {
   private async openOne(server: string): Promise<Tool[]> {
     const child = await this.startChecked(server);
     this.children.set(server, child);
-    return child.listTools(this.listTimeoutMs);
+    const tools = await child.listTools(this.listTimeoutMs);
+    if (server === '' && child.offersResources) this.context = await this.readSiteContext(child);
+    return tools;
+  }
+
+  /** The site's policies, cut to the prompt's limit; '' when there are none or they cannot be read. */
+  private async readSiteContext(child: ToolChild): Promise<string> {
+    let text: string;
+    try {
+      text = (await child.readText(SITE_CONTEXT_URI, this.listTimeoutMs)).trim();
+    } catch (error) {
+      process.stderr.write(`ood-agent: the site's policies (${SITE_CONTEXT_URI}) could not be read (${(error as Error).message})\n`);
+      return '';
+    }
+    const bytes = Buffer.from(text, 'utf8');
+    if (bytes.length <= MAX_SITE_CONTEXT_BYTES) return text;
+    process.stderr.write(`ood-agent: the site's policies are ${bytes.length} bytes; the first ${MAX_SITE_CONTEXT_BYTES} are used\n`);
+    return new TextDecoder().decode(bytes.subarray(0, MAX_SITE_CONTEXT_BYTES)).replace(/\uFFFD$/, '');
+  }
+
+  /** The site's policies for assistants, once the run has opened; '' when it has none. */
+  get siteContext(): string {
+    return this.up.has('') ? this.context : '';
   }
 
   /**
@@ -839,6 +868,7 @@ export class Runner {
         this.settings,
         {
           available: tools.available,
+          siteContext: tools.siteContext,
           servers: offered.map((name) => ({ name, display: this.settings.servers[name]!.display })),
           unavailable: tools
             .unavailableServers()

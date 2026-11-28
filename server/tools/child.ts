@@ -71,6 +71,24 @@ export class ToolChild {
     return tools;
   }
 
+  /** Whether the server says it serves resources at all. */
+  get offersResources(): boolean {
+    return this.client.getServerCapabilities()?.resources !== undefined;
+  }
+
+  /** A resource's text, its parts joined; '' when it holds no text. */
+  async readText(uri: string, timeoutMs: number): Promise<string> {
+    if (this.writing) throw new ChildBusy();
+    this.reads++;
+    try {
+      const { contents } = await this.client.readResource({ uri }, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+      return contents.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('\n');
+    } finally {
+      this.reads--;
+      this.endIfDone();
+    }
+  }
+
   async read(name: string, args: Record<string, unknown>, timeoutMs: number, signal?: AbortSignal): Promise<ToolResult> {
     if (this.writing) throw new ChildBusy();
     this.reads++;

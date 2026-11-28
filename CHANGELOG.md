@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
+- The site's policies for assistants, the Markdown files ood-api serves from `/etc/ood/config/agents.d` as `ood://context`, are read at the start of each turn and added to the model's instructions, up to 32 KiB.
 - Long conversations fit the model's context. Read results from earlier turns are set aside past `context.clear_after_tokens`, the reads of one step share `context.step_tokens`, and a kept result from an earlier turn is marked as possibly out of date. Only the model's view changes; the stored conversation, the page, the export and the injection check keep every result whole. Sizes are estimated in UTF-8 bytes. Requests ask for token usage, which corrects the estimates for the conversation while the per-user server runs, and a request refused as too long is built again once. `max_tokens` is sent only when `context.reply_tokens` is set. An answer that reaches the length limit is saved, shown and announced as cut short.
 - A full-page chat at `/pun/sys/ood-agent/` that runs in each user's per-user server and answers through one OpenAI-compatible model endpoint the site configures.
 - ood-api's tools through its stdio helper. A tool runs without asking only when its hint, its name and the site's `tools.writes` all say it is read-only; anything else is shown to the user on a card, and an approved change runs at most once, including across restarts.
