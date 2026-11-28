@@ -3,7 +3,7 @@ import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
 
 export type IconName =
   | 'plus' | 'close' | 'list' | 'back' | 'search' | 'send' | 'stop' | 'copy' | 'check'
-  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'edit' | 'thumbUp' | 'thumbDown' | 'retry';
+  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'edit' | 'thumbUp' | 'thumbDown' | 'retry' | 'down';
 
 // 16px line icons, drawn here so no icon font or sprite is needed. All are
 // decorative: whatever an icon means is also said in text or a label.
@@ -16,6 +16,7 @@ const PATHS: Record<IconName, string> = {
   back: '<path d="M10 3.5L5.5 8l4.5 4.5"/>',
   search: '<circle cx="7" cy="7" r="4.25"/><path d="M10.2 10.2L13.5 13.5"/>',
   send: '<path d="M8 13V3.2M3.8 7.2L8 3l4.2 4.2"/>',
+  down: '<path d="M8 3v9.8M3.8 8.8L8 13l4.2-4.2"/>',
   stop: `<rect x="4" y="4" width="8" height="8" rx="1.5" ${F}/>`,
   copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5v-2a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2"/>',
   check: '<path d="M3 8.6l3.1 3.1L13 4.8"/>',

@@ -455,6 +455,8 @@ ood-agent-thread {
   display: block;
   min-height: 0;
   overflow-y: auto;
+  /* The thread places its own view; the browser's anchoring would follow a card pushed down by new text. */
+  overflow-anchor: none;
 }
 
 ood-agent-thread:focus-visible {
@@ -473,6 +475,32 @@ ood-agent-thread:focus-visible {
 
 .column > * {
   min-width: 0;
+}
+
+/* Room for a new question to reach the top of the view; sized by the thread. */
+.spacer {
+  height: 0;
+}
+
+/* Scroll to bottom floats over the end of the view, at the column's edge. */
+.to-end {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  height: 0;
+  max-width: var(--measure);
+  margin: 0 auto;
+}
+
+.to-end .btn {
+  position: absolute;
+  right: var(--s-5);
+  bottom: var(--s-3);
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: var(--shadow-2);
 }
 
 .welcome {

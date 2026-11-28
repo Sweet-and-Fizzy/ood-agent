@@ -107,6 +107,7 @@ const STRINGS = {
   try_again: 'Try again',
   trying_again: 'Trying again',
   copy_code: 'Copy code',
+  scroll_to_end: 'Scroll to bottom',
   copied: 'Copied',
   table: 'Table',
   this_portal: 'this portal',

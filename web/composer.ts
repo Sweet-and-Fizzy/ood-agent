@@ -36,8 +36,8 @@ export class AgentComposer extends LitElement {
     return this.querySelector('textarea');
   }
 
-  focusInput(): void {
-    this.input?.focus();
+  focusInput(options?: FocusOptions): void {
+    this.input?.focus(options);
   }
 
   get value(): string {

@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
 import { MAX_SERIES, PALETTE, captionLines, chartCsv, chartFileName, isChartWorthy, parsePayload, periods, shownCount, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
 import { createApp } from '../../server/http/app.js';
 import type { Settings } from '../../server/settings.js';
@@ -77,6 +77,14 @@ const shadow = <T>(page: Page, fn: string): Promise<T> =>
     const root = (document.querySelector('ood-agent-chat') as HTMLElement).shadowRoot as ShadowRoot;
     return new Function('root', `return (${source})(root)`)(root) as T;
   }, fn);
+
+/** Whether an element inside the thread is within the thread's view. */
+const inView = (locator: Locator): Promise<boolean> =>
+  locator.evaluate((el) => {
+    const t = el.closest('ood-agent-thread') as HTMLElement;
+    const a = t.getBoundingClientRect(), b = el.getBoundingClientRect();
+    return b.top >= a.top - 1 && b.bottom <= a.bottom + 1;
+  });
 
 const style = (page: Page, selector: string, property: string): Promise<string> =>
   shadow<string>(page, `(r) => getComputedStyle(r.querySelector(${JSON.stringify(selector)}))[${JSON.stringify(property)}]`);
@@ -576,6 +584,103 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('two cards: only the approved write ran', h.calls().includes('received cancel_job {"job_id":"11"}') && !h.calls().includes('received cancel_job {"job_id":"12"}'));
   });
 
+  await section('scrolling', async () => {
+    // Where an element sits in the thread's view, in pixels from its top.
+    const place = (selector: string, which: 'first' | 'last' = 'last') => shadow<{ top: number; bottom: number; view: number; scroll: number; max: number }>(page, `(r) => {
+      const t = r.querySelector('ood-agent-thread');
+      const all = r.querySelectorAll(${JSON.stringify(selector)});
+      const el = ${JSON.stringify(which)} === 'first' ? all[0] : all[all.length - 1];
+      const a = t.getBoundingClientRect(), b = el.getBoundingClientRect();
+      return { top: Math.round(b.top - a.top), bottom: Math.round(b.bottom - a.top), view: t.clientHeight, scroll: Math.round(t.scrollTop), max: t.scrollHeight - t.clientHeight };
+    }`);
+    const long = (label: string) => Array.from({ length: 50 }, (_, i) => `${label} line ${i + 1} of a long answer.`).join('\n\n');
+    await page.locator('.new').click();
+
+    h.model.push({ text: long('First') });
+    await ask(page, 'a long answer please');
+    await page.locator('.msg-assistant', { hasText: 'First line 50' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(600);
+    let q = await place('.msg-user');
+    check('scroll: a sent question sits at the top of the view, 16px down, while its long answer fills in below', Math.abs(q.top - 16) <= 2 && q.max - q.scroll > 200, JSON.stringify(q));
+    check('scroll: Scroll to bottom is offered with more below', await page.locator('.to-end button').isVisible());
+    await axe(page, 'thread scrolled up, with Scroll to bottom');
+
+    await page.locator('.to-end button').click();
+    await page.waitForTimeout(800);
+    q = await place('.msg-user');
+    check('scroll: Scroll to bottom reaches the end and goes away, with focus in the message box', q.max - q.scroll <= 8 && (await page.locator('.to-end').count()) === 0 && (await focused(page))?.tag === 'textarea', JSON.stringify(q));
+
+    h.model.push({ text: 'Short follow-up.' });
+    await ask(page, 'and a short one');
+    await page.locator('.msg-assistant', { hasText: 'Short follow-up.' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(600);
+    q = await place('.msg-user');
+    check('scroll: a follow-up with a short answer is still pinned at the top, after a long one', Math.abs(q.top - 16) <= 2, JSON.stringify(q));
+
+    h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{"delay_ms":800}' }] }, { text: long('Third') });
+    await ask(page, 'jobs, slowly');
+    await page.waitForTimeout(400);
+    await page.locator('ood-agent-thread').hover();
+    await page.mouse.wheel(0, -300);
+    await page.waitForTimeout(300);
+    const before = await place('.msg-user');
+    await page.locator('.msg-assistant', { hasText: 'Third line 50' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(400);
+    const after = await place('.msg-user');
+    check('scroll: once the reader scrolls, the answer arriving leaves the view where they put it', Math.abs(after.scroll - before.scroll) <= 2, `${before.scroll} -> ${after.scroll}`);
+
+    h.model.push({ text: long('Fourth') });
+    await ask(page, 'one more long one');
+    await page.locator('.msg-assistant', { hasText: 'Fourth line 50' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(600);
+    await page.locator('textarea').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.waitForTimeout(400);
+    check('scroll: tabbing back from the message box to the answer\'s buttons shows them, not the pinned question', (await focused(page))?.tag === 'button' && (await shadow<boolean>(page, `(r) => { let a = r.activeElement; const t = r.querySelector('ood-agent-thread'); const x = t.getBoundingClientRect(), y = a.getBoundingClientRect(); return y.top >= x.top && y.bottom <= x.bottom; }`)));
+
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"31"}' }] }, { text: long('After') });
+    await ask(page, 'cancel 31 and tell me a lot');
+    await page.locator('.approval').waitFor();
+    await idle(page);
+    await page.locator('.approval [data-answer="approve"]').click();
+    await page.locator('.msg-assistant', { hasText: 'After line 50' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(400);
+    check('scroll: the answer after a confirmed change is shown from its start, not its end', await inView(page.locator('.md p', { hasText: 'After line 1 of a long answer.' })));
+
+    // A card taller than the view, twice: the demo's edit and submit.
+    await page.setViewportSize({ width: 1280, height: 560 });
+    const tall = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join('\n');
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: `${tall}\nA` }) }, { name: 'cancel_job', arguments: JSON.stringify({ job_id: `${tall}\nB` }) }] }, { text: 'Both answered.' });
+    await ask(page, 'two tall changes');
+    await page.locator('.approval').nth(1).waitFor();
+    await idle(page);
+    await page.waitForTimeout(800);
+    let card = await place('.approval', 'first');
+    check('scroll: a card taller than the view arrives with its top in view', card.top >= 0 && card.top <= 40 && card.bottom > card.view, JSON.stringify(card));
+    check('scroll: and its kicker and title are visible, with focus on its Decline', (await page.locator('.approval').first().locator('.approval-kicker').isVisible()) && (await focused(page))?.answer === 'reject');
+    await page.locator('.approval').nth(0).locator('[data-answer="approve"]').click();
+    await page.waitForTimeout(800);
+    card = await place('.approval', 'last');
+    check('scroll: deciding the first brings the second in with its top in view, not its buttons', card.top >= 0 && card.top <= 40 && card.bottom > card.view, JSON.stringify(card));
+    await page.locator('.approval').nth(1).locator('[data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Both answered.' }).waitFor();
+    await idle(page);
+    await page.setViewportSize({ width: 1280, height: 820 });
+
+    const row = page.locator('.row', { hasText: 'a long answer please' }).locator('.row-open');
+    await row.click();
+    await page.locator('.msg-user', { hasText: 'and a short one' }).waitFor();
+    await page.waitForTimeout(300);
+    q = await place('.msg-user');
+    check('scroll: an opened conversation starts at its end', q.max > 200 && q.max - q.scroll <= 8, JSON.stringify(q));
+    await page.locator('.new').click();
+  });
+
   await section('stale card', async () => {
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"21"}' }] });
     await ask(page, 'cancel 21');
@@ -607,7 +712,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
 
   await section('409 keeps typed text', async () => {
     await page.locator('.new').click();
-    h.model.push({ text: 'first' });
+    h.model.push({ text: Array.from({ length: 40 }, (_, i) => `Busy line ${i + 1}.`).join('\n\n') });
     await ask(page, 'busy conversation');
     await idle(page);
     h.model.push({ text: 'slow', hang: true });
@@ -632,6 +737,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     // The notice shows a moment before the page puts the text back, so wait for it.
     for (let i = 0; i < 100 && (await page.locator('textarea').inputValue()) !== 'my typed question'; i++) await page.waitForTimeout(20);
     check('409: the typed text is kept in the box', (await page.locator('textarea').inputValue()) === 'my typed question');
+    await page.waitForTimeout(400);
+    check('409: the notice is in view', await inView(page.locator('.error[role="status"]')));
     check('409: the refused message is not shown as sent', (await page.locator('.msg-user', { hasText: 'my typed question' }).count()) === 0);
     await page.evaluate(async (run) => {
       const id = (window as unknown as { __busy: string }).__busy;

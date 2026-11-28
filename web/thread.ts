@@ -2,7 +2,14 @@
 // function of its properties; what the reader does is reported upward:
 //
 //   oa-starter { text }    oa-decide { interrupt, approve }    oa-copy { item }
-//   oa-pane { PaneItem }    oa-rate { item, rating }    oa-retry
+//   oa-pane { PaneItem }    oa-rate { item, rating }    oa-retry    oa-to-end
+//
+// It also places the view, as the ACCESS full-screen client does. A question
+// just sent scrolls to the top of the view and stays there while its answer
+// arrives below it. A new approval card is brought into view with its top
+// showing, and later content never scrolls it past. A restored conversation
+// opens at its end. Once the reader scrolls, the view is theirs: back at the
+// end it follows new text again, anywhere else it stays.
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Config, Interrupt, Rating } from './api.js';
@@ -20,6 +27,40 @@ function loadChart(): void {
     chartModule = undefined;
     console.error('ood-agent: the chart module did not load', error);
   });
+}
+
+/** Space left above a question or card placed at the top of the view. */
+const TOP_OFFSET_PX = 16;
+/** How close to the end still counts as being at it. */
+const AT_END_PX = 8;
+/** Keys that scroll the thread when focus isn't in a control. */
+const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ']);
+
+/**
+ * follow: keep the end in view. anchor: keep the newest question, or a new
+ * card, where it was placed. free: the reader scrolled away, so stay.
+ */
+type Mode = 'follow' | 'anchor' | 'free';
+
+/**
+ * What is held in place. A question is always the newest one, found by
+ * position: the stored copy replaces the one shown on sending after a run.
+ * A card is found by its interrupt id.
+ */
+type Anchor = ({ kind: 'question'; before: number } | { kind: 'card'; id: string }) & {
+  /** Found and being moved to. */
+  placed: boolean;
+  /** The view has reached it once, so later corrections are instant. */
+  arrived: boolean;
+};
+
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+/** A field that keeps the scrolling keys for itself. Elsewhere, even on a button, they scroll the thread. */
+function isTextEntry(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input, textarea, select'));
 }
 
 function brief(args: string): string {
@@ -75,6 +116,7 @@ export class AgentThread extends LitElement {
     canRetry: { attribute: false },
     scheme: { attribute: false },
     widget: { attribute: false },
+    atEnd: { state: true },
   };
 
   /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
@@ -114,7 +156,25 @@ export class AgentThread extends LitElement {
   declare scheme: 'light' | 'dark';
   /** Shown as a widget on another page, whose own CSP may not allow drawing a chart's PNG. */
   declare widget: boolean;
-  private pinned = true;
+  /** The view is at the end, so Scroll to bottom is not offered. */
+  declare atEnd: boolean;
+  private mode: Mode = 'follow';
+  private anchor: Anchor | null = null;
+  private anchorBehavior: ScrollBehavior = 'auto';
+  /** Cards on screen at the last placement, so a new one is noticed. */
+  private shownCards = new Set<string>();
+  private spacerPx = 0;
+  private showingEmpty = false;
+  // Scroll events change the mode only when the reader caused them, which
+  // these track: a wheel, touch, scrolling key, or a scrollbar drag.
+  private userScrollUntil = 0;
+  private draggingScrollbar = false;
+  private resizes: ResizeObserver | undefined;
+  private observed: Element | null = null;
+  /** The next placement opens a conversation rather than following one. */
+  private restoring = false;
+  /** Focus being moved by this element, not the reader. */
+  private focusing = false;
 
   constructor() {
     super();
@@ -137,6 +197,7 @@ export class AgentThread extends LitElement {
     this.canRetry = false;
     this.scheme = 'light';
     this.widget = false;
+    this.atEnd = true;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -149,9 +210,37 @@ export class AgentThread extends LitElement {
     this.setAttribute('role', 'region');
     this.setAttribute('aria-label', t('messages'));
     this.addEventListener('scroll', () => {
-      this.pinned = this.scrollHeight - this.scrollTop - this.clientHeight < 48;
+      const atEnd = this.measure();
+      if (this.draggingScrollbar || Date.now() < this.userScrollUntil) this.mode = atEnd ? 'follow' : 'free';
+    }, { passive: true });
+    this.addEventListener('wheel', () => { this.userScrollUntil = Date.now() + 300; }, { passive: true });
+    // Long enough to cover the momentum scroll after the finger lifts.
+    this.addEventListener('touchmove', () => { this.userScrollUntil = Date.now() + 1000; }, { passive: true });
+    this.addEventListener('keydown', (event) => {
+      if (SCROLL_KEYS.has(event.key) && !isTextEntry(event.target)) this.userScrollUntil = Date.now() + 600;
     });
-    this.addEventListener('oa-rendered', () => this.scrollToEnd());
+    // Only the scrollbar itself, not a click on a message or a button.
+    this.addEventListener('pointerdown', (event) => {
+      if (event.target === this) this.draggingScrollbar = true;
+    });
+    window.addEventListener('pointerup', this.onPointerUp);
+    // The reader moving focus (Tab to a button below, a click) makes the
+    // view theirs, so the browser can show what has focus. Focus this
+    // element gives a card is not theirs.
+    this.addEventListener('focusin', () => {
+      if (this.focusing || this.mode !== 'anchor') return;
+      this.anchor = null;
+      this.mode = 'free';
+    });
+    this.addEventListener('scrollend', () => {
+      if (this.anchor?.placed) this.anchor.arrived = true;
+    });
+    // The view (the widget opening, the pane narrowing it) and the messages
+    // (a table or code block laid out late) both move where things are.
+    this.resizes = new ResizeObserver(() => this.settle());
+    this.resizes.observe(this);
+    this.observed = null;
+    this.addEventListener('oa-rendered', () => this.settle());
     this.addEventListener('click', (event) => {
       const button = (event.target as Element).closest<HTMLElement>('[data-action="copy-code"]');
       if (button) void this.copyCode(button);
@@ -160,8 +249,26 @@ export class AgentThread extends LitElement {
     });
   }
 
+  override disconnectedCallback(): void {
+    super.disconnectedCallback();
+    window.removeEventListener('pointerup', this.onPointerUp);
+    this.resizes?.disconnect();
+    this.resizes = undefined;
+  }
+
+  private readonly onPointerUp = (): void => {
+    if (!this.draggingScrollbar) return;
+    this.draggingScrollbar = false;
+    this.userScrollUntil = Date.now() + 300;
+  };
+
   protected override updated(): void {
-    this.scrollToEnd();
+    const column = this.querySelector('.column');
+    if (column && column !== this.observed) {
+      this.resizes?.observe(column);
+      this.observed = column;
+    }
+    this.settle();
     // Buttons built by the markdown renderer are outside the template, so
     // their open state is kept here.
     this.querySelectorAll<HTMLElement>('.md [data-action="open-pane"]').forEach((button) => {
@@ -169,9 +276,148 @@ export class AgentThread extends LitElement {
     });
   }
 
-  scrollToEnd(force = false): void {
-    if (force) this.pinned = true;
-    if (this.pinned) this.scrollTop = this.scrollHeight;
+  /** Opens at the end, as for a restored conversation or the widget opening. A waiting card still shows its top. */
+  scrollToEnd(): void {
+    this.mode = 'follow';
+    this.anchor = null;
+    this.shownCards.clear();
+    this.restoring = true;
+    this.setSpacer(0);
+    this.settle();
+  }
+
+  /** Brings the first card still waiting for a decision into view, top first, and focuses its Reject button. */
+  focusFirstOpen(): void {
+    const reject = this.firstReject();
+    const id = reject?.closest<HTMLElement>('.approval')?.dataset.interrupt;
+    if (!reject || !id) return;
+    this.mode = 'anchor';
+    this.anchor = { kind: 'card', id, placed: false, arrived: false };
+    this.anchorBehavior = scrollBehavior();
+    this.settle();
+    // Focus would scroll the button into view, which on a tall card puts its top out of sight.
+    this.focusing = true;
+    reject.focus({ preventScroll: true });
+    this.focusing = false;
+  }
+
+  /** Call as a question is sent, before it is shown. A retried question is already shown. */
+  anchorQuestion(retry = false): void {
+    this.mode = 'anchor';
+    this.anchor = { kind: 'question', before: this.questions().length - (retry ? 1 : 0), placed: false, arrived: false };
+    this.anchorBehavior = scrollBehavior();
+    this.userScrollUntil = 0;
+  }
+
+  /** A question that was sent and refused: the view goes to the end, where the reason is shown. */
+  withdrawQuestion(): void {
+    if (this.anchor?.kind !== 'question') return;
+    this.mode = 'follow';
+    this.anchor = null;
+    this.setSpacer(0);
+    this.settle();
+  }
+
+  private scrollToBottom(): void {
+    this.mode = 'follow';
+    this.scrollTo({ top: this.scrollHeight, behavior: scrollBehavior() });
+    // The button goes away at the end, so focus goes to the message box.
+    this.emit('oa-to-end');
+  }
+
+  private measure(): boolean {
+    const atEnd = this.scrollHeight - this.scrollTop - this.clientHeight <= AT_END_PX;
+    if (atEnd !== this.atEnd) this.atEnd = atEnd;
+    return atEnd;
+  }
+
+  private questions(): HTMLElement[] {
+    return Array.from(this.querySelectorAll<HTMLElement>('.msg-user'));
+  }
+
+  private setSpacer(height: number): void {
+    this.spacerPx = Math.max(0, Math.ceil(height));
+    const spacer = this.querySelector<HTMLElement>('.spacer');
+    if (spacer) spacer.style.height = `${this.spacerPx}px`;
+  }
+
+  /** Where the view would be with this element at its top. */
+  private topOf(el: Element): number {
+    return this.scrollTop + el.getBoundingClientRect().top - this.getBoundingClientRect().top - TOP_OFFSET_PX;
+  }
+
+  private moveTo(top: number, anchor: Anchor): void {
+    top = Math.max(0, top);
+    if (Math.abs(top - this.scrollTop) > 1) {
+      // Only the first move is animated. A correction once there (the stored
+      // copy of a question replacing ours, the pane narrowing the view) is
+      // instant, so nothing sits visibly off its place meanwhile.
+      this.scrollTo({ top, behavior: anchor.arrived ? 'auto' : this.anchorBehavior });
+    } else anchor.arrived = true;
+    anchor.placed = true;
+  }
+
+  /** Puts the view where the current mode wants it. */
+  private settle(): void {
+    const cards = Array.from(this.querySelectorAll<HTMLElement>('.approval[data-interrupt]'));
+    const added = cards.find((card) => !this.shownCards.has(card.dataset.interrupt ?? ''));
+    this.shownCards = new Set(cards.map((card) => card.dataset.interrupt ?? ''));
+    // A new card needs the reader, wherever they had scrolled.
+    if (added) {
+      this.mode = 'anchor';
+      this.anchor = { kind: 'card', id: added.dataset.interrupt ?? '', placed: false, arrived: false };
+      // A restored conversation opens in place; one arriving now glides.
+      this.anchorBehavior = this.restoring ? 'auto' : scrollBehavior();
+    }
+    this.restoring = false;
+
+    const all = this.questions();
+    const current = this.anchor;
+    const question = all.length && (current?.kind !== 'question' || current.placed || all.length > current.before) ? all.at(-1) : undefined;
+    if (current?.kind === 'question' && current.placed && !question) {
+      // The conversation went away (another one opened, or a new one).
+      this.mode = 'follow';
+      this.anchor = null;
+      this.setSpacer(0);
+    }
+
+    // The spacer under the newest turn gives its question room to reach the
+    // top when what follows is shorter than the view. Only an anchored
+    // question can grow it; it shrinks as the answer fills in.
+    if (question) {
+      const target = this.topOf(question);
+      const needed = Math.max(0, target - (this.scrollHeight - this.spacerPx - this.clientHeight));
+      const holding = this.mode === 'anchor' && current?.kind === 'question';
+      this.setSpacer(holding ? needed : Math.min(this.spacerPx, needed));
+      if (holding && (current.placed || all.length > current.before)) this.moveTo(target, current);
+    }
+
+    if (this.mode === 'anchor' && current?.kind === 'card') {
+      const card = cards.find((c) => c.dataset.interrupt === current.id);
+      if (!card || !card.querySelector('[data-answer="reject"]')) {
+        // Decided: the answer that follows starts where the reader is, so
+        // the view stays rather than following the card down.
+        this.mode = 'free';
+        this.anchor = null;
+      } else {
+        // As near the end as the card's top allows: everything after it in
+        // view if it fits, and never its top scrolled past.
+        const end = this.scrollHeight - this.spacerPx - this.clientHeight;
+        this.moveTo(Math.min(this.topOf(card), Math.max(end, this.scrollTop)), current);
+      }
+    }
+
+    if (this.mode === 'follow') {
+      if (all.length) {
+        this.scrollTop = this.scrollHeight;
+        this.showingEmpty = false;
+      } else if (!this.showingEmpty) {
+        // The empty thread opens at its top, where the welcome starts.
+        this.scrollTop = 0;
+        this.showingEmpty = true;
+      }
+    }
+    this.measure();
   }
 
   private emit(name: string, detail: unknown = {}): void {
@@ -220,7 +466,7 @@ export class AgentThread extends LitElement {
   }
 
   /** The Reject button of the first card still waiting for a decision. */
-  firstReject(): HTMLButtonElement | null {
+  private firstReject(): HTMLButtonElement | null {
     const open = this.approvals.find((a) => !this.decisions.has(a.id));
     return open ? this.querySelector<HTMLButtonElement>(`.approval[data-interrupt="${open.id}"] [data-answer="reject"]`) : null;
   }
@@ -249,7 +495,12 @@ export class AgentThread extends LitElement {
         ${this.busy && this.status ? html`<p class="status"><span class="pulse" aria-hidden="true"></span>${this.status}</p>` : nothing}
         ${this.notice ? html`<div class="error" role="status">${icon('info')}<span>${this.notice}</span></div>` : nothing}
         ${this.error ? html`<div class="error" role="alert">${icon('alert')}<span>${this.error}</span></div>` : nothing}
-      </div>`;
+      </div>
+      <div class="spacer" aria-hidden="true"></div>
+      ${this.atEnd || this.items.length === 0 ? nothing : html`
+        <div class="to-end">
+          <button type="button" class="btn icon-btn" aria-label=${t('scroll_to_end')} title=${t('scroll_to_end')} @click=${() => this.scrollToBottom()}>${icon('down')}</button>
+        </div>`}`;
   }
 
   private welcome() {
