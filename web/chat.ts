@@ -589,9 +589,11 @@ export class AgentChat extends LitElement {
   private connectButton() {
     const connect = this.config?.connect;
     if (!connect || this.widget) return nothing;
+    const label = connect.connected ? t('connect_connected', { name: connect.display }) : t('connect_open', { name: connect.display });
+    // In a narrow bar only the server's name shows; the button is still named in full.
     return html`
       <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} aria-haspopup="dialog" ?data-connected=${connect.connected}
-              @click=${this.openConnect}>${connect.connected ? html`${icon('check')}${t('connect_connected', { name: connect.display })}` : t('connect_open', { name: connect.display })}</button>`;
+              aria-label=${label} @click=${this.openConnect}>${connect.connected ? icon('check') : nothing}<span class="connect-label" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
   }
 
   private connectDialog() {

@@ -758,7 +758,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const field = dialog.locator('input');
     const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
     const puts = () => state.posts.filter((p) => /\/api\/connect\/xdmod$/.test(p.url));
-    check('connect: the bar offers Connect XDMoD when a server to connect is configured', (await opener.textContent())?.trim() === 'Connect XDMoD');
+    check('connect: the bar offers Connect XDMoD when a server to connect is configured', (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
     await opener.click();
     const text = (await dialog.textContent()) ?? '';
     check('connect: a modal dialog, focus in the token field', (await dialog.evaluate((d) => d.matches(':modal'))) && (await focused(page))?.tag === 'input');
@@ -792,7 +792,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('connect: Connect anyway sends the token again with accept_warning, and only then',
       sent.length === 3 && sent[1]?.accept_warning === undefined && sent[2]?.token === 't0k-warn' && sent[2]?.accept_warning === true, JSON.stringify(sent.map((b) => b.accept_warning)));
     check('connect: success closes the dialog, the bar says XDMoD connected and focus is on it',
-      (await opener.textContent())?.trim() === 'XDMoD connected' && (await focused(page))?.cls.includes('connect-open') === true);
+      (await opener.getAttribute('aria-label')) === 'XDMoD connected' && (await focused(page))?.cls.includes('connect-open') === true);
     const status = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
     check('connect: the server holds the token', status.connected);
 
@@ -803,7 +803,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await dialog.locator('button', { hasText: 'Disconnect' }).click();
     await dialog.waitFor({ state: 'hidden' });
     const after = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
-    check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await opener.textContent())?.trim() === 'Connect XDMoD');
+    check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
 
     await opener.click();
     await field.fill('t0k-warn');
@@ -854,7 +854,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await field.fill('t0k-ok');
     await page.keyboard.press('Enter');
     await dialog.waitFor({ state: 'hidden' });
-    check('connect: a good token connects from the keyboard', (await opener.textContent())?.trim() === 'XDMoD connected');
+    check('connect: a good token connects from the keyboard', (await opener.getAttribute('aria-label')) === 'XDMoD connected');
     const bodies = state.posts.map((p) => p.body ?? '').join(' ');
     check('connect: no token reaches the console', !/t0k/.test([...state.errors, ...state.warnings].join(' ')) && /t0k-ok/.test(bodies));
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
@@ -868,7 +868,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await dialog.locator('.connect-message').waitFor();
     check('connect: a token checked while another window disconnected is not used, and the dialog says so',
       /while this token was being checked/.test((await dialog.locator('.connect-message').textContent()) ?? '') && (await field.inputValue()) === ''
-        && (await isOpen()) && (await opener.textContent())?.trim() === 'Connect XDMoD');
+        && (await isOpen()) && (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
     await axe(page, 'connect dialog, superseded');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
@@ -1130,6 +1130,8 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.locator('.welcome').waitFor();
     check('narrow: list behind a toggle, thread shown', !(await page.locator('.side').isVisible()) && (await page.locator('.list-toggle').isVisible()));
     check('narrow: no sideways page scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+    const bar = await page.locator('.bar').evaluate((el) => [el.getBoundingClientRect().right, window.innerWidth, ...[...el.children].map((c) => `${c.className}:${Math.round(c.getBoundingClientRect().width)}`)]);
+    check('narrow: the header bar fits, Connect XDMoD shortened to its name', (bar[0] as number) <= (bar[1] as number) && (await page.locator('.connect-open').innerText()).trim() === 'XDMoD' && (await page.locator('.connect-open').getAttribute('aria-label')) === 'Connect XDMoD', JSON.stringify(bar));
     await page.locator('.list-toggle').focus();
     await page.keyboard.press('Enter');
     await page.waitForTimeout(100);
@@ -1141,17 +1143,7 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
     await page.locator('.md table').waitFor();
     check('narrow: opening a conversation closes the list and focuses the thread', (await page.locator('.main').isVisible()) && (await focused(page))?.tag === 'ood-agent-thread');
-    const shown = await page.locator('.code-block .open-pane').first().waitFor({ timeout: 8000 }).then(() => true, () => false);
-    check('narrow: the opened conversation shows its code block', shown, JSON.stringify({
-      title: await page.locator('.bar-title').textContent(),
-      messages: await page.locator('.msg').count(),
-      tables: await page.locator('.md table').count(),
-      codeBlocks: await page.locator('.code-block').count(),
-      openPanes: await page.locator('.open-pane').count(),
-      rows: await page.locator('.row').allTextContents(),
-      head: ((await page.locator('ood-agent-thread').textContent()) ?? '').replace(/\s+/g, ' ').slice(0, 600),
-    }));
-    await page.locator('.code-block .open-pane').first().click();
+    await page.locator('.code-block .open-pane').click();
     await page.locator('.pane').waitFor();
     const sheet = await page.locator('.pane').evaluate((el) => el.getBoundingClientRect().width);
     check('narrow: the pane is a sheet over the thread, which is hidden, under the header', sheet >= 419 && !(await page.locator('ood-agent-thread').isVisible()) && (await page.locator('#oa-title').isVisible()), `${sheet}px`);

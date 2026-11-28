@@ -1094,6 +1094,10 @@ ood-agent-composer {
   color: var(--ok-fg);
 }
 
+.connect-short {
+  display: none;
+}
+
 /* ---- Additions for the agent's protocol ------------------------------------ */
 
 .row {
@@ -1285,8 +1289,13 @@ ood-agent-composer {
 /* A narrow thread column, beside the pane, keeps its header on one line. */
 @container main (max-width: 36rem) {
   .new-label,
-  .home-label {
+  .home-label,
+  .connect-label {
     display: none;
+  }
+
+  .connect-short {
+    display: inline;
   }
 
   .new,
@@ -1489,8 +1498,13 @@ ood-agent-composer {
   }
 
   .new-label,
-  .home-label {
+  .home-label,
+  .connect-label {
     display: none;
+  }
+
+  .connect-short {
+    display: inline;
   }
 
   .home {
