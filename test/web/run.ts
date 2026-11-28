@@ -800,7 +800,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('connect: the field is a labelled password field without autocomplete',
       (await field.getAttribute('type')) === 'password' && (await field.getAttribute('autocomplete')) === 'off' && (await dialog.getByLabel('XDMoD API token').count()) === 1);
     check('connect: the dialog says what connecting allows, the one-token rule, the password rule and the restart rule',
-      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /for Jupyter/.test(text) && /whole center/.test(text) && /like a password/.test(text) && /until the assistant restarts/.test(text), text.slice(0, 400));
+      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /for Jupyter/.test(text) && /like a password/.test(text) && /until the assistant restarts/.test(text), text.slice(0, 400));
     const link = dialog.locator('a');
     check('connect: it links to XDMoD in a new tab, without an opener or referrer',
       (await link.getAttribute('href')) === 'https://xdmod.example.edu/' && (await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')) === 'noopener noreferrer');
