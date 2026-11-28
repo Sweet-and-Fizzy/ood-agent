@@ -1323,11 +1323,24 @@ ood-agent-composer {
   color: var(--warn-fg);
 }
 
-/* ---- Charts: an XDMoD chart under its answer ------------------------------ */
+/* ---- Charts: an XDMoD chart in the side pane ------------------------------ */
 
-/* A turn's chart sits under its last message, as close as the message's own parts. */
+/* A turn's chart entry, in its last message. */
 .msg-chart {
-  margin-top: calc(var(--s-3) - var(--s-6));
+  display: flex;
+}
+
+/* The entry is named for its chart, and a long name wraps inside it. */
+.chart-entry {
+  max-width: 100%;
+  min-height: 2.25rem;
+  padding-block: var(--s-1);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.chart-entry .ic {
+  flex: none;
 }
 
 oa-chart {
@@ -1338,26 +1351,9 @@ oa-chart {
 
 .chart {
   display: grid;
-  gap: var(--s-2);
+  gap: var(--s-3);
   min-width: 0;
   margin: 0;
-  padding: var(--s-3);
-  border: 1px solid var(--border);
-  border-radius: var(--r);
-}
-
-.chart-head,
-.chart-dialog-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--s-2);
-}
-
-.chart-title {
-  min-width: 0;
-  font-weight: 600;
-  line-height: var(--lh-tight);
 }
 
 .chart-legend {
@@ -1421,7 +1417,7 @@ oa-chart {
 }
 
 .chart-toggle {
-  display: inline-flex;
+  display: flex;
 }
 
 .chart-toggle .btn {
@@ -1464,32 +1460,6 @@ oa-chart {
   gap: var(--s-2);
   color: var(--danger-fg);
   font-size: var(--t-sm);
-}
-
-.chart-dialog {
-  width: min(64rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 2rem);
-  overflow-y: auto;
-  padding: var(--s-5);
-  border: 1px solid var(--border);
-  border-radius: var(--r-lg);
-  background: var(--bg);
-  color: var(--fg);
-  box-shadow: var(--shadow-2);
-}
-
-.chart-dialog[open] {
-  display: grid;
-  gap: var(--s-3);
-}
-
-.chart-dialog::backdrop {
-  background: rgb(10 14 18 / 0.45);
-}
-
-.chart-dialog h3 {
-  font-size: var(--t-lg);
-  font-weight: 600;
 }
 
 /* A narrow thread column, beside the pane, keeps its header on one line. */

@@ -3,7 +3,7 @@ import { unsafeSVG } from 'lit/directives/unsafe-svg.js';
 
 export type IconName =
   | 'plus' | 'close' | 'list' | 'back' | 'search' | 'send' | 'stop' | 'copy' | 'check'
-  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'edit' | 'thumbUp' | 'thumbDown' | 'retry' | 'down';
+  | 'trash' | 'chevron' | 'info' | 'alert' | 'prompt' | 'clock' | 'home' | 'panel' | 'widen' | 'chat' | 'expand' | 'more' | 'pin' | 'archive' | 'download' | 'chart' | 'edit' | 'thumbUp' | 'thumbDown' | 'retry' | 'down';
 
 // 16px line icons, drawn here so no icon font or sprite is needed. All are
 // decorative: whatever an icon means is also said in text or a label.
@@ -35,6 +35,7 @@ const PATHS: Record<IconName, string> = {
   pin: '<path d="M6 2.5h4M7 2.5v4L4.5 9h7L9 6.5v-4M8 9v4.5"/>',
   archive: '<rect x="2" y="3" width="12" height="3" rx="1"/><path d="M3 6v6.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>',
   download: '<path d="M8 2.5v8M4.5 7L8 10.5 11.5 7M3 13.5h10"/>',
+  chart: '<path d="M2.5 13.5h11M4.5 11V8M8 11V4.5M11.5 11V6.5"/>',
   edit: '<path d="M10.5 2.8l2.7 2.7L6 12.7 2.8 13.2l.5-3.2z"/>',
   chat: '<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H6.5L3.5 13.5V11h0A1 1 0 0 1 2.5 10z"/>',
   expand: '<path d="M9.5 2.5h4v4M13.5 2.5L9 7M6.5 13.5h-4v-4M2.5 13.5L7 9"/>',

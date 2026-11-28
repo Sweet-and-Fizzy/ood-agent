@@ -65,7 +65,7 @@ const PAD = 16;
  * scheme. `shown` is the chart on the page, whose computed styles give the
  * image its text colour, background and font.
  */
-export async function downloadChartPng(view: ChartView, shown: HTMLElement, dark: boolean): Promise<void> {
+export async function downloadChartPng(view: ChartView, shown: HTMLElement, dark: boolean, name = view.title): Promise<void> {
   const style = getComputedStyle(shown);
   const muted = getComputedStyle(shown.querySelector('.chart-caption p') ?? shown).color;
   const font = style.fontFamily;
@@ -95,7 +95,7 @@ export async function downloadChartPng(view: ChartView, shown: HTMLElement, dark
   const titleFont = `600 15px ${font}`;
   const legendFont = `13px ${font}`;
   const captionFont = `12px ${font}`;
-  const title = wrap(view.title, titleFont);
+  const title = wrap(name, titleFont);
   const legend = view.kind === 'line' && view.series.length > 1
     ? view.series.map((s) => ({ color: dark ? s.darkColor : s.color, lines: wrap(s.name, legendFont, 18) }))
     : [];
