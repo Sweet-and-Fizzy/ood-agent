@@ -19,6 +19,9 @@ const NAMES: Record<string, string> = {
   create_directory: 'Create a folder',
   list_env: 'List environment variables',
   get_env: 'Read an environment variable',
+  list_projects: 'List projects',
+  get_project: 'Look up a project',
+  open_launcher: 'Link to a launcher',
 };
 
 export function displayName(tool: string): string {

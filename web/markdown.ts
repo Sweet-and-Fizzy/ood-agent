@@ -92,20 +92,77 @@ function onPortal(href: string, origin: string): URL | null {
   return url;
 }
 
-/** The tools whose answers give portal pages they built themselves. */
-export const LINK_SOURCES: readonly string[] = ['list_interactive_apps', 'list_interactive_sessions'];
+/** Every portal path written anywhere in an answer. */
+function pathsIn(result: string): string[] {
+  return Array.from(result.matchAll(IN_TEXT), (match) => match[0].replace(/[.:;!?]+$/, ''));
+}
+
+// The Project Manager tools build their pages from ids, but their answers
+// also carry names, descriptions and titles that any member of a shared
+// project can edit, and a path written there could name another project's
+// launcher. So only the page the call itself was for counts: the page built
+// from its own ids, when the answer gives it as a whole word, or for
+// list_projects the lines ood-api starts with "page". The ids follow
+// ood-api's rules, which need no encoding.
+const DASHBOARD = '/pun/sys/dashboard';
+const PROJECT_ID = /^[\w.-]{1,64}$/;
+const LAUNCHER_ID = /^\w{8}$/;
+
+function idArg(args: Record<string, unknown>, key: string, pattern: RegExp): string | null {
+  const value = args[key];
+  return typeof value === 'string' && pattern.test(value) ? value : null;
+}
+
+/** The path, when the answer gives it as a whole word. */
+function ifGiven(result: string, path: string | null): string[] {
+  return path !== null && result.split(/\s+/).includes(path) ? [path] : [];
+}
+
+type LinkSource = (result: string, args: Record<string, unknown>) => string[];
+
+/** The tools whose answers give portal pages they built themselves, and how to find those pages. */
+export const LINK_SOURCES: Readonly<Record<string, LinkSource>> = {
+  list_interactive_apps: pathsIn,
+  list_interactive_sessions: pathsIn,
+  list_projects: (result) => [
+    ...ifGiven(result, `${DASHBOARD}/projects`),
+    ...result.split('\n').flatMap((line) => {
+      const page = /^ {2}page (\S+)$/.exec(line)?.[1];
+      const id = page?.startsWith(`${DASHBOARD}/projects/`) ? page.slice(`${DASHBOARD}/projects/`.length) : null;
+      return id !== null && PROJECT_ID.test(id) ? [`${DASHBOARD}/projects/${id}`] : [];
+    }),
+  ],
+  get_project: (result, args) => {
+    const project = idArg(args, 'project_id', PROJECT_ID);
+    return ifGiven(result, project && `${DASHBOARD}/projects/${project}`);
+  },
+  open_launcher: (result, args) => {
+    const project = idArg(args, 'project_id', PROJECT_ID);
+    const launcher = idArg(args, 'launcher_id', LAUNCHER_ID);
+    return ifGiven(result, project && launcher && `${DASHBOARD}/projects/${project}/launchers/${launcher}`);
+  },
+};
+
+function parsedArgs(args: string | undefined): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(args ?? '') as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
 
 /**
  * Records the portal paths in the answers of the link-source tools in the
  * conversation, which links may use.
  */
-export function setToolResults(results: Iterable<{ name: string; result?: string }>, origin: string = window.location.origin): void {
+export function setToolResults(results: Iterable<{ name: string; args?: string; result?: string }>, origin: string = window.location.origin): void {
   const found = new Set<string>();
-  for (const { name, result } of results) {
-    if (!LINK_SOURCES.includes(name) || result === undefined) continue;
-    const text = result;
-    for (const match of text.matchAll(IN_TEXT)) {
-      const url = onPortal(match[0].replace(/[.:;!?]+$/, ''), origin);
+  for (const { name, args, result } of results) {
+    const source = Object.hasOwn(LINK_SOURCES, name) ? LINK_SOURCES[name] : undefined;
+    if (!source || result === undefined) continue;
+    for (const path of source(result, parsedArgs(args))) {
+      const url = onPortal(path, origin);
       if (url) found.add(`${url.pathname}${url.search}`);
     }
   }

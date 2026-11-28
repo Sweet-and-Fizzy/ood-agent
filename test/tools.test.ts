@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
+import { displayName } from '../server/tools/names.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
 function lines(log: string): string[] {
@@ -25,6 +26,10 @@ test('a tool is read-only only when its hint, its name and the site all agree', 
   for (const name of ['delete_x', 'deleteX', 'delete-x', 'files.delete', 'SubmitJob']) {
     assert.equal(isWrite({ name, annotations: read }, []), true, name);
   }
+  // ood-api's Project Manager tools need no card: open_launcher only links to the page where the user submits.
+  for (const name of ['list_projects', 'get_project', 'open_launcher']) {
+    assert.equal(isWrite({ name, annotations: read }, []), false, name);
+  }
   assert.deepEqual(nameWords('getHTTPStatus_now'), ['get', 'http', 'status', 'now']);
   assert.equal(isDestructive({}), true);
   assert.equal(isDestructive({ annotations: { destructiveHint: false } }), false);
@@ -41,7 +46,7 @@ test('the helper lists tools and runs a read', async () => {
   const { command, log } = fakeToolsCommand();
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   const names = (await child.listTools(5000)).map((t) => t.name).sort();
-  assert.deepEqual(names, ['cancel_job', 'delete_x', 'list_interactive_apps', 'list_jobs', 'read_file', 'unannotated']);
+  assert.deepEqual(names, ['cancel_job', 'delete_x', 'get_project', 'list_interactive_apps', 'list_jobs', 'list_projects', 'open_launcher', 'read_file', 'unannotated']);
   const result = await child.read('list_jobs', {}, 5000);
   assert.equal(result.isError, false);
   assert.match(result.text, /job 101/);
@@ -66,4 +71,10 @@ test('a read past its limit fails, and the child can then be stopped', async () 
   const child = await ToolChild.start(command, { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   await assert.rejects(child.read('list_jobs', { delay_ms: 2000 }, 100));
   child.kill();
+});
+
+test('the Project Manager tools have names the page can show', () => {
+  assert.equal(displayName('list_projects'), 'List projects');
+  assert.equal(displayName('get_project'), 'Look up a project');
+  assert.equal(displayName('open_launcher'), 'Link to a launcher');
 });
