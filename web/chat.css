@@ -743,6 +743,12 @@ tbody tr:last-child td {
   line-height: var(--lh-tight);
 }
 
+.approval-hint {
+  margin-top: var(--s-2);
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
 .approval-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1462,7 +1468,8 @@ oa-chart {
 @container main (max-width: 36rem) {
   .new-label,
   .home-label,
-  .connect-label {
+  .list-label,
+  .connect-text {
     display: none;
   }
 
@@ -1471,7 +1478,8 @@ oa-chart {
   }
 
   .new,
-  .home {
+  .home,
+  .list-toggle {
     width: 2rem;
     margin-left: 0;
     padding: 0;
@@ -1691,14 +1699,16 @@ oa-chart {
     padding-left: var(--s-3);
   }
 
-  .new {
+  .new,
+  .list-toggle {
     width: 2rem;
     padding: 0;
   }
 
   .new-label,
   .home-label,
-  .connect-label {
+  .list-label,
+  .connect-text {
     display: none;
   }
 

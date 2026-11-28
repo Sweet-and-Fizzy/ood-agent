@@ -22,3 +22,10 @@ All notable changes to ood-agent are recorded here. The format follows
 - A model probe, `node build/probe-model.mjs`, that checks an endpoint does what the app needs before the site relies on it: streaming, tool calls, answering from a tool result, reasoning the app can remove, and a reply cut off at its length limit. A release now holds it and the approval evaluation, so both run on the portal host.
 - More tool servers beside ood-api, such as xdmod-mcp, under `servers` in the settings. Their tools are offered as `<server>__<tool>`, each gets only the environment the site lists, and one that cannot start is stopped and leaves the others running. A tool whose name is not letters, digits, `_` and `-`, is longer than 64 characters with its prefix, or is listed twice is left out, and the log says so.
 - Connect XDMoD on the chat page: a user pastes an XDMoD API token, the app checks it with xdmod-mcp and warns when it is for another account, and the token is kept only in the per-user server's memory and handed to xdmod-mcp on a pipe. Disconnecting, or connecting another token, stops XDMoD's tools in any answer already underway, which then asks the user to send their message again.
+
+### Fixed
+
+- The approval card's "Nothing changes until you confirm" line spans the card. It had taken the message box hint's style, which capped it at 55% of the width and right-aligned it.
+- The Connect button's label sits centred in the button. It had taken the Connect dialog's label style, which made it a block with a top margin.
+- The round button and other accent-coloured controls use white on a mid blue where white reaches 4.5:1, such as Bootstrap 3's #337ab7, where black had scored a hair higher.
+- The Show conversations button has a visible "Conversations" label on wide screens.

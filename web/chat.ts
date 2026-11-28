@@ -625,7 +625,7 @@ export class AgentChat extends LitElement {
     // In a narrow bar only the server's name shows; the button is still named in full.
     return html`
       <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} aria-haspopup="dialog" ?data-connected=${connect.connected}
-              aria-label=${label} @click=${this.openConnect}>${connect.connected ? icon('check') : nothing}<span class="connect-label" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
+              aria-label=${label} @click=${this.openConnect}>${connect.connected ? icon('check') : nothing}<span class="connect-text" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
   }
 
   private connectDialog() {
@@ -1124,8 +1124,10 @@ export class AgentChat extends LitElement {
   private bar(name: string, current: Summary | undefined) {
     const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}`;
     const toggle = html`
-      <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
-              aria-expanded=${String(this.listOpen)} @click=${() => (this.docks ? this.showList(true) : this.toggleList(true))}>${icon('list')}</button>`;
+      <button type="button" class="btn ghost list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
+              aria-expanded=${String(this.listOpen)} @click=${() => (this.docks ? this.showList(true) : this.toggleList(true))}>
+        ${icon('list')}<span class="list-label" aria-hidden="true">${t('conversations')}</span>
+      </button>`;
     const fresh = html`
       <button type="button" class="btn new" aria-label=${t('new_conversation')} title=${t('new_conversation')} @click=${this.newConversation}>
         ${icon('plus')}<span class="new-label" aria-hidden="true">${t('new_conversation')}</span>
