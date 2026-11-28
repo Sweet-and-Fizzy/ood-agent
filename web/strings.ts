@@ -140,6 +140,8 @@ const STRINGS = {
   disconnect: 'Disconnect',
   disconnect_done: '%{name} disconnected.',
   close: 'Close',
+  chart_show: 'Show chart:',
+  chart_ready: 'Chart ready: %{title}.',
   chart_legend: 'Legend',
   chart_show_as: 'Show as',
   chart_as_chart: 'Chart',

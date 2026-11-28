@@ -103,7 +103,7 @@ export class OaChart extends LitElement {
   private async savePng(view: ChartView): Promise<void> {
     this.failed = '';
     try {
-      await downloadChartPng(view, this, this.scheme === 'dark');
+      await downloadChartPng(view, this, this.scheme === 'dark', this.label || view.title);
     } catch {
       this.failed = t('chart_png_failed');
     }
@@ -127,7 +127,7 @@ export class OaChart extends LitElement {
       ? periods(view).map((start, p) => html`<tr><th scope="row">${formatPeriod(start, view.caption.unit)}</th>${view.series.map((s) => html`<td class="num">${formatValue(s.points[p]?.value)}</td>`)}</tr>`)
       : view.bars.map((bar) => html`<tr><th scope="row">${bar.name}</th><td class="num">${formatValue(bar.value)}</td></tr>`);
     return html`
-      <div class="table-wrap chart-table" tabindex="0" role="group" aria-label=${t('chart_table', { title: view.title })}>
+      <div class="table-wrap chart-table" tabindex="0" role="group" aria-label=${t('chart_table', { title: this.label || view.title })}>
         <table><caption class="vh">${view.title}</caption><thead>${head}</thead><tbody>${body}</tbody></table>
       </div>`;
   }
@@ -142,7 +142,7 @@ export class OaChart extends LitElement {
     const name = view.instance?.name ?? 'XDMoD';
     const show = (table: boolean) => () => { this.asTable = table; };
     return html`
-      <figure class="chart" aria-label=${this.label || view.title}>
+      <figure class="chart">
         <div class="chart-toggle" role="group" aria-label=${t('chart_show_as')}>
           <button type="button" class="btn" data-view="chart" aria-pressed=${String(!this.asTable)} @click=${show(false)}>${t('chart_as_chart')}</button>
           <button type="button" class="btn" data-view="table" aria-pressed=${String(this.asTable)} @click=${show(true)}>${t('table')}</button>

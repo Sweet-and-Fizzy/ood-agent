@@ -9,7 +9,7 @@ import type { Config, Interrupt, Rating } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, chartLabels, readSummary, revealHidden, turnCharts, type ChartShown, type Item, type PaneItem, type ToolView } from './view.js';
+import { argText, chartLabels, readSummary, revealHidden, turnCharts, type Item, type PaneItem, type ToolView, type TurnChart } from './view.js';
 
 // The chart element, with Plot and d3, is fetched the first time a chart is
 // offered, so a page or Dashboard widget that never shows one doesn't load it.
@@ -116,7 +116,7 @@ export class AgentThread extends LitElement {
   declare widget: boolean;
   private pinned = true;
   /** Each turn's chart, by the id of the turn's last message, and the name each goes by. */
-  private charts = new Map<string, ChartShown>();
+  private charts = new Map<string, TurnChart>();
   private labels = new Map<string, string>();
   /** The pane key of the chart entry that had focus before this render. */
   private focusedEntry: string | null = null;
@@ -166,7 +166,8 @@ export class AgentThread extends LitElement {
   }
 
   // A turn's chart entry moves to the turn's newest message as the answer
-  // arrives, which makes it anew; focus on it follows it there.
+  // arrives, which makes it anew; focus on it follows it there. Its key is
+  // its turn's, so it is found again even when a newer chart replaced its own.
   protected override willUpdate(): void {
     const active = (this.getRootNode() as Document | ShadowRoot).activeElement;
     this.focusedEntry = active instanceof HTMLElement && active.classList.contains('chart-entry') && this.contains(active) ? active.dataset.paneKey ?? null : null;
@@ -286,13 +287,15 @@ export class AgentThread extends LitElement {
   }
 
   /** The entry for a turn's chart, in the message `answer` (its last), which it names for tests and readers of the DOM. */
-  private chart(chart: ChartShown, answer: string) {
-    const key = `chart:${chart.toolCallId}`;
+  private chart(chart: TurnChart, answer: string) {
+    const key = `chart:${chart.turn}`;
+    const open = this.paneKey === key;
     const label = this.labels.get(chart.toolCallId) ?? chart.chart.measure.label;
     return html`
       <div class="msg-chart" data-chart-for=${answer}>
-        <button type="button" class="btn open-pane chart-entry" data-pane-key=${key} data-call=${chart.toolCallId} aria-expanded=${String(this.paneKey === key)}
-                @click=${() => this.emit('oa-pane', { key, kind: 'chart', title: label, call: chart.toolCallId } satisfies PaneItem)}>${icon('chart')}<span>${label}</span></button>
+        <button type="button" class="btn open-pane chart-entry" data-pane-key=${key} data-call=${chart.toolCallId}
+                aria-expanded=${String(open)} aria-controls=${open ? 'oa-pane' : nothing}
+                @click=${() => this.emit('oa-pane', { key, kind: 'chart', title: label, turn: chart.turn } satisfies PaneItem)}>${icon('chart')}<span class="vh">${t('chart_show')} </span><span class="chart-entry-label">${label}</span></button>
       </div>`;
   }
 
@@ -304,7 +307,7 @@ export class AgentThread extends LitElement {
         <h2 class="vh">${this.config?.name || t('title')}</h2>
         ${item.text !== '' ? html`<ood-agent-markdown class="md" .content=${{ text: item.text, streaming }}></ood-agent-markdown>` : nothing}
         ${item.tools.map((tool) => this.tool(tool))}
-        ${this.charts.has(item.id) ? this.chart(this.charts.get(item.id) as ChartShown, item.id) : nothing}
+        ${this.charts.has(item.id) ? this.chart(this.charts.get(item.id) as TurnChart, item.id) : nothing}
         ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : item.incomplete === 'length' ? 'cut_length' : 'cut_off')}</p>` : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;

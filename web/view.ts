@@ -1,5 +1,5 @@
 // How stored and streamed messages become what the thread shows.
-import { isChartWorthy, parsePayload, type ChartPayload } from '@connectci/xdmod-charts';
+import { DIMENSION_LABELS, formatDay, isChartWorthy, parsePayload, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
 import type { CallView, Message } from './api.js';
 
 /** A chart to draw: the payload, and the XDMoD instance the site's settings name for its server. */
@@ -68,22 +68,27 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   return items;
 }
 
+/** A turn's chart, with the turn it belongs to: the id of the turn's question, which stays put while the answer arrives. */
+export type TurnChart = ChartShown & { turn: string };
+
 /**
  * The chart each turn shows: the last one its tools sent, under the turn's
  * last assistant message, by that message's id.
  */
-export function turnCharts(items: Item[]): Map<string, ChartShown> {
-  const shown = new Map<string, ChartShown>();
+export function turnCharts(items: Item[]): Map<string, TurnChart> {
+  const shown = new Map<string, TurnChart>();
+  let turn = 'start';
   let answer: string | undefined;
   let chart: ChartShown | undefined;
   const endTurn = () => {
-    if (answer && chart) shown.set(answer, chart);
+    if (answer && chart) shown.set(answer, { ...chart, turn });
     answer = undefined;
     chart = undefined;
   };
   for (const item of items) {
     if (item.kind === 'user') {
       endTurn();
+      turn = item.id;
       continue;
     }
     answer = item.id;
@@ -93,27 +98,50 @@ export function turnCharts(items: Item[]): Map<string, ChartShown> {
   return shown;
 }
 
+// A chart's view, made once per payload: labels are worked out on every render.
+const views = new WeakMap<ChartPayload, ChartView>();
+function viewOf(chart: ChartPayload): ChartView {
+  let view = views.get(chart);
+  if (!view) views.set(chart, (view = toView(chart)));
+  return view;
+}
+
+/** A filter note's value, short: 'resource "Delta" included …' is "Delta". */
+function filterValue(note: string): string {
+  const rest = note.replace(/^\S+\s+/, '');
+  const quoted = /^"([^"]+)"/.exec(rest);
+  return (quoted ? quoted[1] ?? rest : rest).replace(/ \(not checked against XDMoD's names\)$/, '');
+}
+
+// What can tell two charts of one measure apart, in the order ACCESS names them.
+const FACETS: Array<(v: ChartView) => string> = [
+  (v) => v.caption.filters.map(filterValue).join(', ') || 'unfiltered',
+  (v) => (v.dimension === DIMENSION_LABELS.none ? 'total' : `by ${v.dimension.toLowerCase()}`),
+  (v) => `${formatDay(v.caption.counted.start)} to ${formatDay(v.caption.counted.end)}`,
+  (v) => (v.caption.unit ? `by ${v.caption.unit.toLowerCase()}` : 'total'),
+];
+
 /**
- * The name each shown chart goes by, keyed by the call that sent it: the
- * chart's title, with " · chart N" on charts whose title another chart of
- * the conversation shares, numbered in the order they appear, as in ACCESS.
+ * The name each shown chart goes by, keyed by the call that sent it, as
+ * ACCESS names charts (127326a): the title, then whatever differs from the
+ * charts of the same title (filter, grouping, range, period), and
+ * " · chart N" only when that still matches an earlier chart's name. A
+ * chart is compared only with the charts before it, so a name once shown
+ * does not change when a later chart arrives; the first of a name keeps
+ * the bare title, and a repeat of it is "· chart 2".
  */
 export function chartLabels(charts: Iterable<ChartShown>): Map<string, string> {
-  const list = [...charts];
-  const counts = new Map<string, number>();
-  for (const shown of list) counts.set(shown.chart.measure.label, (counts.get(shown.chart.measure.label) ?? 0) + 1);
-  const seen = new Map<string, number>();
+  const list = [...charts].map((shown) => ({ key: shown.toolCallId, view: viewOf(shown.chart) }));
   const labels = new Map<string, string>();
-  for (const shown of list) {
-    const title = shown.chart.measure.label;
-    if ((counts.get(title) ?? 0) < 2) {
-      labels.set(shown.toolCallId, title);
-      continue;
-    }
-    const n = (seen.get(title) ?? 0) + 1;
-    seen.set(title, n);
-    labels.set(shown.toolCallId, `${title} · chart ${n}`);
-  }
+  const names: string[] = [];
+  list.forEach(({ key, view }, i) => {
+    const same = list.slice(0, i + 1).filter((o) => o.view.title === view.title).map((o) => o.view);
+    const parts = FACETS.filter((f) => new Set(same.map(f)).size > 1).map((f) => f(view));
+    const name = [view.title, ...parts].join(' · ');
+    const n = names.filter((earlier) => earlier === name).length + 1;
+    names.push(name);
+    labels.set(key, n > 1 ? `${name} · chart ${n}` : name);
+  });
   return labels;
 }
 
@@ -165,8 +193,8 @@ export type PaneItem = { key: string; title: string } & (
   | { kind: 'code'; text: string }
   | { kind: 'table'; table: HTMLTableElement }
   | { kind: 'tool'; id: string }
-  // A turn's chart, by the call that sent it. `auto` when it opened as the
-  // chart arrived rather than from its entry, so closing it sends focus to
-  // the message box.
-  | { kind: 'chart'; call: string; auto?: boolean }
+  // A turn's chart, by its turn, so the pane follows a newer chart of the
+  // same turn. `auto` when it opened as the chart arrived rather than from
+  // its entry, so closing it does not look for the entry.
+  | { kind: 'chart'; turn: string; auto?: boolean }
 );
