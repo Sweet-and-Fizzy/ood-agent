@@ -91,6 +91,7 @@ function buildXdmod(): McpServer {
     { title: 'Usage chart', description: 'Chart usage in XDMoD', inputSchema: { pick: z.number().optional(), ...common }, annotations: read },
     async (args) => {
       record('received usage_chart');
+      if (args.delay_ms) await new Promise((r) => setTimeout(r, args.delay_ms));
       const charts = JSON.parse(chart) as unknown;
       const picked = Array.isArray(charts) ? charts[args.pick ?? 0] : charts;
       return { content: [{ type: 'text' as const, text: 'usage by resource, two resources' }], structuredContent: { chart: picked } };

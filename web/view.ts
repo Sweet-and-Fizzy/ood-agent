@@ -93,6 +93,30 @@ export function turnCharts(items: Item[]): Map<string, ChartShown> {
   return shown;
 }
 
+/**
+ * The name each shown chart goes by, keyed by the call that sent it: the
+ * chart's title, with " · chart N" on charts whose title another chart of
+ * the conversation shares, numbered in the order they appear, as in ACCESS.
+ */
+export function chartLabels(charts: Iterable<ChartShown>): Map<string, string> {
+  const list = [...charts];
+  const counts = new Map<string, number>();
+  for (const shown of list) counts.set(shown.chart.measure.label, (counts.get(shown.chart.measure.label) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const shown of list) {
+    const title = shown.chart.measure.label;
+    if ((counts.get(title) ?? 0) < 2) {
+      labels.set(shown.toolCallId, title);
+      continue;
+    }
+    const n = (seen.get(title) ?? 0) + 1;
+    seen.set(title, n);
+    labels.set(shown.toolCallId, `${title} · chart ${n}`);
+  }
+  return labels;
+}
+
 const SUMMARY_LIMIT = 300;
 
 /**
@@ -141,4 +165,8 @@ export type PaneItem = { key: string; title: string } & (
   | { kind: 'code'; text: string }
   | { kind: 'table'; table: HTMLTableElement }
   | { kind: 'tool'; id: string }
+  // A turn's chart, by the call that sent it. `auto` when it opened as the
+  // chart arrived rather than from its entry, so closing it sends focus to
+  // the message box.
+  | { kind: 'chart'; call: string; auto?: boolean }
 );

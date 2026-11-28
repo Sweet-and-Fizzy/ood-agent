@@ -1,7 +1,8 @@
-// <oa-chart>: an XDMoD chart under the answer of its turn. It draws the view
-// the shared core makes of the payload, with the core's caption under it, a
-// table of the same values (the accessible view), CSV and PNG downloads, the
-// link into XDMoD, and a larger copy in a dialog.
+// <oa-chart>: an XDMoD chart, as the side pane shows it. It draws the view
+// the shared core makes of the payload at the width it is given, with the
+// core's caption under it, a table of the same values (the accessible view),
+// CSV and PNG downloads, and the link into XDMoD. The pane's own width
+// button is how it is seen larger.
 import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { captionLines, formatPeriod, periods, shownCount, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
 import { downloadChartCsv, downloadChartPng } from './chart-export.js';
@@ -17,16 +18,14 @@ function viewerZone(): string | undefined {
   }
 }
 
-let count = 0;
-
 export class OaChart extends LitElement {
   static override properties = {
     chart: { attribute: false },
     instance: { attribute: false },
     scheme: { attribute: false },
     png: { attribute: false },
+    label: { attribute: false },
     asTable: { state: true },
-    larger: { state: true },
     failed: { state: true },
   };
 
@@ -36,11 +35,11 @@ export class OaChart extends LitElement {
   declare scheme: 'light' | 'dark';
   /** Whether to offer the PNG download. */
   declare png: boolean;
+  /** The chart's name as the pane's title gives it, numbered when another chart shares it. */
+  declare label: string;
   declare asTable: boolean;
-  declare larger: boolean;
   declare failed: string;
   private view: ChartView | null = null;
-  private readonly key = `oa-chart-${++count}`;
   private drawnKey = '';
   private width = 0;
   private readonly resize = new ResizeObserver(([entry]) => {
@@ -57,8 +56,8 @@ export class OaChart extends LitElement {
     this.instance = undefined;
     this.scheme = 'light';
     this.png = true;
+    this.label = '';
     this.asTable = false;
-    this.larger = false;
     this.failed = '';
   }
 
@@ -88,32 +87,17 @@ export class OaChart extends LitElement {
     this.draw();
   }
 
-  /** Draws the chart into its place, and into the dialog when that is open, when anything it depends on changed. */
+  /** Draws the chart into its place when anything it depends on changed. */
   private draw(): void {
     const view = this.view;
     if (!view) return;
     const dark = this.scheme === 'dark';
-    const inline = this.querySelector<HTMLElement>('.chart > .chart-draw');
-    const large = this.larger ? this.querySelector<HTMLElement>('.chart-dialog .chart-draw') : null;
+    const place = this.querySelector<HTMLElement>('.chart > .chart-draw');
     const width = this.width || this.clientWidth;
-    const key = `${width}|${dark}|${Boolean(inline)}|${large?.clientWidth ?? 0}`;
+    const key = `${width}|${dark}|${Boolean(place)}`;
     if (key === this.drawnKey) return;
     this.drawnKey = key;
-    if (inline && width > 0) inline.replaceChildren(drawChart(view, { width, dark }));
-    if (large && large.clientWidth > 0) large.replaceChildren(drawChart(view, { width: large.clientWidth, dark, height: 420 }));
-  }
-
-  private async openLarger(): Promise<void> {
-    this.larger = true;
-    await this.updateComplete;
-    this.querySelector<HTMLDialogElement>('.chart-dialog')?.showModal();
-    this.drawnKey = '';
-    this.draw();
-  }
-
-  private closed(): void {
-    this.larger = false;
-    this.querySelector<HTMLElement>('[data-act="larger"]')?.focus();
+    if (place && width > 0) place.replaceChildren(drawChart(view, { width, dark }));
   }
 
   private async savePng(view: ChartView): Promise<void> {
@@ -158,34 +142,20 @@ export class OaChart extends LitElement {
     const name = view.instance?.name ?? 'XDMoD';
     const show = (table: boolean) => () => { this.asTable = table; };
     return html`
-      <figure class="chart" aria-labelledby=${`${this.key}-title`}>
-        <div class="chart-head">
-          <p class="chart-title" id=${`${this.key}-title`}>${view.title}</p>
-          <button type="button" class="btn ghost chart-larger" data-act="larger" aria-haspopup="dialog" @click=${this.openLarger}>${icon('expand')}<span>${t('chart_larger')}</span></button>
+      <figure class="chart" aria-label=${this.label || view.title}>
+        <div class="chart-toggle" role="group" aria-label=${t('chart_show_as')}>
+          <button type="button" class="btn" data-view="chart" aria-pressed=${String(!this.asTable)} @click=${show(false)}>${t('chart_as_chart')}</button>
+          <button type="button" class="btn" data-view="table" aria-pressed=${String(this.asTable)} @click=${show(true)}>${t('table')}</button>
         </div>
         ${this.asTable ? this.table(view) : html`${this.legend(view)}<div class="chart-draw"></div>`}
         ${this.caption(view)}
         <div class="chart-tools">
-          <div class="chart-toggle" role="group" aria-label=${t('chart_show_as')}>
-            <button type="button" class="btn" data-view="chart" aria-pressed=${String(!this.asTable)} @click=${show(false)}>${t('chart_as_chart')}</button>
-            <button type="button" class="btn" data-view="table" aria-pressed=${String(this.asTable)} @click=${show(true)}>${t('table')}</button>
-          </div>
           <button type="button" class="btn ghost" data-act="csv" @click=${() => downloadChartCsv(view)}>${icon('download')}<span>${t('chart_csv')}</span></button>
           ${this.png ? html`<button type="button" class="btn ghost" data-act="png" @click=${() => this.savePng(view)}>${icon('download')}<span>${t('chart_png')}</span></button>` : nothing}
           ${view.link ? html`<a class="chart-link" href=${view.link} target="_blank" rel="noopener noreferrer">${t('chart_link', { name })}<span class="vh"> ${t('new_tab')}</span></a>` : nothing}
         </div>
         ${this.failed ? html`<p class="chart-error" role="status">${icon('alert')}<span>${this.failed}</span></p>` : nothing}
-      </figure>
-      ${this.larger ? html`
-        <dialog class="chart-dialog" aria-labelledby=${`${this.key}-large`} @close=${this.closed}>
-          <div class="chart-dialog-bar">
-            <h3 id=${`${this.key}-large`}>${view.title}</h3>
-            <button type="button" class="btn ghost icon-btn" aria-label=${t('close')} title=${t('close')} @click=${() => this.querySelector<HTMLDialogElement>('.chart-dialog')?.close()}>${icon('close')}</button>
-          </div>
-          ${this.legend(view)}
-          <div class="chart-draw"></div>
-          ${this.caption(view)}
-        </dialog>` : nothing}`;
+      </figure>`;
   }
 }
 

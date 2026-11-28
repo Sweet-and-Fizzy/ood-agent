@@ -1303,6 +1303,9 @@ const BAR_CHART = aggregateChart({
   link: `${CHART_ORIGIN}/#main_tab_panel:usage_explorer`,
 });
 
+/** A chart whose title no other chart here shares. */
+const TOTAL_CHART = chartFixture('week-total-midweek-end.json');
+
 /** What the page draws, from the same payload and instance it was sent. */
 const chartView = (chart: unknown): ChartView => toView(parsePayload({ ...(chart as object), instance: INSTANCE }) as ChartPayload, { instance: INSTANCE, viewerZone: VIEWER_ZONE });
 
@@ -1322,16 +1325,15 @@ interface Drawn {
   articleRight: number;
 }
 
-/** What the chart under the message with this id draws. */
-const drawn = (page: Page, mid: string): Promise<Drawn> =>
-  page.evaluate((id) => {
+/** What the chart in the side pane draws, measured against the pane's body. */
+const drawn = (page: Page): Promise<Drawn> =>
+  page.evaluate(() => {
     const root = (document.querySelector('ood-agent-chat') as HTMLElement).shadowRoot as ShadowRoot;
-    // The chart follows its answer's article and lines up with it.
-    const article = root.querySelector(`[data-mid="${id}"]`);
-    const chart = root.querySelector(`[data-chart-for="${id}"] oa-chart`);
+    const body = root.querySelector('.pane .pane-body');
+    const chart = root.querySelector('.pane oa-chart');
     const svg = chart?.querySelector('svg.oa-plot');
     const empty = { found: false, role: null, label: null, series: [], bars: [], xLabels: [], yLabels: [], caption: [], legend: [], width: 0, boxRight: 0, articleRight: 0 };
-    if (!article || !chart || !svg) return { ...empty, found: Boolean(chart) };
+    if (!body || !chart || !svg) return { ...empty, found: Boolean(chart) };
     const series: Array<{ segments: number; strokes: string[] }> = [];
     for (let i = 0; ; i++) {
       const groups = [...svg.querySelectorAll(`g.oa-line.oa-s${i}`)];
@@ -1360,9 +1362,9 @@ const drawn = (page: Page, mid: string): Promise<Drawn> =>
       legend: [...chart.querySelectorAll('.chart-legend li')].map((li) => (li.textContent ?? '').trim()),
       width: box.width,
       boxRight: box.right,
-      articleRight: article.getBoundingClientRect().right,
+      articleRight: body.getBoundingClientRect().right,
     };
-  }, mid);
+  });
 
 /** The rules every drawing of the shared fixtures keeps; each failure is named. */
 function chartRules(chart: ChartPayload, view: ChartView, out: Drawn): string[] {
@@ -1423,7 +1425,28 @@ const chartModuleLoads = (page: Page): Promise<number> =>
   page.evaluate(() => performance.getEntriesByType('resource').filter((e) => /\/assets\/chart\.js$/.test(new URL(e.name).pathname)).length);
 const chartDefined = (page: Page): Promise<boolean> => page.evaluate(() => customElements.get('oa-chart') !== undefined);
 
-const chartIds = (page: Page) => page.locator('oa-chart').evaluateAll((nodes) => nodes.map((n) => ({ call: n.getAttribute('data-call'), mid: n.closest('[data-chart-for]')?.getAttribute('data-chart-for') })));
+/** The chart entries in the answers, each with the call that sent its chart and the message it follows. */
+const entries = (page: Page) => page.locator('.chart-entry').evaluateAll((nodes) => nodes.map((n) => ({
+  call: n.getAttribute('data-call'),
+  mid: n.closest('[data-chart-for]')?.getAttribute('data-chart-for'),
+  text: (n.textContent ?? '').trim(),
+  expanded: n.getAttribute('aria-expanded'),
+})));
+/** The call whose chart the pane shows, or null. */
+const paneCall = (page: Page): Promise<string | null> => shadow<string | null>(page, '(r) => r.querySelector(".pane oa-chart")?.getAttribute("data-call") ?? null');
+const entry = (page: Page, mid: string) => page.locator(`[data-chart-for="${mid}"] .chart-entry`);
+/** Opens the chart that follows this answer in the pane, unless the pane already shows it. */
+async function showChart(page: Page, mid: string): Promise<void> {
+  const button = entry(page, mid);
+  if ((await button.getAttribute('aria-expanded')) !== 'true') await button.click();
+  await page.locator('.pane oa-chart svg.oa-plot, .pane oa-chart .chart-table').first().waitFor();
+}
+
+// Screenshots for a reviewer, taken only when OA_SHOTS names a folder.
+const SHOTS = process.env.OA_SHOTS;
+async function shot(page: Page, name: string): Promise<void> {
+  if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) });
+}
 
 async function charts(browser: Browser): Promise<void> {
   const h = await harness({ ui: { name: 'Cluster Assistant', welcome: 'Ask about your usage.', starters: [], theme: {} } }, undefined, {
@@ -1449,70 +1472,128 @@ async function charts(browser: Browser): Promise<void> {
       check('charts: a page with no chart fetches no chart module', (await chartModuleLoads(page)) === 0 && !(await chartDefined(page)), `${await chartModuleLoads(page)} loads, defined ${await chartDefined(page)}`);
     });
 
-    await section('charts: a chart activity', async () => {
+    await section('charts: a chart activity opens the pane', async () => {
       h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { text: 'Usage by resource is in the chart below.', hang: true });
       await ask(page, 'usage by resource by month');
       lineMid = await answerShown(page, 'Usage by resource is in the chart');
-      await page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
-      const live = await drawn(page, lineMid);
-      const ids = await chartIds(page);
-      check('charts: a chart activity draws a chart under the answer with its caption', live.found && ids.length === 1 && ids[0]?.mid === lineMid && JSON.stringify(live.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))), `${JSON.stringify(ids)} ${JSON.stringify(live.caption)}`);
+      await page.locator('.pane oa-chart svg.oa-plot').waitFor();
+      const live = await drawn(page);
+      const shown = await entries(page);
+      check('charts: a live chart opens the pane by itself, with its caption', live.found && JSON.stringify(live.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))), JSON.stringify(live.caption));
+      check('charts: the pane is titled with the chart\'s name', ((await page.locator('.pane-bar h2').textContent()) ?? '').trim() === lineView.title);
+      check('charts: the answer keeps one entry, named for the chart, that says the pane shows it', shown.length === 1 && shown[0]?.mid === lineMid && shown[0]?.text === lineView.title && shown[0]?.expanded === 'true' && (await paneCall(page)) === shown[0]?.call, JSON.stringify(shown));
+      check('charts: the answer itself draws no chart', (await page.locator('ood-agent-thread oa-chart').count()) === 0);
+      check('charts: opening by itself leaves focus in the message box', (await focused(page))?.tag === 'textarea', JSON.stringify(await focused(page)));
+      check('charts: the chart is drawn at the pane\'s width', live.width > 300 && live.boxRight <= live.articleRight + 1, `${live.width} wide, right ${live.boxRight} vs ${live.articleRight}`);
       check('charts: the caption says the days are counted in the chart\'s zone, not the viewer\'s', live.caption.includes('Days are counted in America/New_York time.'));
       check('charts: two or more series have a legend naming each', JSON.stringify(live.legend) === JSON.stringify(lineView.series.map((s) => s.name)), JSON.stringify(live.legend));
       check('charts: each series is drawn in its light colour on a light page', live.series.map((s) => s.strokes[0]).join(' ') === lineView.series.map((s) => s.color).join(' '), live.series.map((s) => s.strokes.join('/')).join(' '));
       check('charts: the first chart fetches the chart module once', (await chartModuleLoads(page)) === 1, `${await chartModuleLoads(page)} loads`);
+      const group = page.locator('.pane [role="group"][aria-label="Show as"]');
+      check('charts: Chart and Table are a "Show as" group of pressed buttons', JSON.stringify(await group.locator('button').allTextContents()) === JSON.stringify(['Chart', 'Table']) && (await group.locator('button[aria-pressed="true"]').textContent()) === 'Chart');
+      check('charts: no Larger dialog, now the pane can widen', (await page.locator('[data-act="larger"], dialog.chart-dialog').count()) === 0);
+      await shot(page, '1-wide-pane');
       await page.locator('.stop').click();
       await idle(page);
       lineConversation = (await page.evaluate(() => fetch('api/threads').then((r) => r.json())) as Array<{ id: string; title: string }>).find((c) => c.title === 'usage by resource by month')?.id ?? '';
-      check('charts: the chart stays once the answer is saved', (await drawn(page, lineMid)).found);
+      check('charts: the chart stays in the pane once the answer is saved', (await drawn(page)).found);
     });
 
     await section('charts: no inline style', async () => {
       const styles = await shadow<number>(page, '(r) => r.querySelectorAll("style").length + document.querySelectorAll("style").length');
       check('charts: no inline style element remains in the page after a chart renders', styles === 0, `${styles}`);
       check('charts: no console errors or CSP violations while drawing', state.errors.length === 0, state.errors.join(' | '));
-      await axe(page, 'a line chart under its answer');
+      await axe(page, 'a line chart in the pane');
+    });
+
+    await section('charts: closing the pane', async () => {
+      await page.locator('.pane').focus();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check('charts: Escape closes a pane that opened by itself, and focus goes to the message box', (await page.locator('.pane').count()) === 0 && (await focused(page))?.tag === 'textarea', JSON.stringify(await focused(page)));
+      check('charts: the entry then says the pane is closed', (await entry(page, lineMid).getAttribute('aria-expanded')) === 'false');
+      await entry(page, lineMid).click();
+      await page.locator('.pane oa-chart svg.oa-plot').waitFor();
+      check('charts: the entry reopens the chart in the pane, with focus in the pane', (await paneCall(page)) !== null && (await focused(page))?.cls === 'pane' && (await entry(page, lineMid).getAttribute('aria-expanded')) === 'true');
+      await shot(page, '2-entry-button');
+      await page.locator('.pane-close').click();
+      await page.waitForTimeout(100);
+      check('charts: the X closes it and focus goes back to the entry', (await page.locator('.pane').count()) === 0 && (await focused(page))?.text === lineView.title, JSON.stringify(await focused(page)));
+      await entry(page, lineMid).click();
+      await page.locator('.pane oa-chart svg.oa-plot').waitFor();
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check('charts: Escape closes one the entry opened, and focus goes back to the entry', (await page.locator('.pane').count()) === 0 && (await focused(page))?.text === lineView.title, JSON.stringify(await focused(page)));
     });
 
     await section('charts: only the last of a turn', async () => {
       await page.locator('.new').click();
-      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'The resources are ranked in the chart.', hang: true });
+      // The second chart comes a moment after the first, which the pane shows meanwhile.
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1,"delay_ms":1500}' }] }, { text: 'The resources are ranked in the chart.', hang: true });
       await ask(page, 'jobs by resource');
+      await page.locator('.pane oa-chart svg.oa-plot').waitFor();
+      const first = await paneCall(page);
       barsMid = await answerShown(page, 'The resources are ranked');
-      await page.locator(`[data-chart-for="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      await page.locator('.pane oa-chart g.oa-bar').waitFor();
       const calls = await page.locator('.tool').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-call')));
-      const live = await chartIds(page);
-      const liveBars = (await drawn(page, barsMid)).bars.length;
+      const live = await entries(page);
+      const liveBars = (await drawn(page)).bars.length;
       await page.locator('.stop').click();
       await idle(page);
-      const saved = await chartIds(page);
-      check('charts: only the last chart of a turn shows', live.length === 1 && live[0]?.call === calls[1] && liveBars === 7 && JSON.stringify(saved) === JSON.stringify(live), `${JSON.stringify(live)} then ${JSON.stringify(saved)}, calls ${calls.join(',')}`);
-      const bars = await drawn(page, barsMid);
+      const saved = await entries(page);
+      check('charts: a newer chart of the turn replaces the one the pane showed', first === calls[0] && (await paneCall(page)) === calls[1], `${first} then ${await paneCall(page)}, calls ${calls.join(',')}`);
+      check('charts: only the last chart of a turn has an entry', live.length === 1 && live[0]?.call === calls[1] && liveBars === 7 && JSON.stringify(saved) === JSON.stringify(live), `${JSON.stringify(live)} then ${JSON.stringify(saved)}`);
+      const bars = await drawn(page);
       check('charts: ranked bars are drawn by the rules', chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).length === 0, chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).join('; '));
-      const link = page.locator(`[data-chart-for="${barsMid}"] a.chart-link`);
+      const link = page.locator('.pane a.chart-link');
       check('charts: the XDMoD link names the instance and opens safely', (await link.getAttribute('href')) === BAR_CHART.link && ((await link.textContent()) ?? '').includes(INSTANCE.name) && (await link.getAttribute('rel')) === 'noopener noreferrer');
-      check('charts: a chart without a link offers none', (await page.locator('a.chart-link').count()) === 1);
+    });
+
+    await section('charts: a chart does not take a pane the reader opened', async () => {
+      await page.locator('.new').click();
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1,"delay_ms":2500}' }] }, { text: 'Two charts, the bars last.', hang: true });
+      await ask(page, 'two charts please');
+      await page.locator('.pane oa-chart svg.oa-plot').waitFor();
+      // The reader opens the first call's details in the pane before the second chart comes.
+      await page.locator('.tool').first().locator('summary').click();
+      await page.locator('.tool').first().locator('.open-pane').click();
+      await page.locator('.pane .pane-state').waitFor();
+      const mid = await answerShown(page, 'Two charts, the bars last');
+      await page.waitForTimeout(300);
+      const shown = await entries(page);
+      check('charts: a new chart leaves a code block, table or tool call the reader opened in the pane', (await page.locator('.pane .pane-state').count()) === 1 && (await paneCall(page)) === null && shown.length === 1 && shown[0]?.expanded === 'false', JSON.stringify(shown));
+      await entry(page, mid).click();
+      await page.locator('.pane oa-chart g.oa-bar').waitFor();
+      check('charts: its entry still opens it', (await paneCall(page)) === shown[0]?.call);
+      await page.locator('.stop').click();
+      await idle(page);
     });
 
     await section('charts: table view', async () => {
-      const chart = page.locator(`[data-chart-for="${barsMid}"] oa-chart`);
+      if (!(await page.locator('.side').isVisible())) {
+        await page.locator('.list-toggle').click();
+        await page.locator('.side').waitFor();
+      }
+      await page.locator('.row', { hasText: 'jobs by resource' }).locator('.row-open').click();
+      await entry(page, barsMid).waitFor();
+      check('charts: opening a conversation does not open its chart', (await page.locator('.pane').count()) === 0);
+      await showChart(page, barsMid);
+      const chart = page.locator('.pane oa-chart');
       await chart.locator('button[data-view="table"]').click();
       await chart.locator('.chart-table table').waitFor();
       const rows = await chart.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => (c.textContent ?? '').trim())));
       const same = rows.length === barView.bars.length && rows.every((row, i) => row[0] === barView.bars[i]?.name && Math.abs(Number((row[1] ?? '').replace(/,/g, '')) - (barView.bars[i]?.value ?? Number.NaN)) < 0.01);
       check('charts: the table toggle shows the same values as the chart', same && (await chart.locator('svg.oa-plot').count()) === 0 && (await chart.locator('button[data-view="table"]').getAttribute('aria-pressed')) === 'true', JSON.stringify(rows));
-      await axe(page, 'a chart as a table');
+      await axe(page, 'a chart as a table in the pane');
+      await shot(page, '3-table-view');
       await chart.locator('button[data-view="chart"]').click();
       await chart.locator('svg.oa-plot').waitFor();
 
       // The line chart's table: one row per period, one column per series.
-      // The full page opens with the conversation list hidden (#25).
-      if (!(await page.locator('.side').isVisible())) {
-        await page.locator('.list-toggle').click();
-        await page.locator('.side').waitFor();
-      }
       await page.locator('.row', { hasText: 'usage by resource by month' }).locator('.row-open').click();
-      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
+      await showChart(page, lineMid);
+      const line = page.locator('.pane oa-chart');
+      check('charts: a chart without a link offers none', (await line.locator('a.chart-link').count()) === 0);
       await line.locator('button[data-view="table"]').click();
       const head = await line.locator('.chart-table thead th').allTextContents();
       const cells = await line.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((c) => (c.textContent ?? '').trim())));
@@ -1523,10 +1604,11 @@ async function charts(browser: Browser): Promise<void> {
       }));
       check('charts: a line chart\'s table has a row per period and a column per series', match && JSON.stringify(head.slice(1)) === JSON.stringify(lineView.series.map((s) => s.name)), `${JSON.stringify(head)} ${JSON.stringify(cells.slice(0, 3))}`);
       await line.locator('button[data-view="chart"]').click();
+      await line.locator('svg.oa-plot').waitFor();
     });
 
     await section('charts: downloads', async () => {
-      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
+      const line = page.locator('.pane oa-chart');
       const [csv] = await Promise.all([page.waitForEvent('download'), line.locator('[data-act="csv"]').click()]);
       const csvText = readFileSync(await csv.path(), 'utf8');
       const expected = chartCsv(lineView).split('\n');
@@ -1540,40 +1622,66 @@ async function charts(browser: Browser): Promise<void> {
       check('charts: PNG download produces a non-empty image/png, under the real CSP', isPng && size.width > 300 && size.height > 300 && png.suggestedFilename() === `${chartFileName(lineView)}.png` && state.errors.length === errorsBefore, `${bytes.length} bytes ${size.width}x${size.height} ${state.errors.slice(errorsBefore).join(' | ')}`);
     });
 
-    await section('charts: larger', async () => {
-      const line = page.locator(`[data-chart-for="${lineMid}"] oa-chart`);
-      const small = await line.locator('.chart-draw svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
-      await line.locator('[data-act="larger"]').click();
-      const dialog = page.locator('dialog.chart-dialog[open]');
-      await dialog.locator('svg.oa-plot').waitFor();
-      const large = await dialog.locator('svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
-      check('charts: Larger opens the chart wider in a dialog', large > small + 100 && (await dialog.locator('svg.oa-plot').getAttribute('aria-label')) === lineView.summary, `${small} -> ${large}`);
-      check('charts: the dialog keeps the legend', JSON.stringify(await dialog.locator('.chart-legend li').allTextContents()) === JSON.stringify(lineView.series.map((s) => s.name)));
-      await axe(page, 'a chart in the larger dialog');
-      check('charts: no inline style element in the dialog either', (await shadow<number>(page, '(r) => r.querySelectorAll("style").length')) === 0);
-      await page.keyboard.press('Escape');
-      await page.waitForTimeout(100);
-      check('charts: Escape closes the dialog and focus goes back to Larger', (await page.locator('dialog.chart-dialog[open]').count()) === 0 && (await focused(page))?.text === 'Larger' && (await page.locator('.pane').count()) === 0);
+    await section('charts: a wider pane', async () => {
+      const width = async () => page.locator('.pane oa-chart svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
+      const small = await width();
+      await page.locator('.pane-width').click();
+      await page.waitForTimeout(300);
+      const large = await width();
+      check('charts: the wider pane redraws the chart wider', large > small + 100 && (await drawn(page)).boxRight <= (await drawn(page)).articleRight + 1, `${small} -> ${large}`);
+      await page.locator('.pane-width').click();
+      await page.waitForTimeout(300);
     });
 
     await section('charts: dark', async () => {
       await page.emulateMedia({ colorScheme: 'dark' });
       await page.waitForTimeout(300);
-      const dark = await drawn(page, lineMid);
+      const dark = await drawn(page);
       check('charts: a series\' drawn colour switches with the scheme', dark.series.map((s) => s.strokes[0]).join(' ') === lineView.series.map((s) => s.darkColor).join(' '), dark.series.map((s) => s.strokes.join('/')).join(' '));
-      await axe(page, 'a line chart, dark');
+      await axe(page, 'a line chart in the pane, dark');
+      await shot(page, '4-dark');
       await page.emulateMedia({ colorScheme: 'light' });
       await page.waitForTimeout(300);
-      check('charts: and back to light', (await drawn(page, lineMid)).series[0]?.strokes[0] === lineView.series[0]?.color);
+      check('charts: and back to light', (await drawn(page)).series[0]?.strokes[0] === lineView.series[0]?.color);
     });
 
     await section('charts: reloaded', async () => {
       await page.goto(`${url}#${encodeURIComponent(lineConversation)}`);
       await page.reload();
-      await page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
-      const again = await drawn(page, lineMid);
-      check('charts: a reloaded conversation shows its charts', again.found && JSON.stringify(again.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))) && again.series.length === lineView.series.length);
+      await entry(page, lineMid).waitFor();
+      await page.waitForTimeout(300);
+      check('charts: a reloaded conversation has its chart entries and leaves the pane closed', (await page.locator('.pane').count()) === 0 && (await entry(page, lineMid).getAttribute('aria-expanded')) === 'false' && (await entries(page)).length === 1);
+      await showChart(page, lineMid);
+      const again = await drawn(page);
+      check('charts: a reloaded chart draws in the pane from its stored record', again.found && JSON.stringify(again.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))) && again.series.length === lineView.series.length);
       check('charts: no console errors or CSP violations', state.errors.length === 0, state.errors.join(' | '));
+    });
+
+    await section('charts: charts that share a name are numbered', async () => {
+      const conversation = h.store.create();
+      const at = new Date().toISOString();
+      const mids: string[] = [];
+      await h.store.change(conversation.id, (c) => {
+        c.title = 'Same name twice';
+        for (const chart of [LINE_CHART, TOTAL_CHART, LINE_CHART]) {
+          const call = randomId();
+          const answer = randomId();
+          mids.push(answer);
+          c.messages.push(
+            { id: randomId(), role: 'user', content: 'again', createdAt: at },
+            { id: randomId(), role: 'assistant', content: '', toolCalls: [{ id: call, name: 'xdmod__usage_chart', arguments: '{}' }], createdAt: at },
+            { id: randomId(), role: 'tool', toolCallId: call, content: 'usage', chart: { ...chart, instance: INSTANCE } as unknown as ChartPayload, createdAt: at },
+            { id: answer, role: 'assistant', content: 'Here it is.', createdAt: at },
+          );
+        }
+      });
+      await page.goto(`${url}#${encodeURIComponent(conversation.id)}`);
+      await page.reload();
+      await entry(page, mids[2] ?? '').waitFor();
+      const names = (await entries(page)).map((e) => e.text);
+      check('charts: same-name charts across turns get "· chart N", others keep their name', JSON.stringify(names) === JSON.stringify([`${lineView.title} · chart 1`, chartView(TOTAL_CHART).title, `${lineView.title} · chart 2`]), JSON.stringify(names));
+      await showChart(page, mids[2] ?? '');
+      check('charts: the pane is titled with the numbered name', ((await page.locator('.pane-bar h2').textContent()) ?? '').trim() === `${lineView.title} · chart 2`);
     });
 
     await section('charts: a live chart keeps its state as the answer arrives', async () => {
@@ -1581,25 +1689,40 @@ async function charts(browser: Browser): Promise<void> {
       // The answer's first token comes well after the chart, so the chart is first shown under the tool call.
       h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'The live bars are below.', delayMs: 4000, hang: true });
       await ask(page, 'live bars');
-      const chart = page.locator('oa-chart');
+      const chart = page.locator('.pane oa-chart');
       await chart.locator('svg.oa-plot').waitFor();
-      check('charts: a live chart shows before the answer starts', (await page.locator('.msg-assistant', { hasText: 'The live bars are below' }).count()) === 0);
+      check('charts: a live chart opens the pane before the answer starts', (await page.locator('.msg-assistant', { hasText: 'The live bars are below' }).count()) === 0);
       await chart.locator('button[data-view="table"]').click();
       await chart.locator('.chart-table table').waitFor();
-      await chart.locator('[data-act="larger"]').click();
-      await page.locator('dialog.chart-dialog[open]').waitFor();
-      await shadow(page, '(r) => { window.__liveChart = r.querySelector("oa-chart"); return true; }');
+      await page.locator('.chart-entry').focus();
+      await shadow(page, '(r) => { window.__liveChart = r.querySelector(".pane oa-chart"); window.__liveEntry = r.querySelector(".chart-entry"); return true; }');
       const before = await focused(page);
       await answerShown(page, 'The live bars are below');
       await page.waitForTimeout(300);
-      const after = await shadow<{ same: boolean; count: number; open: boolean; table: string | null }>(page, '(r) => { const el = r.querySelector("oa-chart"); return { same: el === window.__liveChart && el.isConnected, count: r.querySelectorAll("oa-chart").length, open: !!el && !!el.querySelector("dialog.chart-dialog[open]"), table: el ? el.querySelector("button[data-view=\'table\']").getAttribute("aria-pressed") : null }; }');
+      const after = await shadow<{ same: boolean; entry: boolean; count: number; table: string | null }>(page, '(r) => { const el = r.querySelector(".pane oa-chart"); const e = r.querySelector(".chart-entry"); return { same: el === window.__liveChart && el.isConnected, entry: e === window.__liveEntry && e.isConnected, count: r.querySelectorAll("oa-chart").length, table: el ? el.querySelector("button[data-view=\'table\']").getAttribute("aria-pressed") : null }; }');
       const now = await focused(page);
-      check('charts: the chart is not re-created when the answer arrives', after.same && after.count === 1, JSON.stringify(after));
-      check('charts: an open Larger dialog and the Table view stay open', after.open && after.table === 'true', JSON.stringify(after));
-      check('charts: keyboard focus stays where it was', !!before && before.tag !== 'body' && JSON.stringify(now) === JSON.stringify(before), `${JSON.stringify(before)} -> ${JSON.stringify(now)}`);
-      await page.keyboard.press('Escape');
+      check('charts: the pane\'s chart is not re-created when the answer arrives', after.same && after.count === 1, JSON.stringify(after));
+      check('charts: the entry moves into the answer that arrived', !after.entry && (await entries(page))[0]?.mid === (await page.locator('.msg-assistant', { hasText: 'The live bars are below' }).getAttribute('data-mid')), JSON.stringify(await entries(page)));
+      check('charts: the Table view stays chosen', after.table === 'true', JSON.stringify(after));
+      check('charts: keyboard focus follows the entry', !!before && before.tag === 'button' && before.cls.includes('chart-entry') && JSON.stringify(now) === JSON.stringify(before), `${JSON.stringify(before)} -> ${JSON.stringify(now)}`);
       await page.locator('.stop').click();
       await idle(page);
+    });
+
+    await section('charts: try again', async () => {
+      const retry = page.locator('[data-act="retry"]');
+      if ((await retry.count()) === 0) {
+        check('charts: try again is offered after a chart answer', false);
+        return;
+      }
+      const old = await paneCall(page);
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { text: 'Tried again, as lines.' });
+      await retry.click();
+      await page.locator('.msg-assistant', { hasText: 'Tried again, as lines.' }).waitFor();
+      await idle(page);
+      await page.locator('.pane oa-chart g.oa-line').first().waitFor();
+      const shown = await entries(page);
+      check('charts: the new answer\'s chart takes the old one\'s place in the pane, with one entry', (await paneCall(page)) !== old && shown.length === 1 && shown[0]?.call === (await paneCall(page)) && shown[0]?.expanded === 'true', `${old} -> ${await paneCall(page)} ${JSON.stringify(shown)}`);
     });
 
     await section('charts: shared fixtures', async () => {
@@ -1631,38 +1754,60 @@ async function charts(browser: Browser): Promise<void> {
       await page.goto(`${url}#${encodeURIComponent(conversation.id)}`);
       await page.reload();
       await page.locator('.msg-assistant', { hasText: chartFixtures.at(-1)?.name ?? '' }).waitFor();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(300);
       const broken: string[] = [];
       for (const f of chartFixtures) {
         const chart = parsePayload(f.expected);
-        const out = await drawn(page, answers.get(f.name) ?? '');
+        const mid = answers.get(f.name) ?? '';
         if (!chart) {
           broken.push(`${f.name}: does not parse`);
           continue;
         }
         // A single value opens no chart; the text answer stands.
         if (!isChartWorthy(chart)) {
-          if (out.found) broken.push(`${f.name}: drew a chart for a single value`);
+          if ((await entry(page, mid).count()) > 0) broken.push(`${f.name}: offered a chart for a single value`);
           continue;
         }
+        if ((await entry(page, mid).count()) === 0) {
+          broken.push(`${f.name}: no chart entry`);
+          continue;
+        }
+        await showChart(page, mid);
+        const out = await drawn(page);
         if (!out.found) {
-          broken.push(`${f.name}: no chart`);
+          broken.push(`${f.name}: no chart in the pane`);
           continue;
         }
         broken.push(...chartRules(chart, chartView(f.expected), out).map((rule) => `${f.name}: ${rule}`));
       }
-      check(`charts: every shared fixture renders by the rules (${chartFixtures.length} fixtures)`, broken.length === 0, broken.slice(0, 6).join(' ;; '));
+      check(`charts: every shared fixture renders in the pane by the rules (${chartFixtures.length} fixtures)`, broken.length === 0, broken.slice(0, 6).join(' ;; '));
       check('charts: no console errors drawing the fixtures', state.errors.length === 0, state.errors.slice(0, 3).join(' | '));
     });
 
     await section('charts: narrow', async () => {
       const narrow = await openHere(`${url}#${encodeURIComponent(lineConversation)}`, { viewport: { width: 420, height: 800 } });
-      await narrow.page.locator(`[data-chart-for="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
-      const fit = await drawn(narrow.page, lineMid);
-      const sideways = await narrow.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
-      const column = await shadow<{ scroll: number; client: number }>(narrow.page, '(r) => { const c = r.querySelector(".column"); return { scroll: c.scrollWidth, client: c.clientWidth }; }');
-      check('charts: narrow, the chart fits its answer with no sideways scroll', !sideways && fit.boxRight <= fit.articleRight + 1 && column.scroll <= column.client && fit.width > 250, `${fit.boxRight} vs ${fit.articleRight}, column ${JSON.stringify(column)}`);
-      await axe(narrow.page, 'narrow, a line chart');
+      const p = narrow.page;
+      await entry(p, lineMid).waitFor();
+      await entry(p, lineMid).click();
+      await p.locator('.pane oa-chart svg.oa-plot').waitFor();
+      const fit = await drawn(p);
+      const sideways = await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      const body = await shadow<{ scroll: number; client: number }>(p, '(r) => { const c = r.querySelector(".pane-body"); return { scroll: c.scrollWidth, client: c.clientWidth }; }');
+      check('charts: narrow, the chart opens as the sheet over the thread', !(await p.locator('ood-agent-thread').isVisible()) && (await p.locator('.pane').isVisible()));
+      check('charts: narrow, the chart fits the sheet with no sideways scroll', !sideways && fit.boxRight <= fit.articleRight + 1 && body.scroll <= body.client && fit.width > 250, `${fit.boxRight} vs ${fit.articleRight}, body ${JSON.stringify(body)}`);
+      await axe(p, 'narrow, a line chart in the sheet');
+      await shot(p, '5-narrow-sheet-420');
+      await p.keyboard.press('Escape');
+      await p.waitForTimeout(100);
+      check('charts: narrow, Escape closes the sheet and focus goes back to the entry', (await p.locator('.pane').count()) === 0 && (await focused(p))?.text === lineView.title, JSON.stringify(await focused(p)));
+      // A live chart does not raise the sheet over the answer being written.
+      await p.locator('.new').click();
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'Narrow bars.' });
+      await ask(p, 'narrow bars');
+      await p.locator('.msg-assistant', { hasText: 'Narrow bars.' }).waitFor();
+      await idle(p);
+      const shown = await entries(p);
+      check('charts: narrow, a live chart leaves the sheet down and offers its entry', (await p.locator('.pane').count()) === 0 && shown.length === 1 && shown[0]?.expanded === 'false' && (await p.locator('textarea').isVisible()), JSON.stringify(shown));
       check('charts: narrow, no console errors', narrow.state.errors.length === 0, narrow.state.errors.join(' | '));
     });
 
@@ -1673,14 +1818,21 @@ async function charts(browser: Browser): Promise<void> {
       check('charts: the widget fetches no chart module before it shows a chart', (await chartModuleLoads(w)) === 0 && !(await chartDefined(w)), `${await chartModuleLoads(w)} loads`);
       await w.locator('.list-toggle').click();
       await w.locator('.row', { hasText: 'jobs by resource' }).locator('.row-open').click();
-      await w.locator(`[data-chart-for="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      await entry(w, barsMid).waitFor();
+      check('charts: the widget does not open a stored chart by itself', (await w.locator('.pane').count()) === 0);
+      await entry(w, barsMid).click();
+      await w.locator('.pane oa-chart svg.oa-plot').waitFor();
       check('charts: the widget fetches the chart module once it shows a chart', (await chartModuleLoads(w)) === 1, `${await chartModuleLoads(w)} loads`);
-      const fit = await drawn(w, barsMid);
+      const fit = await drawn(w);
       const panel = await w.locator('.panel').evaluate((el) => el.getBoundingClientRect().right);
-      const thread = await shadow<{ scroll: number; client: number }>(w, '(r) => { const t = r.querySelector("ood-agent-thread"); return { scroll: t.scrollWidth, client: t.clientWidth }; }');
-      check('charts: the widget shows the chart inside its panel, with no sideways scroll', fit.found && fit.boxRight <= panel && fit.boxRight <= fit.articleRight + 1 && thread.scroll <= thread.client, `${fit.boxRight} vs panel ${panel}, ${JSON.stringify(thread)}`);
-      check('charts: the widget offers CSV but not PNG, which the host page\'s CSP decides', (await w.locator(`[data-chart-for="${barsMid}"] [data-act="csv"]`).count()) === 1 && (await w.locator(`[data-chart-for="${barsMid}"] [data-act="png"]`).count()) === 0);
-      await axe(w, 'widget with a chart');
+      const body = await shadow<{ scroll: number; client: number }>(w, '(r) => { const t = r.querySelector(".pane-body"); return { scroll: t.scrollWidth, client: t.clientWidth }; }');
+      check('charts: the widget shows the chart as the sheet inside its panel, with no sideways scroll', fit.found && !(await w.locator('ood-agent-thread').isVisible()) && fit.boxRight <= panel && fit.boxRight <= fit.articleRight + 1 && body.scroll <= body.client, `${fit.boxRight} vs panel ${panel}, ${JSON.stringify(body)}`);
+      check('charts: the widget offers CSV but not PNG, which the host page\'s CSP decides', (await w.locator('.pane [data-act="csv"]').count()) === 1 && (await w.locator('.pane [data-act="png"]').count()) === 0);
+      await axe(w, 'widget with a chart in the sheet');
+      await shot(w, '6-widget');
+      await w.locator('.pane-close').click();
+      await w.waitForTimeout(100);
+      check('charts: widget, the X closes the sheet and focus goes back to the entry', (await w.locator('.pane').count()) === 0 && (await focused(w))?.text === barView.title, JSON.stringify(await focused(w)));
       check('charts: widget, no console errors or CSP violations', widgetPage.state.errors.length === 0, widgetPage.state.errors.join(' | '));
     });
   } finally {

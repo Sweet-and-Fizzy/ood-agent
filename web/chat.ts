@@ -2,6 +2,7 @@
 // the stylesheet and all state; the inner elements render into this shadow
 // root, so ids, focus and the stylesheet live in a single scope.
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
+import { keyed } from 'lit/directives/keyed.js';
 import styles from './chat.css';
 import { APP_URL, ApiError, api, newId, type Filing, type Rating, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
 import type { AgentComposer } from './composer.js';
@@ -11,10 +12,9 @@ import './conversations.js';
 import { icon } from './icons.js';
 import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
-import type { AgentThread } from './thread.js';
-import './thread.js';
+import { loadChart, type AgentThread } from './thread.js';
 import { setToolResults } from './markdown.js';
-import { argText, chartFrom, itemsFrom, type Item, type PaneItem } from './view.js';
+import { argText, chartFrom, chartLabels, itemsFrom, turnCharts, type ChartShown, type Item, type PaneItem } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
 // OOD serves every app under /pun/; the Dashboard is the system app beside this one.
@@ -842,6 +842,7 @@ export class AgentChat extends LitElement {
         if (tool && chart) {
           tool.chart = chart;
           this.touch();
+          this.chartArrived(tool.id);
         }
         break;
       }
@@ -997,6 +998,8 @@ export class AgentChat extends LitElement {
   // that opened it when it closes.
   private async openPane(item: PaneItem): Promise<void> {
     if (this.pane?.key === item.key) {
+      // Its own entry closed it, so focus goes back there even if it opened by itself.
+      if (this.pane.kind === 'chart') this.pane = { ...this.pane, auto: false };
       void this.closePane();
       return;
     }
@@ -1009,6 +1012,50 @@ export class AgentChat extends LitElement {
     this.say('');
     await this.updateComplete;
     this.say(t('pane_opened', { title: item.title }));
+  }
+
+  /** The charts the pane has opened by itself, each once. */
+  private readonly chartsShown = new Set<string>();
+
+  /**
+   * A chart just arrived in the live answer. The pane opens on it by itself,
+   * once per chart, as ACCESS's chart panel does, when the pane is closed or
+   * shows another chart (a newer chart replaces an older one, chosen or not).
+   * It does not take the pane from a code block, table or tool call the
+   * reader opened, and it does not open as the sheet over the thread, on a
+   * narrow page or in the widget, where it would hide the answer being
+   * written and the message box: there the chart's entry opens it. Focus
+   * stays where it is.
+   */
+  private chartArrived(call: string): void {
+    if (this.chartsShown.has(call)) return;
+    this.chartsShown.add(call);
+    if (this.pane && this.pane.kind !== 'chart') return;
+    if (this.sheetOnly) return;
+    const key = `chart:${call}`;
+    if (this.pane?.key === key) return;
+    this.pane = { key, kind: 'chart', title: '', call, auto: true };
+    loadChart();
+    this.say('');
+    void this.updateComplete.then(() => {
+      const shown = this.paneChart(call);
+      if (shown) this.say(t('pane_opened', { title: shown.label }));
+    });
+  }
+
+  /** True where the pane can only be a sheet over the thread: in the widget, or on a page 56rem wide or less. */
+  private get sheetOnly(): boolean {
+    const panel = this.find<HTMLElement>('.panel');
+    if (this.widget || !panel) return true;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    return panel.getBoundingClientRect().width / rem <= 56;
+  }
+
+  /** The chart a turn shows for this call, with its name, or undefined when no turn shows it. */
+  private paneChart(call: string): { shown: ChartShown; label: string } | undefined {
+    const charts = [...turnCharts(this.items).values()];
+    const shown = charts.find((c) => c.toolCallId === call);
+    return shown ? { shown, label: chartLabels(charts).get(call) ?? shown.chart.measure.label } : undefined;
   }
 
   /** True while the pane is a sheet over the thread and the composer. */
@@ -1027,9 +1074,14 @@ export class AgentChat extends LitElement {
 
   private async closePane(): Promise<void> {
     const key = this.pane?.key;
+    // A chart that opened by itself was opened by no control.
+    const auto = this.pane?.kind === 'chart' && this.pane.auto === true;
     this.pane = null;
     await this.updateComplete;
-    if (key) (this.thread?.opener(key) ?? this.composer)?.focus();
+    if (!key) return;
+    const opener = auto ? null : this.thread?.opener(key);
+    if (opener) opener.focus();
+    else this.composer?.focusInput();
   }
 
   private async copyPane(): Promise<void> {
@@ -1041,6 +1093,12 @@ export class AgentChat extends LitElement {
   private paneBody(pane: PaneItem) {
     if (pane.kind === 'code') return html`<pre class="pane-code" tabindex="0" role="group" aria-label=${t('code')}>${pane.text}</pre>`;
     if (pane.kind === 'table') return html`<div class="table-wrap" tabindex="0" role="group" aria-label=${t('table')}>${pane.table}</div>`;
+    if (pane.kind === 'chart') {
+      const found = this.paneChart(pane.call);
+      if (!found) return nothing;
+      // Keyed by the call, so another chart starts in its own Chart view.
+      return keyed(pane.call, html`<oa-chart data-call=${pane.call} .chart=${found.shown.chart} .instance=${found.shown.instance} .label=${found.label} .scheme=${this.scheme} .png=${!this.widget}></oa-chart>`);
+    }
     const tool = this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])).find((view) => view.id === pane.id);
     if (!tool) return nothing;
     // Arguments still arriving are not yet JSON, and are shown as they are.
@@ -1068,7 +1126,7 @@ export class AgentChat extends LitElement {
     return html`
       <section class="pane" ?data-wide=${this.paneWide} tabindex="-1" aria-labelledby="oa-pane-title">
         <div class="pane-bar">
-          <h2 id="oa-pane-title">${pane.title}</h2>
+          <h2 id="oa-pane-title">${pane.kind === 'chart' ? (this.paneChart(pane.call)?.label ?? '') : pane.title}</h2>
           ${pane.kind === 'code' ? html`
             <button type="button" class="btn ghost icon-btn" aria-label=${t('copy_code')} title=${t('copy_code')} @click=${this.copyPane}>${icon('copy')}</button>` : nothing}
           <button type="button" class="btn ghost icon-btn pane-width" aria-label=${t('pane_wider')} title=${t('pane_wider')} aria-pressed=${String(this.paneWide)}
@@ -1161,6 +1219,8 @@ export class AgentChat extends LitElement {
   protected override willUpdate(changed: PropertyValues<this>): void {
     super.willUpdate(changed);
     setToolResults(this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])));
+    // A chart whose answer was taken back, as by Try again, leaves the pane.
+    if (this.pane?.kind === 'chart' && !this.paneChart(this.pane.call)) this.pane = null;
     if (this.widget && this.config && (changed.has('widgetOpen') || changed.has('currentId'))) writeWidgetState({ open: this.widgetOpen, id: this.currentId });
   }
 
