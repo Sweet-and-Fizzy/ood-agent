@@ -274,6 +274,8 @@ code, pre {
 
 .main {
   display: grid;
+  /* One column no wider than the frame, so a long title cannot widen the bar. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-column: 2;
   min-width: 0;
