@@ -37,9 +37,14 @@ export function contrast(a: Rgb, b: Rgb): number {
 const mix = (a: Rgb, b: Rgb, amount: number): Rgb => a.map((channel, i) => Math.round(channel + ((b[i] ?? 0) - channel) * amount)) as Rgb;
 export const css = ([r, g, b]: Rgb): string => `rgb(${r} ${g} ${b})`;
 
-// Black or white, whichever reads better on the fill.
+// White when it reaches 4.5:1 on the fill, otherwise whichever of black or
+// white reads better. On a mid blue such as Bootstrap 3's #337ab7 the two
+// ratios are within a hair of each other and black wins on the number,
+// but white is what reads as intended there.
 export function onFill(fill: Rgb): string {
-  return contrast(fill, [255, 255, 255]) >= contrast(fill, [0, 0, 0]) ? '#fff' : '#000';
+  const white = contrast(fill, [255, 255, 255]);
+  if (white >= 4.5) return '#fff';
+  return white >= contrast(fill, [0, 0, 0]) ? '#fff' : '#000';
 }
 
 // color if it has `ratio` against every background, otherwise color moved

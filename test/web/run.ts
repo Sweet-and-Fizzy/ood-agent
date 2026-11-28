@@ -1039,7 +1039,12 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
     check('widget: the site\'s ui.theme accent wins over Bootstrap\'s', (await style(page, '.launcher', 'backgroundColor')) === 'rgb(11, 110, 79)');
     await shadow(page, '(r) => r.querySelector(".oa").style.removeProperty("--theme-accent")');
     check('widget: with no ui.theme accent it wears the page\'s Bootstrap primary', (await style(page, '.launcher', 'backgroundColor')) === 'rgb(111, 66, 193)');
+    // Bootstrap 3's primary: black scores a hair above white on it, but white reads as intended.
+    await shadow(page, '(r) => r.querySelector(".oa").style.setProperty("--theme-accent", "#337ab7")');
+    await page.evaluate(() => (document.querySelector('ood-agent-chat') as unknown as { applyTheme(): void }).applyTheme());
+    check('widget: the button\'s icon is white on a mid blue where white reaches 4.5:1', (await style(page, '.launcher', 'color')) === 'rgb(255, 255, 255)');
     await shadow(page, '(r) => r.querySelector(".oa").style.setProperty("--theme-accent", "#0b6e4f")');
+    await page.evaluate(() => (document.querySelector('ood-agent-chat') as unknown as { applyTheme(): void }).applyTheme());
     check('widget: the page\'s Bootstrap font is inherited', (await style(page, '.oa', 'fontFamily')).startsWith('Georgia'));
     await launcher.click();
     await page.locator('.panel').waitFor();

@@ -328,7 +328,7 @@ export class AgentThread extends LitElement {
           <dt>${t('approval_tool')}</dt><dd><code>${meta.tool ?? ''}</code></dd>
           ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${key}</dt><dd>${revealed(value)}</dd>`)}
         </dl>
-        <p class="hint">${t('approval_nothing_yet')}${expires ? html` ${t('approval_expires', { time: expires })}.` : nothing}</p>
+        <p class="approval-hint">${t('approval_nothing_yet')}${expires ? html` ${t('approval_expires', { time: expires })}.` : nothing}</p>
         ${decided === undefined ? html`
           <div class="approval-actions">
             <button type="button" class="btn" data-answer="reject" @click=${() => decide(false)}>${t('reject')}</button>
