@@ -1,12 +1,15 @@
 // A stdio transport for ood-api's helper. Unlike the SDK's, it starts the
 // child in its own process group, so a signal meant for the agent does not
-// reach a write in flight, and closing it only ends the child's input.
+// reach a write in flight, and closing it only ends the child's input. A
+// token, when given, goes to the child on an inherited pipe at descriptor 3,
+// since a child's arguments and environment stay readable from /proc.
 import { spawn, type ChildProcess } from 'node:child_process';
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
-import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
-import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import type { Writable } from 'node:stream';
+import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
+/** How long a closed child has to exit on its own before it is killed. */
+export const CLOSE_GRACE_MS = 5000;
 
 export class ChildTransport implements Transport {
   onclose?: () => void;
@@ -16,24 +19,43 @@ export class ChildTransport implements Transport {
   private child?: ChildProcess;
   private readonly buffer = new ReadBuffer({ maxBufferSize: MAX_MESSAGE_BYTES });
   private exited = false;
+  /** Held only until it is written to the child; never a plain property, so inspect and JSON cannot show it. */
+  #token?: string;
 
   constructor(
     private readonly command: string,
+    private readonly args: string[],
     private readonly env: NodeJS.ProcessEnv,
     /** Where the child's standard error goes; ood-api writes its audit records there. */
     private readonly stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
-  ) {}
+    token?: string,
+  ) {
+    this.#token = token;
+  }
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.command, [], {
+      const token = this.#token;
+      const child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
         env: this.env,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
         detached: true,
       });
       this.child = child;
-      child.once('spawn', () => resolve());
+      // A helper that exits before reading its token (a bad config, a refused
+      // token) breaks this pipe; that must not become an unhandled error. The
+      // start then fails as any other does, when the child closes.
+      const tokenPipe = token === undefined ? undefined : (child.stdio[3] as Writable | null | undefined);
+      tokenPipe?.on('error', (error: NodeJS.ErrnoException) => {
+        process.stderr.write(`ood-agent: the tool helper's token pipe failed (${error.code ?? 'error'})\n`);
+      });
+      child.once('spawn', () => {
+        tokenPipe?.end(`${token}\n`);
+        this.#token = undefined;
+        resolve();
+      });
       child.once('error', (error) => {
+        this.#token = undefined;
         if (this.exited) return;
         this.exited = true;
         reject(error);
@@ -71,9 +93,14 @@ export class ChildTransport implements Transport {
     });
   }
 
-  /** Ends the child's input; the helper exits once its current call returns. */
+  /**
+   * Ends the child's input; the helper exits once its current call returns.
+   * One still running after CLOSE_GRACE_MS, which ignored the end of its
+   * input, is killed with its process group, so it cannot keep a token.
+   */
   async close(): Promise<void> {
     this.child?.stdin?.end();
+    setTimeout(() => this.kill(), CLOSE_GRACE_MS).unref();
   }
 
   /** Stops the child and its process group. Only for a child with no write in flight. */
@@ -85,6 +112,11 @@ export class ChildTransport implements Transport {
     } catch {
       this.child?.kill('SIGKILL');
     }
+  }
+
+  /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
+  toJSON(): Record<string, never> {
+    return {};
   }
 
   get pid(): number | undefined {

@@ -2,13 +2,15 @@
 // Mounted under PASSENGER_BASE_URI. Every request that changes something
 // must come from a page on the portal's own origin, with a JSON body.
 import { readFileSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import type { IncomingMessage, RequestListener, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
-import { Refusal, readRunInput, regenerateRefusal, type Runner } from '../agent/run.js';
-import type { Settings } from '../settings.js';
+import { Refusal, readRunInput, regenerateRefusal, type Runner, type StartServer } from '../agent/run.js';
+import { checkToken, type Connections } from '../connect.js';
+import type { Settings, ToolServer } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
@@ -31,9 +33,11 @@ export const CSP = [
 const HEARTBEAT_MS = 15_000;
 const MAX_BODY_BYTES = 256 * 1024;
 const PROBE_TTL_MS = 60_000;
+/** xdmod-mcp takes a token of printable ASCII without spaces, at most this long. */
+const MAX_TOKEN_BYTES = 4096;
 
 export type AppState =
-  | { enabled: true; settings: Settings; store: Store; runner: Runner; probe: () => Promise<ToolChild> }
+  | { enabled: true; settings: Settings; store: Store; runner: Runner; connections: Connections; probe: StartServer }
   | { enabled: false; reason: string };
 
 export interface AppOptions {
@@ -43,6 +47,8 @@ export interface AppOptions {
   publicDir: string;
   state: AppState;
   heartbeatMs?: number;
+  /** The Unix user an XDMoD token must belong to; the process's own by default. */
+  username?: string;
 }
 
 class HttpError extends Error {
@@ -150,6 +156,24 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+/** The one server the site gave a `connect` section, if any. */
+function connectServer(settings: Settings): (ToolServer & { connect: NonNullable<ToolServer['connect']> }) | undefined {
+  return Object.values(settings.servers).find((s): s is ToolServer & { connect: NonNullable<ToolServer['connect']> } => s.connect !== undefined);
+}
+
+/** A connect body's token, trimmed, or the reason it is refused. The reason never quotes the token. */
+function readToken(body: unknown): { token: string; acceptWarning: boolean } | { error: string } {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'the body must be an object' };
+  const { token, accept_warning: acceptWarning } = body as { token?: unknown; accept_warning?: unknown };
+  if (typeof token !== 'string') return { error: 'token must be text' };
+  if (acceptWarning !== undefined && typeof acceptWarning !== 'boolean') return { error: 'accept_warning must be true or false' };
+  const trimmed = token.trim();
+  if (trimmed === '') return { error: 'Paste your XDMoD API token.' };
+  if (Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES) return { error: `That is longer than an XDMoD API token, which is at most ${MAX_TOKEN_BYTES} characters.` };
+  if (/[^\x21-\x7e]/.test(trimmed)) return { error: 'That is not an XDMoD API token: a token has no spaces or special characters.' };
+  return { token: trimmed, acceptWarning: acceptWarning === true };
+}
+
 function page(name: string): string {
   return `<!doctype html>
 <html lang="en">
@@ -190,7 +214,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const result = (async () => {
       let child: ToolChild | undefined;
       try {
-        child = await state.probe();
+        child = await state.probe('');
         return (await child.listTools(state.settings.limits.read_seconds * 1000)).length > 0;
       } catch {
         return false;
@@ -208,6 +232,7 @@ export function createApp(options: AppOptions): RequestListener & {
       return { enabled: false, name: 'Assistant', notice: 'The assistant is not available at this site.', welcome: '', starters: [], theme: {}, toolsAvailable: false };
     }
     const ui = state.settings.ui;
+    const connecting = connectServer(state.settings);
     return {
       enabled: true,
       name: ui.name,
@@ -218,6 +243,7 @@ export function createApp(options: AppOptions): RequestListener & {
       ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
       ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
+      ...(connecting ? { connect: { display: connecting.display, url: connecting.connect.url, connected: state.connections.connected(connecting.connect.kind) } } : {}),
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
   };
@@ -295,6 +321,37 @@ export function createApp(options: AppOptions): RequestListener & {
     }
   };
 
+  // The user's XDMoD token: checked, then held only in Connections. No answer
+  // and no log line carries it, only whether one is connected.
+  const connect = async (state: Extract<AppState, { enabled: true }>, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    const server = connectServer(state.settings);
+    if (!server) throw new HttpError(404, 'Not Found');
+    const kind = server.connect.kind;
+    if (method === 'GET') {
+      return send(res, 200, { available: true, connected: state.connections.connected(kind), url: server.connect.url, display: server.display });
+    }
+    if (method === 'DELETE') {
+      state.connections.clear(kind);
+      return send(res, 204);
+    }
+    if (method !== 'PUT') throw new HttpError(405, 'method not allowed');
+    const input = readToken(await readJson(req));
+    if ('error' in input) return send(res, 400, { error: input.error });
+    // A disconnect, or another token, while this one is checked wins over it.
+    const generation = state.connections.generation(kind);
+    const result = await checkToken(server, input.token, options.username ?? userInfo().username, state.settings.limits.read_seconds * 1000);
+    if (result.status !== 'ok') process.stderr.write(`ood-agent: ${kind} token check ${result.status}: ${result.message}\n`);
+    if (result.status === 'error') return send(res, 400, { error: result.message });
+    if (result.status === 'warning' && !input.acceptWarning) return send(res, 409, { warning: result.message });
+    if (!state.connections.setIf(kind, input.token, generation)) {
+      return send(res, 409, {
+        error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
+        connected: state.connections.connected(kind),
+      });
+    }
+    return send(res, 200, { connected: true });
+  };
+
   const api = async (path: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
     checkSite(req, method !== 'GET' && method !== 'HEAD');
@@ -303,6 +360,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
     const parts = path.split('/');
+    if (path === 'connect/xdmod') return connect(state, method, req, res);
     if (parts[0] !== 'threads') throw new HttpError(404, 'Not Found');
 
     if (parts.length === 1) {

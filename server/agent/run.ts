@@ -3,8 +3,8 @@
 // checked, claimed and sent once, and the model is called until it answers,
 // proposes writes that need approval, or reaches a limit.
 import type { Interrupt } from '@ag-ui/core';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import type { Tool } from '@modelcontextprotocol/client';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 import {
   advance,
   newTurn,
@@ -15,6 +15,7 @@ import {
   type ToolCall,
   titleFrom,
 } from '../../shared/conversation.js';
+import type { ConnectionKind, Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings } from '../settings.js';
@@ -75,8 +76,11 @@ export interface Admitted {
   release: () => void;
 }
 
-/** Starts a tool helper; `env` is added to the agent's own environment. */
-export type StartChild = (env?: Record<string, string>) => Promise<ToolChild>;
+/**
+ * Starts the named tool server's child: `''` is ood-api, any other name one
+ * of the site's `servers`. `env` holds the run's own variables, such as TZ.
+ */
+export type StartServer = (name: string, env?: Record<string, string>) => Promise<ToolChild>;
 
 const MAX_MESSAGE_CHARS = 32_000;
 const RUN_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -198,18 +202,19 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
   const { reads: after, more: afterMore, instructions } = readsBefore(c, record);
+  const name = displayName(record.name);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
     toolCallId: record.id,
     message: mayHaveRun
-      ? `${displayName(record.name)}: the same change was sent earlier and may have gone through. Approve it again?`
-      : `${displayName(record.name)}: approve this change?`,
+      ? `${name}: the same change was sent earlier and may have gone through. Approve it again?`
+      : `${name}: approve this change?`,
     responseSchema: RESPONSE_SCHEMA,
     expiresAt: record.expiresAt,
     metadata: {
       tool: record.name,
-      title: displayName(record.name),
+      title: name,
       arguments: record.arguments,
       destructive: record.destructive,
       mayHaveRun,
@@ -314,68 +319,248 @@ export function regenerateRefusal(c: Conversation): string | undefined {
   return undefined;
 }
 
-/** The tools of one run, and the helper process that serves them. */
-class RunTools {
-  child: ToolChild | undefined;
+type Validator = (input: unknown) => { valid: boolean; errorMessage?: string };
+
+/** One offered tool: the server that serves it and the name that server knows it by. */
+interface Offered {
+  server: string;
+  tool: Tool;
+  remote: string;
+}
+
+/** The name a server's tool is offered under: its own for ood-api (`''`), `<server>__<tool>` for any other. */
+function offeredName(server: string, remote: string): string {
+  return server === '' ? remote : `${server}__${remote}`;
+}
+
+/** A tool server's connection changed during the turn, so the turn no longer uses that server. */
+export class ConnectionChanged extends Error {
+  constructor(display: string) {
+    super(`the user's ${display} connection changed during this answer, so ${display}'s tools cannot be used for the rest of it. Tell the user to send their message again.`);
+  }
+}
+
+/** The connections a run's servers take a token from, so a change reaches the run. */
+export interface RunConnections {
+  connections: Pick<Connections, 'generation' | 'onChange'>;
+  /** The connection a server's child is given a token from, if it has one. */
+  of: (server: string) => { kind: ConnectionKind; display: string } | undefined;
+}
+
+const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
+/** The most tools an extra server may offer in one run; the rest are left out. */
+export const MAX_SERVER_TOOLS = 64;
+/** The most JSON, in bytes, an extra server's offered tools may come to, so its listing cannot fill the model's window. */
+export const MAX_SERVER_LISTING_BYTES = 64 * 1024;
+/** The longest tool name the model endpoints the agent works with take. */
+const MAX_TOOL_NAME = 64;
+
+/**
+ * Why an extra server's tool cannot be offered, if it cannot. The name is
+ * the server's to choose, so it is named in the reason only once it is
+ * known to be plain.
+ */
+function refusedName(server: string, remote: string, seen: Set<string>): string | undefined {
+  if (!TOOL_NAME.test(remote)) return 'its name has characters other than letters, digits, _ and -';
+  const name = offeredName(server, remote);
+  if (name.length > MAX_TOOL_NAME) return `its name ${name.slice(0, MAX_TOOL_NAME)}... is longer than ${MAX_TOOL_NAME} characters`;
+  if (seen.has(remote)) return `the server lists ${remote} more than once`;
+  return undefined;
+}
+
+/**
+ * The tools of one run, and the child processes that serve them, one per
+ * tool server. A server that cannot start or list its tools is left out of
+ * the run; the others carry on.
+ */
+export class RunTools {
   tools: Tool[] = [];
-  available = false;
-  private readonly validators = new Map<string, (input: unknown) => { valid: boolean; errorMessage?: string }>();
+  private readonly offered = new Map<string, Offered>();
+  private readonly children = new Map<string, ToolChild>();
+  private readonly up = new Set<string>();
+  private readonly validators = new Map<string, Validator>();
   private readonly ajv = new AjvJsonSchemaValidator();
+  /** Each connecting server's connection generation when the turn started. */
+  private readonly generations = new Map<string, number>();
+  /** Connecting servers whose connection changed during the turn. */
+  private readonly changed = new Set<string>();
+  private unsubscribe?: () => void;
 
   constructor(
-    private readonly start: StartChild,
-    /** Added to each helper's environment, such as the user's TZ. */
+    private readonly start: StartServer,
+    private readonly servers: string[],
+    /** Given to each child, such as the user's TZ. */
     private readonly env: Record<string, string>,
     private readonly listTimeoutMs: number,
-  ) {}
-
-  async open(): Promise<void> {
-    try {
-      this.child = await this.start(this.env);
-      this.tools = await this.child.listTools(this.listTimeoutMs);
-      this.available = this.tools.length > 0;
-    } catch (error) {
-      process.stderr.write(`ood-agent: the tool helper could not start (${(error as Error).message})\n`);
-      this.discard();
-      this.available = false;
+    private readonly connect?: RunConnections,
+  ) {
+    for (const server of servers) {
+      const connection = connect?.of(server);
+      if (connection) this.generations.set(server, connect!.connections.generation(connection.kind));
     }
   }
 
-  /** A child with nothing in flight, starting a new one if the current one is busy or gone. */
-  async idle(): Promise<ToolChild> {
-    if (this.child && !this.child.busyWithWrite) return this.child;
-    this.child?.close();
-    this.child = await this.start(this.env);
-    return this.child;
+  /** Starts every server's child and lists its tools, all at once. */
+  async open(): Promise<void> {
+    // A disconnect or a new token stops the children given the old one at
+    // once, and the rest of the turn does without that server.
+    this.unsubscribe ??= this.connect?.connections.onChange((kind) => {
+      for (const server of this.servers) {
+        if (this.connect?.of(server)?.kind !== kind) continue;
+        this.changed.add(server);
+        this.discard(server);
+      }
+    });
+    const listed = await Promise.allSettled(this.servers.map((server) => this.openOne(server)));
+    // Offered in the order the servers are listed, ood-api first.
+    listed.forEach((result, index) => {
+      const server = this.servers[index]!;
+      if (result.status === 'rejected') {
+        process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
+        this.discard(server);
+        return;
+      }
+      if (result.value.length === 0) return;
+      const seen = new Set<string>();
+      let count = 0;
+      let bytes = 0;
+      for (const tool of result.value) {
+        let refused = server === '' ? undefined : refusedName(server, tool.name, seen);
+        seen.add(tool.name);
+        const name = offeredName(server, tool.name);
+        const size = Buffer.byteLength(JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema }));
+        if (!refused && server !== '') {
+          if (count >= MAX_SERVER_TOOLS) refused = `the server lists more than ${MAX_SERVER_TOOLS} tools`;
+          else if (bytes + size > MAX_SERVER_LISTING_BYTES) refused = `the server's tools come to more than ${MAX_SERVER_LISTING_BYTES} bytes`;
+        }
+        // A schema the validator cannot compile would end the turn at the
+        // first call to any tool, so the tool is left out here instead.
+        if (!refused) {
+          try {
+            this.validators.set(name, this.ajv.getValidator(tool.inputSchema as never) as Validator);
+          } catch {
+            refused = 'its input schema is not one the agent can check arguments against';
+          }
+        }
+        if (refused) {
+          process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server}: a tool was left out, since ${refused}\n`);
+          continue;
+        }
+        count += 1;
+        bytes += size;
+        this.up.add(server);
+        const entry = { server, tool: { ...tool, name }, remote: tool.name };
+        this.offered.set(name, entry);
+        this.tools.push(entry.tool);
+      }
+      // A server none of whose tools could be offered is of no use this turn.
+      if (!this.up.has(server)) this.discard(server);
+    });
   }
 
-  find(name: string): Tool | undefined {
-    return this.tools.find((t) => t.name === name);
+  private async openOne(server: string): Promise<Tool[]> {
+    const child = await this.startChecked(server);
+    this.children.set(server, child);
+    return child.listTools(this.listTimeoutMs);
   }
 
-  check(tool: Tool, args: Record<string, unknown>): string | undefined {
-    let validate = this.validators.get(tool.name);
+  /**
+   * Why this server can no longer be used in this turn: its connection
+   * changed since the turn started, so a child started now would hold
+   * another token, or none, than the turn began with.
+   */
+  connectionChanged(server: string): ConnectionChanged | undefined {
+    const connection = this.connect?.of(server);
+    if (!connection) return undefined;
+    if (this.changed.has(server) || this.connect!.connections.generation(connection.kind) !== this.generations.get(server)) {
+      return new ConnectionChanged(connection.display);
+    }
+    return undefined;
+  }
+
+  /** Starts a child of this server, unless its connection changed, before it started or while it did. */
+  private async startChecked(server: string): Promise<ToolChild> {
+    const before = this.connectionChanged(server);
+    if (before) throw before;
+    const child = await this.start(server, this.env);
+    const during = this.connectionChanged(server);
+    if (during) {
+      child.kill();
+      throw during;
+    }
+    return child;
+  }
+
+  get available(): boolean {
+    return this.up.size > 0;
+  }
+
+  availableServers(): string[] {
+    return this.servers.filter((server) => this.up.has(server));
+  }
+
+  /** The servers configured for this run that it cannot use. */
+  unavailableServers(): string[] {
+    return this.servers.filter((server) => !this.up.has(server));
+  }
+
+  /** A child of this server with nothing in flight, starting a new one if the current one is busy or gone. */
+  async idle(server: string): Promise<ToolChild> {
+    const changed = this.connectionChanged(server);
+    if (changed) throw changed;
+    const current = this.children.get(server);
+    if (current && !current.busyWithWrite) return current;
+    current?.close();
+    this.children.delete(server);
+    const child = await this.startChecked(server);
+    this.children.set(server, child);
+    return child;
+  }
+
+  find(name: string): Offered | undefined {
+    return this.offered.get(name);
+  }
+
+  check(name: string, tool: Tool, args: Record<string, unknown>): string | undefined {
+    let validate = this.validators.get(name);
     if (!validate) {
-      validate = this.ajv.getValidator(tool.inputSchema as never) as (input: unknown) => { valid: boolean; errorMessage?: string };
-      this.validators.set(tool.name, validate);
+      validate = this.ajv.getValidator(tool.inputSchema as never) as Validator;
+      this.validators.set(name, validate);
     }
     const result = validate(args);
     return result.valid ? undefined : (result.errorMessage ?? 'the arguments do not match the tool');
   }
 
-  discard(): void {
+  /**
+   * Stops this server's child, for one a failed call may have left mid-call,
+   * so the next call gets a new one. One with a write in flight is closed
+   * instead, and ends once the write returns.
+   */
+  discard(server: string): void {
+    const child = this.children.get(server);
+    this.children.delete(server);
     try {
-      this.child?.kill();
+      child?.kill();
     } catch (error) {
       if (!(error instanceof ChildBusy)) throw error;
-      this.child?.close();
+      child?.close();
     }
-    this.child = undefined;
+  }
+
+  /**
+   * Hands this server's child over to the write it is sending: it is closed,
+   * so it ends once the write returns, and the next call gets a new one.
+   */
+  release(server: string): void {
+    this.children.get(server)?.close();
+    this.children.delete(server);
   }
 
   close(): void {
-    this.child?.close();
-    this.child = undefined;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+    for (const child of this.children.values()) child.close();
+    this.children.clear();
   }
 }
 
@@ -383,7 +568,11 @@ export interface RunnerOptions {
   settings: Settings;
   store: Store;
   model: Pick<ModelClient, 'reply'>;
-  startChild: StartChild;
+  startServer: StartServer;
+  /** The tool servers a run may start: `''` (ood-api) and the site's `servers`. */
+  servers: string[];
+  /** The process-wide connections, to tell the prompt whether the user has connected. */
+  connections: Connections;
   now?: () => number;
   /**
    * Called at fixed points of a run, for tests that stop the process there:
@@ -396,7 +585,9 @@ export class Runner {
   private readonly settings: Settings;
   private readonly store: Store;
   private readonly model: Pick<ModelClient, 'reply'>;
-  private readonly startChild: StartChild;
+  private readonly startServer: StartServer;
+  private readonly servers: string[];
+  private readonly connections: Connections;
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
@@ -412,7 +603,9 @@ export class Runner {
     this.settings = options.settings;
     this.store = options.store;
     this.model = options.model;
-    this.startChild = options.startChild;
+    this.startServer = options.startServer;
+    this.servers = options.servers;
+    this.connections = options.connections;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
     this.injection = this.settings.approvals.injection_check
@@ -605,9 +798,15 @@ export class Runner {
     const id = start.id;
     const startedAt = this.now();
     const limits = this.settings.limits;
-    // The helper runs in the user's time zone, so the times it reports are
-    // already the user's.
-    const tools = new RunTools(this.startChild, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000);
+    // Every tool server runs in the user's time zone, so the times it reports
+    // are already the user's.
+    const tools = new RunTools(this.startServer, this.servers, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000, {
+      connections: this.connections,
+      of: (server) => {
+        const connect = this.settings.servers[server]?.connect;
+        return connect ? { kind: connect.kind, display: this.settings.servers[server]!.display } : undefined;
+      },
+    });
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
@@ -630,7 +829,27 @@ export class Runner {
         return;
       }
       await tools.open();
-      const prompt = systemPrompt(this.settings, tools.available, currentContext(new Date(this.now()), input.timeZone));
+      for (const entry of this.settings.tools.writes) {
+        if (!tools.find(entry)) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
+      }
+      const offered = tools.availableServers().filter((name) => name !== '');
+      const connectName = offered.find((name) => this.settings.servers[name]?.connect);
+      const connectServer = connectName === undefined ? undefined : this.settings.servers[connectName];
+      const prompt = systemPrompt(
+        this.settings,
+        {
+          available: tools.available,
+          servers: offered.map((name) => ({ name, display: this.settings.servers[name]!.display })),
+          unavailable: tools
+            .unavailableServers()
+            .filter((name) => name !== '')
+            .map((name) => this.settings.servers[name]!.display),
+          ...(connectServer?.connect
+            ? { connect: { display: connectServer.display, connected: this.connections.connected(connectServer.connect.kind) } }
+            : {}),
+        },
+        currentContext(new Date(this.now()), input.timeZone),
+      );
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
@@ -728,14 +947,14 @@ export class Runner {
         if (calls.length === 0) break;
 
         // Sort the calls: problems go straight back to the model, reads run, writes wait.
-        const reads: { call: ToolCall; args: Record<string, unknown> }[] = [];
+        const reads: { call: ToolCall; server: string; remote: string; args: Record<string, unknown> }[] = [];
         const writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[] = [];
         const answers: { call: ToolCall; content: string }[] = [];
         for (const call of calls) {
-          const tool = tools.available ? tools.find(call.name) : undefined;
+          const found = tools.available ? tools.find(call.name) : undefined;
           let args: unknown;
           let problem: string | undefined;
-          if (!tool) problem = `There is no tool named ${call.name}.`;
+          if (!found) problem = `There is no tool named ${call.name}.`;
           else if (reply.cutOff) problem = 'Your response was cut off by its length limit, so this call was not run. Try again with a shorter call.';
           else {
             try {
@@ -745,17 +964,18 @@ export class Runner {
             }
             if (!problem && !isRecord(args)) problem = 'The arguments must be a JSON object.';
             if (!problem) {
-              const mismatch = tools.check(tool, args as Record<string, unknown>);
+              const mismatch = tools.check(call.name, found.tool, args as Record<string, unknown>);
               if (mismatch) problem = `The arguments do not match the tool's schema: ${mismatch}.`;
             }
           }
-          if (problem || !tool) {
+          if (problem || !found) {
             answers.push({ call, content: `Error: ${problem}` });
             continue;
           }
           const parsed = args as Record<string, unknown>;
+          const tool = found.tool;
           if (!isWrite(tool, this.settings.tools.writes)) {
-            reads.push({ call, args: parsed });
+            reads.push({ call, server: found.server, remote: found.remote, args: parsed });
             continue;
           }
           // Only what the user saw in full can be approved, so a preview
@@ -767,9 +987,9 @@ export class Runner {
         }
 
         for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true);
-        for (const { call, args } of reads) {
+        for (const { call, server, remote, args } of reads) {
           stopIfAsked();
-          const content = await this.read(tools, emitter, call, args, signal, remaining);
+          const content = await this.read(tools, emitter, call, server, remote, args, signal, remaining);
           await this.answer(emitter, call.id, content, save);
         }
         stopIfAsked();
@@ -855,6 +1075,8 @@ export class Runner {
     tools: RunTools,
     emitter: Emitter,
     call: ToolCall,
+    server: string,
+    remote: string,
     args: Record<string, unknown>,
     signal: AbortSignal,
     remaining: () => number,
@@ -863,14 +1085,17 @@ export class Runner {
     emitter.stepStarted(step, displayName(call.name));
     const limitMs = Math.max(1000, Math.min(this.settings.limits.read_seconds * 1000, remaining()));
     try {
-      const child = await tools.idle();
-      const result = await child.read(call.name, boundRead(call.name, args), limitMs, signal);
+      const child = await tools.idle(server);
+      // boundRead is keyed on the offered name, so its read_file cap is ood-api's alone.
+      const result = await child.read(remote, boundRead(call.name, args), limitMs, signal);
       return cut(result.isError ? `Error: ${result.text}` : result.text, this.settings.limits.tool_result_bytes);
     } catch (error) {
       // A read that failed may have left its child mid-call, so the child is
-      // stopped and the next call gets a new one.
-      tools.discard();
+      // stopped and the next call to its server gets a new one.
+      tools.discard(server);
       if (signal.aborted) throw new Stopped();
+      const changed = error instanceof ConnectionChanged ? error : tools.connectionChanged(server);
+      if (changed) return `Error: ${changed.message}`;
       const message = (error as Error).message;
       return /timed? ?out/i.test(message)
         ? `Error: the tool did not answer within ${Math.round(limitMs / 1000)} s and was stopped.`
@@ -1026,21 +1251,21 @@ export class Runner {
       emitter.stepStarted(step, displayName(record.name));
 
       // Check.
-      const tool = tools.available ? tools.find(record.name) : undefined;
+      const found = tools.available ? tools.find(record.name) : undefined;
       let problem: string | undefined;
-      if (!tool) problem = 'the tool is no longer offered at this site';
-      else if (!isWrite(tool, this.settings.tools.writes)) problem = 'the tool is no longer classed as a change';
-      else if (tools.check(tool, record.arguments)) problem = 'its arguments no longer match the tool';
+      if (!found) problem = 'the tool is no longer offered at this site';
+      else if (!isWrite(found.tool, this.settings.tools.writes)) problem = 'the tool is no longer classed as a change';
+      else if (tools.check(record.name, found.tool, record.arguments)) problem = 'its arguments no longer match the tool';
       else if (limits.write_seconds * 1000 > remaining()) problem = 'there is not enough time left in this turn';
       let child: ToolChild | undefined;
       if (!problem) {
         try {
-          child = await tools.idle();
-        } catch {
-          problem = 'the tool helper could not start';
+          child = await tools.idle(found!.server);
+        } catch (error) {
+          problem = error instanceof ConnectionChanged ? `the user's ${this.settings.servers[found!.server]?.display ?? found!.server} connection changed during this answer` : 'the tool helper could not start';
         }
       }
-      if (problem || !child) {
+      if (problem || !found || !child) {
         const reason = problem ?? 'the tool helper could not start';
         replace(
           await this.store.change(id, (c) => {
@@ -1073,15 +1298,14 @@ export class Runner {
       // is saved whenever it arrives, whether or not this run is still going.
       const key = `${id}/${callId}`;
       await this.checkpoint('claimed');
-      const sent = child.write(record.name, record.arguments).then(
+      const sent = child.write(found.remote, record.arguments).then(
         (result) => ({ result }),
         (error: unknown) => ({ error: error as Error }),
       );
       const saved = sent.then((outcome) => this.saveWrite(id, callId, outcome)).finally(() => this.inflight.delete(key));
       this.inflight.set(key, saved);
       await this.checkpoint('sent');
-      tools.child = undefined;
-      child.close();
+      tools.release(found.server);
 
       let timer: NodeJS.Timeout | undefined;
       const limit = new Promise<'late'>((resolve) => {

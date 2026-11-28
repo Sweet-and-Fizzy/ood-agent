@@ -10,7 +10,7 @@ import { harness, type Harness } from './helpers/harness.js';
 const BASE = '/pun/sys/ood-agent';
 
 async function serve(h: Harness): Promise<{ url: string; origin: string; server: Server }> {
-  const app = createApp({ base: BASE, publicDir: '/nonexistent', state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, probe: h.startChild } });
+  const app = createApp({ base: BASE, publicDir: '/nonexistent', state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer } });
   const server = createServer(app);
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;

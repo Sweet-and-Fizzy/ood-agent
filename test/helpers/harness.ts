@@ -1,20 +1,43 @@
 // Runs the run loop against the fake model and the fake tool helper, and
 // checks every event stream with AG-UI's own verifier.
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { after } from 'node:test';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { Emitter } from '../../server/agent/emitter.js';
-import { Runner, readRunInput } from '../../server/agent/run.js';
+import { Runner, readRunInput, type StartServer } from '../../server/agent/run.js';
+import { Connections, startServerFor } from '../../server/connect.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret, type Settings } from '../../server/settings.js';
 import { Store } from '../../server/store/conversations.js';
+import { setServerDisplays } from '../../server/tools/names.js';
 import { randomId } from '../../server/store/files.js';
 import { ToolChild } from '../../server/tools/child.js';
 import { startFakeModel, type FakeModel } from './fake-model.js';
 import { fakeToolsCommand } from './fake-tools-command.js';
+
+/** An extra fake tool server: `xdmod` serves the fake's XDMoD set. */
+export interface FakeServer {
+  display: string;
+  /** The child exits at once, as a server that cannot start would. */
+  exitAtStart?: boolean;
+  /** The server has a `connect` section, so it is given the Connections token. */
+  connect?: boolean;
+}
+
+export interface HarnessOptions {
+  servers?: Record<string, FakeServer>;
+}
+
+/** Where an extra server's fake writes: its calls, its environment (TZ and names), and the token it read. */
+export interface ServerLogs {
+  log: string;
+  envLog: string;
+  tokenLog: string;
+}
 
 export interface Harness {
   model: FakeModel;
@@ -23,8 +46,13 @@ export interface Harness {
   settings: Settings;
   toolEnv: NodeJS.ProcessEnv;
   startChild: (env?: Record<string, string>) => Promise<ToolChild>;
+  /** Starts ood-api's fake for `''`, or one of the settings' `servers`, as main.ts does. */
+  startServer: StartServer;
+  connections: Connections;
   log: string;
-  calls(): string[];
+  servers: Record<string, ServerLogs>;
+  /** The calls ood-api's fake received, or the named extra server's. */
+  calls(server?: string): string[];
   conversation(): string;
   run(body: Record<string, unknown>, signal?: AbortSignal): Promise<BaseEvent[]>;
   say(text: string, extra?: Record<string, unknown>, signal?: AbortSignal): Promise<BaseEvent[]>;
@@ -32,43 +60,98 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function harness(settingsOverrides: Record<string, unknown> = {}, now?: () => number): Promise<Harness> {
+// A test that fails before it reaches `await h.close()` would leave the fake
+// model's server and any tool child it started open, and the suite would never
+// exit. Everything a harness opens is closed here once the file's tests end.
+const open = new Set<Harness>();
+const children = new Set<ToolChild>();
+after(async () => {
+  for (const child of children) child.close();
+  children.clear();
+  await Promise.all([...open].map((h) => h.close()));
+});
+
+export async function harness(settingsOverrides: Record<string, unknown> = {}, now?: () => number, options: HarnessOptions = {}): Promise<Harness> {
   const model = await startFakeModel();
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
   const approvals = { injection_check: false, ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
-  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command }, ...settingsOverrides, approvals });
+  const servers: Record<string, ServerLogs> = {};
+  const serverSettings: Record<string, unknown> = {};
+  for (const [name, fake] of Object.entries(options.servers ?? {})) {
+    const dir = mkdtempSync(join(tmpdir(), `ood-agent-server-${name}-`));
+    const envLog = join(dir, 'env.log');
+    const tokenLog = join(dir, 'token.log');
+    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}) });
+    servers[name] = { log: made.log, envLog, tokenLog };
+    serverSettings[name] = {
+      command: made.command,
+      display: fake.display,
+      ...(fake.connect ? { connect: { kind: 'xdmod', check_args: ['check'], url: 'https://xdmod.example.edu/' } } : {}),
+    };
+  }
+  const loaded = interpret({
+    enabled: true,
+    model: { base_url: model.url, name: 'm' },
+    ood_api: { command },
+    ...(options.servers ? { servers: serverSettings } : {}),
+    ...settingsOverrides,
+    approvals,
+  });
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
+  setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));
   const toolEnv: NodeJS.ProcessEnv = { ...process.env, FAKE_TOOLS_LOG: log };
-  const startChild = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(command, { ...toolEnv, ...env }, 10_000);
+  const startChild = async (env: Record<string, string> = {}): Promise<ToolChild> => {
+    const child = await ToolChild.start(command, [], { ...toolEnv, ...env }, 10_000);
+    children.add(child);
+    return child;
+  };
+  const connections = new Connections();
+  const start = startServerFor(settings, connections, 10_000, startChild);
+  const startServer: StartServer = async (name, env) => {
+    const child = await start(name, env);
+    children.add(child);
+    return child;
+  };
   const runner = new Runner({
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
-    startChild,
+    startServer,
+    servers: ['', ...Object.keys(settings.servers)],
+    connections,
     ...(now ? { now } : {}),
   });
   const id = store.create().id;
 
+  // A body's threadId runs another conversation of the same store.
   const run = async (body: Record<string, unknown>, signal = new AbortController().signal): Promise<BaseEvent[]> => {
-    const input = readRunInput({ threadId: id, runId: randomId(), messages: [], ...body });
-    const admitted = await runner.admit(id, input);
+    const thread = typeof body.threadId === 'string' ? body.threadId : id;
+    const input = readRunInput({ threadId: thread, runId: randomId(), messages: [], ...body });
+    const admitted = await runner.admit(thread, input);
     const events: BaseEvent[] = [];
-    await runner.execute(admitted, new Emitter((e) => events.push(e), id, input.runId), signal);
+    await runner.execute(admitted, new Emitter((e) => events.push(e), thread, input.runId), signal);
     await lastValueFrom(from(events).pipe(verifyEvents(), toArray()));
     return events;
   };
 
-  return {
+  const h: Harness = {
     model,
     store,
     runner,
     settings,
     toolEnv,
     startChild,
+    startServer,
+    connections,
     log,
-    calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+    servers,
+    calls: (server) => {
+      const file = server === undefined ? log : servers[server]?.log;
+      if (file === undefined) throw new Error(`the harness has no server ${server}`);
+      return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').filter(Boolean) : [];
+    },
     conversation: () => id,
     run,
     say: (text, extra = {}, signal) => run({ messages: [{ id: randomId(), role: 'user', content: text }], ...extra }, signal),
@@ -82,10 +165,13 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
         ...extra,
       }),
     close: async () => {
+      open.delete(h);
       await runner.settled();
       await model.close();
     },
   };
+  open.add(h);
+  return h;
 }
 
 export function finished(events: BaseEvent[]): Record<string, any> {

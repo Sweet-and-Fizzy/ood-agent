@@ -27,6 +27,8 @@ export interface Config {
   disclaimer?: string;
   supportUrl?: string;
   privacyUrl?: string;
+  /** The account the user can connect, such as XDMoD, when the site has one. */
+  connect?: { display: string; url: string; connected: boolean };
 }
 
 export interface Summary {
@@ -142,8 +144,10 @@ export class ApiError extends Error {
 async function failure(response: Response): Promise<ApiError> {
   let message = `The request failed (${response.status}).`;
   try {
-    const body = (await response.json()) as { detail?: unknown };
+    // The API's usual body says `detail`; the connect route's refusals say `error`.
+    const body = (await response.json()) as { detail?: unknown; error?: unknown };
     if (typeof body.detail === 'string') message = body.detail;
+    else if (typeof body.error === 'string') message = body.error;
   } catch {
     // Not JSON: the generic message stands.
   }
@@ -201,6 +205,33 @@ export const api = {
   exportUrl: (id: string) => at(`api/threads/${id}/export`),
   rate: (id: string, messageId: string, rating: Rating) => request<{ message_id: string; rating: Rating }>('PUT', `api/threads/${id}/messages/${messageId}/rating`, { rating }),
   cancel: (id: string, runId: string) => request<unknown>('POST', `api/threads/${id}/runs/${runId}/cancel`),
+
+  /** The user's XDMoD account. The server never sends the token back, only whether one is held. */
+  connect: {
+    status: () => request<{ available: boolean; connected: boolean; url: string; display: string }>('GET', 'api/connect/xdmod'),
+    /**
+     * Sends a token to check and hold. A token that works but is not the
+     * signed-in user's answers with its warning, to send again with
+     * acceptWarning; a token that another window's connect or disconnect
+     * overtook while it was checked answers superseded, with what the server
+     * now holds; a refused token rejects with an ApiError.
+     */
+    async set(token: string, acceptWarning = false): Promise<{ connected: true } | { warning: string } | { superseded: true; connected: boolean }> {
+      const response = await fetch(at('api/connect/xdmod'), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token, ...(acceptWarning ? { accept_warning: true } : {}) }),
+      });
+      if (response.status === 409) {
+        const body = (await response.clone().json().catch(() => ({}))) as { warning?: unknown; connected?: unknown };
+        if (typeof body.warning === 'string') return { warning: body.warning };
+        if (typeof body.connected === 'boolean') return { superseded: true, connected: body.connected };
+      }
+      if (!response.ok) throw await failure(response);
+      return { connected: true };
+    },
+    clear: () => request<void>('DELETE', 'api/connect/xdmod'),
+  },
 
   /**
    * Starts a run and streams its events. Resolves when the stream ends; a

@@ -152,3 +152,35 @@ test('the disclaimer defaults to the ACCESS wording, can be turned off, and link
     assert.equal(ui({ support_url: bad }).ok, false, bad);
   }
 });
+
+test('a site file without servers still loads, and servers default to none', () => {
+  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' } });
+  assert.ok(r.ok); assert.deepEqual(r.settings.servers, {});
+});
+
+test('an XDMoD server with connect loads', () => {
+  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: {
+    command: '/opt/xdmod-mcp/bin/xdmod-mcp', args: ['serve', '--config', '/etc/xdmod-mcp/site.toml'],
+    display: 'XDMoD', connect: { kind: 'xdmod', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
+  assert.ok(r.ok); assert.equal(r.settings.servers.xdmod?.display, 'XDMoD');
+});
+
+for (const [label, server, reason] of [
+  ['an unknown key', { command: '/x', display: 'X', comand: '/y' }, /servers\.xdmod\.comand/],
+  ['a relative command', { command: 'x', display: 'X' }, /absolute/],
+  ['an OOD_API_ variable', { command: '/x', display: 'X', env: ['OOD_API_LOCAL'] }, /OOD_API_/],
+  ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'xdmod', check_args: ['c'], url: 'http://x/' } }, /https/],
+] as const) {
+  test(`a server with ${label} turns the app off`, () => {
+    const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: server } });
+    assert.ok(!r.ok); assert.match(r.reason, reason);
+  });
+}
+
+test('a bad server name or an unknown prefix in tools.writes turns the app off', () => {
+  const base = { enabled: true, model: { base_url: 'http://m', name: 'm' } };
+  assert.ok(!interpret({ ...base, servers: { x_dmod: { command: '/x', display: 'X' } } }).ok);
+  assert.ok(!interpret({ ...base, servers: { ood: { command: '/x', display: 'X' } } }).ok);
+  const r = interpret({ ...base, tools: { writes: ['other__thing'] } });
+  assert.ok(!r.ok); assert.match(r.reason, /other__thing/);
+});

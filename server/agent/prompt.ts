@@ -51,16 +51,36 @@ function whenLine(context: PromptContext): string {
   if (!context.timeZone) {
     return `${utc} The user's time zone is not known. Times from tools carry their UTC offset; give them as they are and say which offset.`;
   }
-  return `${utc} The user's time zone is ${context.timeZone}, where it is ${localTime(context.now, context.timeZone)}. Times from tools are already in the user's time zone, with its UTC offset: give them as they are, without converting them, and say they are ${context.timeZone} time.`;
+  const zone = context.timeZone;
+  return `It is now ${localTime(context.now, zone)} in the user's time zone, ${zone} (${context.now.toISOString()} in UTC). Times from tools carry their UTC offset. Give every time to the user in ${zone} time and say so, converting any time whose offset is not ${zone}'s.`;
 }
 
-export function systemPrompt(settings: Settings, toolsAvailable: boolean, context: PromptContext = currentContext()): string {
+/** What the run's tools are, for the prompt. */
+export interface PromptTools {
+  available: boolean;
+  /** The extra servers whose tools this run offers. */
+  servers: { name: string; display: string }[];
+  /** The display names of extra servers configured at the site that this run could not start. */
+  unavailable?: string[];
+  /** The server with a connect, when it is offered in this run. */
+  connect?: { display: string; connected: boolean };
+}
+
+export function systemPrompt(settings: Settings, tools: PromptTools, context: PromptContext = currentContext()): string {
   const parts = [
     AGENT_PROMPT,
     `The user is ${context.user}, and their home directory is ${context.home}.`,
     whenLine(context),
   ];
-  if (!toolsAvailable) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
+  if (!tools.available) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
+  for (const server of tools.servers) parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
+  for (const display of tools.unavailable ?? []) {
+    parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);
+  }
+  if (tools.connect && !tools.connect.connected) {
+    const name = tools.connect.display;
+    parts.push(`The user has not connected their ${name} account, so ${name} can answer only site-wide questions. For questions about their own ${name} jobs or usage, tell them to use Connect ${name} on this page.`);
+  }
   if (settings.prompt.file) {
     try {
       parts.push(readFileSync(settings.prompt.file, 'utf8').trim());

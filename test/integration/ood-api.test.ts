@@ -11,6 +11,7 @@ import { verifyEvents } from '@ag-ui/client';
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { Emitter } from '../../server/agent/emitter.js';
+import { Connections } from '../../server/connect.js';
 import { Runner, readRunInput } from '../../server/agent/run.js';
 import { ModelClient } from '../../server/model/client.js';
 import { interpret } from '../../server/settings.js';
@@ -54,12 +55,14 @@ async function site(apiSettings: string, env: Record<string, string> = {}): Prom
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const store = new Store(defaultRoot(undefined, {}, home));
-  const start = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, { ...childEnv, ...env }, 30_000);
+  const start = (env: Record<string, string> = {}): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, [], { ...childEnv, ...env }, 30_000);
   const runner = new Runner({
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 10_000 }),
-    startChild: start,
+    startServer: (_name, env) => start(env),
+    servers: [''],
+    connections: new Connections(),
   });
   const thread = store.create().id;
   const run = async (body: Record<string, unknown>): Promise<BaseEvent[]> => {
@@ -106,81 +109,102 @@ function readCall(path: string, extra: Record<string, unknown> = {}): { name: st
 
 test('the helper starts outside a per-user server and offers the site’s tools', { skip }, async () => {
   const s = await site('local: true\ncapabilities: [read, files_write]\n');
-  const tools = await s.tools();
-  assert.ok(tools.includes('read_file') && tools.includes('write_file'), tools.join(', '));
-  assert.ok(!tools.includes('submit_job'), 'jobs were not turned on');
-  await s.close();
+  try {
+    const tools = await s.tools();
+    assert.ok(tools.includes('read_file') && tools.includes('write_file'), tools.join(', '));
+    assert.ok(!tools.includes('submit_job'), 'jobs were not turned on');
+  } finally {
+    await s.close();
+  }
 });
 
 test('a read runs, and an approved write_file writes once', { skip }, async () => {
   const s = await site('local: true\ncapabilities: [read, files_write]\n');
-  const notes = join(s.home, 'notes.txt');
-  writeFileSync(notes, 'hello from the cluster\n');
-  s.model.push({ toolCalls: [readCall(notes)] }, { text: 'It says hello.' });
-  assert.match(results(await s.say('read my notes'))[0] ?? '', /hello from the cluster/);
+  try {
+    const notes = join(s.home, 'notes.txt');
+    writeFileSync(notes, 'hello from the cluster\n');
+    s.model.push({ toolCalls: [readCall(notes)] }, { text: 'It says hello.' });
+    assert.match(results(await s.say('read my notes'))[0] ?? '', /hello from the cluster/);
 
-  const target = join(s.home, 'out.txt');
-  s.model.push({ toolCalls: [{ name: 'write_file', arguments: JSON.stringify({ path: target, content: 'line\n', append: true }) }] });
-  const card = await s.say('append a line');
-  s.model.push({ text: 'Done.' });
-  await s.approveAll(card);
-  assert.equal(readFileSync(target, 'utf8'), 'line\n', 'appended exactly once');
-  assert.equal(s.store.read(s.thread).calls[0]?.state, 'done');
-  await s.close();
+    const target = join(s.home, 'out.txt');
+    s.model.push({ toolCalls: [{ name: 'write_file', arguments: JSON.stringify({ path: target, content: 'line\n', append: true }) }] });
+    const card = await s.say('append a line');
+    s.model.push({ text: 'Done.' });
+    await s.approveAll(card);
+    assert.equal(readFileSync(target, 'utf8'), 'line\n', 'appended exactly once');
+    assert.equal(s.store.read(s.thread).calls[0]?.state, 'done');
+  } finally {
+    await s.close();
+  }
 });
 
 test('the site’s restrictions in the agent’s environment reach the helper', { skip }, async () => {
   const allowed = mkdtempSync(join(tmpdir(), 'ood-agent-allowed-'));
   const s = await site('local: true\n', { OOD_ALLOWLIST_PATH: allowed });
-  const outside = join(s.home, 'secret.txt');
-  writeFileSync(outside, 'outside the allowlist');
-  s.model.push({ toolCalls: [readCall(outside)] }, { text: 'Refused.' });
-  const answer = results(await s.say('read it'))[0] ?? '';
-  assert.match(answer, /^Error:/);
-  assert.doesNotMatch(answer, /outside the allowlist/);
-  await s.close();
+  try {
+    const outside = join(s.home, 'secret.txt');
+    writeFileSync(outside, 'outside the allowlist');
+    s.model.push({ toolCalls: [readCall(outside)] }, { text: 'Refused.' });
+    const answer = results(await s.say('read it'))[0] ?? '';
+    assert.match(answer, /^Error:/);
+    assert.doesNotMatch(answer, /outside the allowlist/);
+  } finally {
+    await s.close();
+  }
 
   const noDownload = await site('local: true\n', { OOD_DOWNLOAD_ENABLED: 'false' });
-  assert.ok(!(await noDownload.tools()).includes('read_file'), 'download_enabled false removes read_file');
-  await noDownload.close();
+  try {
+    assert.ok(!(await noDownload.tools()).includes('read_file'), 'download_enabled false removes read_file');
+  } finally {
+    await noDownload.close();
+  }
 });
 
 test('the agent’s own files cannot be read through the helper', { skip }, async () => {
   const s = await site('local: true\n');
-  const keyDir = join(s.home, '.config', 'ondemand', 'ood-agent');
-  mkdirSync(keyDir, { recursive: true });
-  const key = join(keyDir, 'key');
-  writeFileSync(key, 'sk-test-not-a-real-key', { mode: 0o600 });
-  const conversation = join(s.store.root, 'conversations', s.thread, 'conversation.json');
-  s.model.push({ toolCalls: [readCall(key), readCall(conversation)] }, { text: 'Refused.' });
-  const answers = results(await s.say('read them'));
-  assert.equal(answers.length, 2);
-  for (const answer of answers) {
-    assert.match(answer, /^Error:/);
-    assert.doesNotMatch(answer, /sk-test|runIds/);
+  try {
+    const keyDir = join(s.home, '.config', 'ondemand', 'ood-agent');
+    mkdirSync(keyDir, { recursive: true });
+    const key = join(keyDir, 'key');
+    writeFileSync(key, 'sk-test-not-a-real-key', { mode: 0o600 });
+    const conversation = join(s.store.root, 'conversations', s.thread, 'conversation.json');
+    s.model.push({ toolCalls: [readCall(key), readCall(conversation)] }, { text: 'Refused.' });
+    const answers = results(await s.say('read them'));
+    assert.equal(answers.length, 2);
+    for (const answer of answers) {
+      assert.match(answer, /^Error:/);
+      assert.doesNotMatch(answer, /sk-test|runIds/);
+    }
+  } finally {
+    await s.close();
   }
-  await s.close();
 });
 
 test('a 20 MiB file is read in part without breaking the connection', { skip }, async () => {
   const s = await site('local: true\n');
-  const big = join(s.home, 'big.log');
-  writeFileSync(big, Buffer.alloc(20 * 1024 * 1024, 'a'));
-  const small = join(s.home, 'small.txt');
-  writeFileSync(small, 'still connected');
-  s.model.push({ toolCalls: [readCall(big, { max_size: 50 * 1024 * 1024 }), readCall(small)] }, { text: 'ok' });
-  const [first, second] = results(await s.say('read both'));
-  assert.ok(first && !first.startsWith('Error:'), first?.slice(0, 200));
-  assert.match(second ?? '', /still connected/);
-  await s.close();
+  try {
+    const big = join(s.home, 'big.log');
+    writeFileSync(big, Buffer.alloc(20 * 1024 * 1024, 'a'));
+    const small = join(s.home, 'small.txt');
+    writeFileSync(small, 'still connected');
+    s.model.push({ toolCalls: [readCall(big, { max_size: 50 * 1024 * 1024 }), readCall(small)] }, { text: 'ok' });
+    const [first, second] = results(await s.say('read both'));
+    assert.ok(first && !first.startsWith('Error:'), first?.slice(0, 200));
+    assert.match(second ?? '', /still connected/);
+  } finally {
+    await s.close();
+  }
 });
 
 test('the cluster and job tools read the site’s clusters', { skip }, async () => {
   const clusters = mkdtempSync(join(tmpdir(), 'ood-agent-clusters-'));
   writeFileSync(join(clusters, 'hpc.yml'), 'v2:\n  metadata:\n    title: Test HPC\n  login:\n    host: login.example.edu\n  job:\n    adapter: slurm\n');
   const s = await site('local: true\n', { OOD_CLUSTERS: clusters });
-  s.model.push({ toolCalls: [{ name: 'list_clusters', arguments: '{}' }] }, { text: 'One cluster.' });
-  const [answer] = results(await s.say('which clusters?'));
-  assert.match(answer ?? '', /hpc \(Test HPC\)/);
-  await s.close();
+  try {
+    s.model.push({ toolCalls: [{ name: 'list_clusters', arguments: '{}' }] }, { text: 'One cluster.' });
+    const [answer] = results(await s.say('which clusters?'));
+    assert.match(answer ?? '', /hpc \(Test HPC\)/);
+  } finally {
+    await s.close();
+  }
 });

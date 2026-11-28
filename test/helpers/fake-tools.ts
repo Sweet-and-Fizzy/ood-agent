@@ -3,13 +3,33 @@
 // can tell which calls arrived and which completed. FAKE_TOOLS_HIDE=cancel_job
 // leaves that tool out, as a site that switched it off would, and
 // FAKE_TOOLS_EXIT makes it exit at once, as a helper that cannot start would.
-import { appendFileSync } from 'node:fs';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+// FAKE_TOOLS_SET=xdmod serves a stand-in for xdmod-mcp's read-only tools
+// instead. FAKE_TOOLS_ARGV_LOG records its arguments, FAKE_TOOLS_ENV_LOG its
+// TZ and the sorted names (never the values) of its environment, and given
+// `--token-fd N` it reads descriptor N to its end, as xdmod-mcp does, and
+// appends `token=<value>` and `token-in-env=<yes|no>` to FAKE_TOOLS_TOKEN_LOG, one pair per start. Tests pass fake tokens only.
+// FAKE_TOOLS_PID_LOG records its pid, and FAKE_TOOLS_HANG makes it, once it has
+// read its token, never answer, as a server stuck at start would.
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
 
 if (process.env.FAKE_TOOLS_EXIT) process.exit(1);
-if (process.env.FAKE_TOOLS_ENV_LOG) appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n`);
+if (process.env.FAKE_TOOLS_ARGV_LOG) writeFileSync(process.env.FAKE_TOOLS_ARGV_LOG, JSON.stringify(process.argv.slice(2)));
+if (process.env.FAKE_TOOLS_ENV_LOG) {
+  // The fake's own settings, which its command script may add, are left out.
+  const names = Object.keys(process.env).filter((n) => !n.startsWith('FAKE_TOOLS_')).sort();
+  appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n${names.join('\n')}\n`);
+}
+const tokenFd = process.argv.indexOf('--token-fd');
+if (tokenFd !== -1) {
+  const token = readFileSync(Number(process.argv[tokenFd + 1]), 'utf8').replace(/\n$/, '');
+  // Whether the token is also in the environment, checked here so no value is written.
+  const inEnv = Object.values(process.env).some((v) => v !== undefined && v.includes(token));
+  if (process.env.FAKE_TOOLS_TOKEN_LOG) appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\ntoken-in-env=${inEnv ? 'yes' : 'no'}\n`);
+}
+if (process.env.FAKE_TOOLS_PID_LOG) writeFileSync(process.env.FAKE_TOOLS_PID_LOG, String(process.pid));
 const log = process.env.FAKE_TOOLS_LOG;
 const hidden = (process.env.FAKE_TOOLS_HIDE ?? '').split(',');
 
@@ -40,55 +60,87 @@ function sized(path: string, size: number): string {
   return text.slice(0, size);
 }
 
-const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
-const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
-
-server.registerTool(
-  'list_jobs',
-  { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('list_jobs', () => 'job 101 running\njob 102 queued'),
-);
-if (!hidden.includes('cancel_job')) server.registerTool(
-  'cancel_job',
-  { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
-  handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),
-);
-server.registerTool(
-  'unannotated',
-  { description: 'A tool with no hints', inputSchema: { ...common } },
-  handler('unannotated', () => 'ran'),
-);
-server.registerTool(
-  'delete_x',
-  { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('delete_x', () => 'deleted'),
-);
-server.registerTool(
-  'read_file',
-  { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('read_file', (args) => {
-    const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
-    if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
-    if (typeof args.text === 'string') return args.text + padding;
-    return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
-  }),
-);
-
-server.registerTool(
-  'list_interactive_apps',
-  { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-  handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
-);
-
-for (const name of ['list_projects', 'get_project', 'open_launcher']) {
-  server.registerTool(
-    name,
-    { description: name, inputSchema: { project_id: z.string().optional(), launcher_id: z.string().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
-    handler(name, (args) => (typeof args.text === 'string' ? args.text : 'none')),
-  );
+// One factory serves both eras: serveStdio picks the era from the client's opening message.
+// FAKE_TOOLS_ERA=legacy serves only the 2025 era, as a helper that has not moved to the new protocol would.
+function build(): McpServer {
+  return process.env.FAKE_TOOLS_SET === 'xdmod' ? buildXdmod() : buildOodApi();
 }
 
-server.connect(new StdioServerTransport()).catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
+
+function buildXdmod(): McpServer {
+  const server = new McpServer({ name: 'fake-xdmod-mcp', version: '0.0.0' });
+  const read = { readOnlyHint: true, destructiveHint: false };
+  server.registerTool(
+    'describe_xdmod',
+    { title: 'Describe XDMoD', description: 'Describe the XDMoD instance', inputSchema: { ...common }, annotations: read },
+    handler('describe_xdmod', () => 'XDMoD at a test site'),
+  );
+  server.registerTool(
+    'find_my_job',
+    { title: 'Find my job', description: 'Find one of your jobs in XDMoD', inputSchema: { job_id: z.string().optional(), ...common }, annotations: read },
+    handler('find_my_job', (args) => `job ${String(args.job_id ?? 'none')} in XDMoD`),
+  );
+  return server;
+}
+
+function buildOodApi(): McpServer {
+  const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
+
+  server.registerTool(
+    'list_jobs',
+    { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('list_jobs', () => 'job 101 running\njob 102 queued'),
+  );
+  if (!hidden.includes('cancel_job')) server.registerTool(
+    'cancel_job',
+    { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
+    handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),
+  );
+  server.registerTool(
+    'unannotated',
+    { description: 'A tool with no hints', inputSchema: { ...common } },
+    handler('unannotated', () => 'ran'),
+  );
+  server.registerTool(
+    'delete_x',
+    { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('delete_x', () => 'deleted'),
+  );
+  server.registerTool(
+    'read_file',
+    { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('read_file', (args) => {
+      const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
+      if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
+      if (typeof args.text === 'string') return args.text + padding;
+      return padding || `contents of ${String(args.path)} up to ${String(args.max_size)}`;
+    }),
+  );
+
+  server.registerTool(
+    'list_interactive_apps',
+    { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
+  );
+  for (const name of ['list_projects', 'get_project', 'open_launcher']) {
+    server.registerTool(
+      name,
+      { description: name, inputSchema: { project_id: z.string().optional(), launcher_id: z.string().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+      handler(name, (args) => (typeof args.text === 'string' ? args.text : 'none')),
+    );
+  }
+  return server;
+}
+
+if (process.env.FAKE_TOOLS_HANG) {
+  // Never reads its input, so closing that input does not end it either.
+  setInterval(() => {}, 60_000);
+} else if (process.env.FAKE_TOOLS_ERA === 'legacy') {
+  build().connect(new StdioServerTransport()).catch((error) => {
+    console.error(error);
+    process.exit(1);
+  });
+} else {
+  serveStdio(build);
+}
