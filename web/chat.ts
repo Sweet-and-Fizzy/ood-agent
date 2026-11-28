@@ -31,6 +31,28 @@ interface WidgetState {
 }
 const WIDGET_KEY = `ood-agent:widget:${APP_URL}`;
 
+// On the full page, whether the conversation list sits beside the thread is
+// kept for the browser. It starts hidden, so the thread gets the width and a
+// shared screen does not show every past question.
+const LIST_KEY = `ood-agent:list:${APP_URL}`;
+
+function readListShown(): boolean {
+  try {
+    return localStorage.getItem(LIST_KEY) === 'shown';
+  } catch {
+    return false;
+  }
+}
+
+function writeListShown(shown: boolean): void {
+  try {
+    if (shown) localStorage.setItem(LIST_KEY, 'shown');
+    else localStorage.removeItem(LIST_KEY);
+  } catch {
+    // Storage may be off; the list then starts hidden on each visit.
+  }
+}
+
 function hashId(): string | null {
   try {
     return decodeURIComponent(location.hash.slice(1)) || null;
@@ -96,6 +118,7 @@ export class AgentChat extends LitElement {
     copiedId: { state: true },
     ratedId: { state: true },
     listOpen: { state: true },
+    listShown: { state: true },
     stopped: { state: true },
     pane: { state: true },
     paneWide: { state: true },
@@ -130,6 +153,8 @@ export class AgentChat extends LitElement {
   /** The answer just rated, thanked for a moment. */
   declare ratedId: string | null;
   declare listOpen: boolean;
+  /** On a wide full page, the list sits beside the thread. Narrow pages and the widget use listOpen alone. */
+  declare listShown: boolean;
   /** The last run was stopped before its answer finished. */
   declare stopped: boolean;
   /** The one item shown in the side pane, beside the thread. */
@@ -178,6 +203,7 @@ export class AgentChat extends LitElement {
     this.copiedId = null;
     this.ratedId = null;
     this.listOpen = false;
+    this.listShown = false;
     this.stopped = false;
     this.answering = false;
     this.pane = null;
@@ -196,6 +222,7 @@ export class AgentChat extends LitElement {
 
   override connectedCallback(): void {
     super.connectedCallback();
+    if (!this.widget) this.listShown = readListShown();
     this.schemeQuery.addEventListener('change', this.retheme);
     void this.load();
   }
@@ -1054,6 +1081,28 @@ export class AgentChat extends LitElement {
 
   // -- narrow layout --------------------------------------------------------
 
+  /**
+   * Whether the list button docks the list beside the thread rather than
+   * opening it over the thread: on the full page, wider than 44rem, and
+   * outside the band where the open pane folds the list away.
+   */
+  private get docks(): boolean {
+    const panel = this.find<HTMLElement>('.panel');
+    if (this.widget || !panel) return false;
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+    const width = panel.getBoundingClientRect().width / rem;
+    return width > 44 && !(this.pane !== null && width <= 72);
+  }
+
+  /** Docks the list beside the thread, or puts it away, and remembers which for the browser. */
+  private async showList(shown: boolean): Promise<void> {
+    this.listShown = shown;
+    writeListShown(shown);
+    await this.updateComplete;
+    if (shown) this.list?.focusFirst();
+    else this.find<HTMLElement>('.list-toggle')?.focus();
+  }
+
   private async toggleList(open = !this.listOpen): Promise<void> {
     this.listOpen = open;
     await this.updateComplete;
@@ -1076,7 +1125,7 @@ export class AgentChat extends LitElement {
     const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}`;
     const toggle = html`
       <button type="button" class="btn ghost icon-btn list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
-              aria-expanded=${String(this.listOpen)} @click=${() => this.toggleList(true)}>${icon('list')}</button>`;
+              aria-expanded=${String(this.listOpen)} @click=${() => (this.docks ? this.showList(true) : this.toggleList(true))}>${icon('list')}</button>`;
     const fresh = html`
       <button type="button" class="btn new" aria-label=${t('new_conversation')} title=${t('new_conversation')} @click=${this.newConversation}>
         ${icon('plus')}<span class="new-label" aria-hidden="true">${t('new_conversation')}</span>
@@ -1143,7 +1192,7 @@ export class AgentChat extends LitElement {
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
     // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.
     return html`
-      <div class="oa" data-mode=${widget ? 'widget' : 'page'} ?data-open=${widget && this.widgetOpen} ?data-list-open=${this.listOpen} ?data-pane=${this.pane !== null} @keydown=${this.onKeydown}>
+      <div class="oa" data-mode=${widget ? 'widget' : 'page'} ?data-open=${widget && this.widgetOpen} ?data-list-open=${this.listOpen} ?data-list-shown=${this.listShown} ?data-pane=${this.pane !== null} @keydown=${this.onKeydown}>
         <span class="probe" hidden></span>
         ${widget ? html`
           <button type="button" class="launcher" aria-label=${name} title=${name} aria-expanded=${String(this.widgetOpen)} aria-controls="oa-panel"
@@ -1155,7 +1204,8 @@ export class AgentChat extends LitElement {
             @oa-delete=${(event: CustomEvent<{ id: string }>) => this.askDelete(event.detail.id)}
             @oa-file=${(event: CustomEvent<{ id: string; filing: Filing; focus?: boolean }>) => this.file(event.detail.id, event.detail.filing, event.detail.focus !== false)}
             @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
-            @oa-hide-list=${() => this.toggleList(false)}></ood-agent-conversations>
+            @oa-hide-list=${() => this.toggleList(false)}
+            @oa-close-list=${() => this.showList(false)}></ood-agent-conversations>
           ${widget ? html`<div class="main">${body}</div>` : html`<main class="main">${body}</main>`}
           ${this.pane ? this.paneView(this.pane) : nothing}
         </div>

@@ -6,6 +6,10 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The full page opens with the conversation list hidden, so the thread gets the width and a shared screen does not show past questions. Show conversations docks it beside the thread and Hide conversations puts it away; the browser remembers which, falling back to hidden when storage is off. The panel on Dashboard pages is unchanged.
+
 ### Added
 
 - XDMoD charts on the chat page. A chart a server with `charts` sends is drawn under the answer of its turn with Observable Plot, by the shared `@connectci/xdmod-charts` rules, with its caption, a Table view, CSV and PNG downloads, the XDMoD link and a larger view. The page's CSP adds `blob:` to `img-src` for the PNG. Plot is loaded only when the first chart is shown, and a chart over 256 KB is ignored.

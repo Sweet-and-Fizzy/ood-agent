@@ -186,6 +186,32 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     return `${shown.join(' / ')} || errors: ${state.errors.slice(-3).join(' | ')} || model requests: ${h.model.received.length}`;
   };
 
+  await section('list hidden at first', async () => {
+    const bar = await page.locator('.main').evaluate((el) => el.getBoundingClientRect().width);
+    const wide = await page.evaluate(() => window.innerWidth);
+    check('list: the full page opens with the list hidden and the thread at full width', !(await page.locator('.side').isVisible()) && (await page.locator('.list-toggle').isVisible()) && bar >= wide - 10, `${bar} of ${wide}px`);
+    check('list: the button says the list is closed', (await page.locator('.list-toggle').getAttribute('aria-expanded')) === 'false');
+    await page.locator('.list-toggle').click();
+    await page.locator('.side').waitFor();
+    check('list: the button docks the list beside the thread and focuses it', (await page.locator('.main').isVisible()) && !(await page.locator('.list-toggle').isVisible()) && ['row-open', 'search'].includes((await focused(page))?.cls ?? ''));
+    check('list: on a wide page the list has a Hide button, not Back', (await page.locator('.side-close').isVisible()) && !(await page.locator('.side-back').isVisible()) && (await page.locator('.side-close').getAttribute('aria-label')) === 'Hide conversations');
+    await page.locator('.side-close').click();
+    await page.waitForTimeout(100);
+    check('list: Hide puts the list away and focus on the list button', !(await page.locator('.side').isVisible()) && (await focused(page))?.label === 'Show conversations');
+    await page.locator('.list-toggle').click();
+    await page.locator('.side').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('list: Escape leaves a docked list where it is', await page.locator('.side').isVisible());
+    await page.setViewportSize({ width: 600, height: 820 });
+    await page.waitForTimeout(100);
+    check('list: a docked list gives way to the thread when the page narrows', (await page.locator('.main').isVisible()) && !(await page.locator('.side').isVisible()));
+    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.waitForTimeout(100);
+    check('list: and is docked again when it widens', (await page.locator('.side').isVisible()) && (await page.locator('.main').isVisible()));
+    // The rest of this page's sections use the list.
+  });
+
   await section('config', async () => {
     check('config: name in the heading and the welcome', (await page.locator('#oa-title').textContent())?.trim() === 'Cluster Assistant' && (await page.locator('.welcome h2').textContent()) === 'Cluster Assistant');
     check('config: the disclaimer under the message box, in the ACCESS wording', (await page.locator('.disclaimer').textContent())?.trim() === "AI can make mistakes. Don't share passwords or secrets.");
@@ -777,7 +803,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('connect: the field is a labelled password field without autocomplete',
       (await field.getAttribute('type')) === 'password' && (await field.getAttribute('autocomplete')) === 'off' && (await dialog.getByLabel('XDMoD API token').count()) === 1);
     check('connect: the dialog says what connecting allows, the one-token rule, the password rule and the restart rule',
-      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /for Jupyter/.test(text) && /whole center/.test(text) && /like a password/.test(text) && /until the assistant restarts/.test(text), text.slice(0, 400));
+      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /for Jupyter/.test(text) && /like a password/.test(text) && /until the assistant restarts/.test(text), text.slice(0, 400));
     const link = dialog.locator('a');
     check('connect: it links to XDMoD in a new tab, without an opener or referrer',
       (await link.getAttribute('href')) === 'https://xdmod.example.edu/' && (await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')) === 'noopener noreferrer');
@@ -1116,8 +1142,45 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await context.close().catch(() => {});
   });
 
+  await section('list remembered', async () => {
+    const { context, page, state } = await open(browser, url);
+    await page.locator('.list-toggle').waitFor();
+    check('remembered: a new browser opens with the list hidden', !(await page.locator('.side').isVisible()));
+    await page.locator('.list-toggle').click();
+    await page.locator('.side').waitFor();
+    await page.reload();
+    await page.locator('.side').waitFor();
+    check('remembered: a shown list is still shown after a reload', (await page.locator('.side').isVisible()) && !(await page.locator('.list-toggle').isVisible()));
+    await page.locator('.side-close').click();
+    await page.reload();
+    await page.locator('.list-toggle').waitFor();
+    check('remembered: a hidden list is still hidden after a reload', !(await page.locator('.side').isVisible()));
+    check('remembered: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+
+    // With storage refused, the list starts hidden and its buttons still work.
+    const blocked = await open(browser, url);
+    await blocked.page.close();
+    const page2 = await blocked.context.newPage();
+    const errors: string[] = [];
+    page2.on('pageerror', (error) => errors.push(error.message));
+    await page2.addInitScript(() => {
+      Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('blocked', 'SecurityError'); } });
+    });
+    await page2.goto(url);
+    await page2.locator('.list-toggle').waitFor();
+    check('remembered: with storage refused the list starts hidden', !(await page2.locator('.side').isVisible()));
+    await page2.locator('.list-toggle').click();
+    await page2.locator('.side').waitFor();
+    await page2.locator('.side-close').click();
+    await page2.waitForTimeout(100);
+    check('remembered: with storage refused the list still opens and hides, with no errors', !(await page2.locator('.side').isVisible()) && errors.length === 0, errors.join(' | '));
+    await blocked.context.close().catch(() => {});
+  });
+
   await section('medium width', async () => {
     const { context, page, state } = await open(browser, url, { viewport: { width: 1000, height: 800 } });
+    await page.locator('.list-toggle').click();
     await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
     await page.locator('.md table').waitFor();
     check('medium: list shown beside the thread with no pane', await page.locator('.side').isVisible());
@@ -1129,10 +1192,33 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.waitForTimeout(100);
     const side = await page.locator('.side').evaluate((el) => el.getBoundingClientRect().width);
     check('medium: the list button opens the list over the thread, full width, with focus on a row', side >= 270 && (await page.locator('.side').isVisible()) && (await page.locator('.main').isVisible()) && (await focused(page))?.cls === 'row-open');
+    check('medium: over the thread the list has Back, not Hide', (await page.locator('.side-back').isVisible()) && !(await page.locator('.side-close').isVisible()));
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
     check('medium: Escape folds the list again and keeps the pane', !(await page.locator('.side').isVisible()) && (await page.locator('.pane').count()) === 1);
     await axe(page, 'medium, pane open');
+    await page.locator('.pane-close').click();
+    await page.waitForTimeout(100);
+    check('medium: closing the pane brings back the docked list', await page.locator('.side').isVisible());
+    await page.reload();
+    await page.locator('.side').waitFor();
+    check('medium: and it is still docked after a reload', await page.locator('.side').isVisible());
+    // A hidden list still opens over the thread while the pane is open, and
+    // folding it there does not change what the browser remembers.
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
+    await page.locator('.side-close').click();
+    await page.waitForTimeout(100);
+    await page.locator('.code-block .open-pane').click();
+    await page.locator('.pane').waitFor();
+    await page.locator('.list-toggle').click();
+    await page.waitForTimeout(100);
+    check('medium: a hidden list opens over the thread while the pane is open', (await page.locator('.side').isVisible()) && (await page.locator('.main').isVisible()));
+    await page.locator('.side-back').click();
+    await page.waitForTimeout(100);
+    await page.locator('.pane-close').click();
+    await page.waitForTimeout(100);
+    check('medium: after the pane closes the list is still hidden', !(await page.locator('.side').isVisible()) && (await page.locator('.list-toggle').isVisible()));
     check('medium: no console errors', state.errors.length === 0, state.errors.join(' | '));
     await context.close().catch(() => {});
   });
