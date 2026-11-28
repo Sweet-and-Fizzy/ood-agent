@@ -188,7 +188,7 @@ The token is kept only in the memory of the user's per-user server. It is never 
 
 Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`. Such a page can call the assistant's routes as the signed-in user, so it could connect the user's assistant to another XDMoD account or read the assistant's answers. The same already holds for ood-api's tools, as [Before turning it on](#before-turning-it-on) describes. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
-XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. On XDMoD 11.0, any token can download the whole center's job records, with usernames, through the raw-data export, not only its holder's. The page says so and tells users to treat the token like a password. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
+XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. The page tells users to treat the token like a password, since anyone who has it can use XDMoD as them. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
 
 ## Checking the approval checks with your model
 
