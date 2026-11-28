@@ -14,7 +14,7 @@ import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './t
 import type { AgentThread } from './thread.js';
 import './thread.js';
 import { setToolResults } from './markdown.js';
-import { argText, itemsFrom, type Item, type PaneItem } from './view.js';
+import { argText, chartFrom, itemsFrom, type Item, type PaneItem } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
 // OOD serves every app under /pun/; the Dashboard is the system app beside this one.
@@ -125,6 +125,7 @@ export class AgentChat extends LitElement {
     connectMessage: { state: true },
     connectWarned: { state: true },
     connectBusy: { state: true },
+    scheme: { state: true },
   };
 
   /** page: the app's own full page. widget: a button and panel on another page. */
@@ -164,6 +165,8 @@ export class AgentChat extends LitElement {
   /** The last token sent works but is not the user's, so Connect anyway is offered. */
   declare connectWarned: boolean;
   declare connectBusy: boolean;
+  /** The colour scheme in use, which charts draw their series for. */
+  declare scheme: 'light' | 'dark';
 
   /** How often the conversation is read again while a change runs. */
   pollMs = 10_000;
@@ -210,6 +213,7 @@ export class AgentChat extends LitElement {
     this.connectMessage = '';
     this.connectWarned = false;
     this.connectBusy = false;
+    this.scheme = 'light';
   }
 
   private get widget(): boolean {
@@ -276,6 +280,7 @@ export class AgentChat extends LitElement {
     }
     if (valid(theme.accent)) root.style.setProperty('--theme-accent', theme.accent);
     root.dataset.scheme = scheme;
+    this.scheme = scheme;
 
     const fg = read('--fg');
     const [bg, sunken, hover, warnBg, dangerBg] = ['--bg', '--sunken', '--hover', '--warn-bg', '--danger-bg'].map(read) as [Rgb, Rgb, Rgb, Rgb, Rgb];
@@ -823,10 +828,21 @@ export class AgentChat extends LitElement {
       case 'TOOL_CALL_RESULT': {
         const tool = this.findTool(event.toolCallId);
         if (tool) {
-          tool.result = event.content ?? '';
+          tool.result = typeof event.content === 'string' ? event.content : '';
           tool.status = tool.result.startsWith('Error:') ? 'failed' : 'done';
         }
         this.touch();
+        break;
+      }
+      // A chart a tool sent, keyed by its call; the thread shows the turn's last one.
+      case 'ACTIVITY_SNAPSHOT': {
+        const tool = event.activityType === 'xdmod-chart' ? this.findTool(event.messageId) : undefined;
+        const content = typeof event.content === 'object' ? event.content : undefined;
+        const chart = tool && content ? chartFrom(tool.id, content.chart, content.instance) : undefined;
+        if (tool && chart) {
+          tool.chart = chart;
+          this.touch();
+        }
         break;
       }
       case 'STEP_STARTED':
@@ -1166,7 +1182,7 @@ export class AgentChat extends LitElement {
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
-              .ratings=${this.ratings} .canRetry=${this.canRetry}
+              .ratings=${this.ratings} .canRetry=${this.canRetry} .scheme=${this.scheme} .widget=${widget}
               @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>

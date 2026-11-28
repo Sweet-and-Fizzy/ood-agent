@@ -78,3 +78,12 @@ test('the not-connected sentence appears only when the connect server is availab
   assert.doesNotMatch(none, /has not connected/);
   assert.doesNotMatch(systemPrompt(loaded.settings, plain, context), /has not connected/);
 });
+
+test('the chart line is present only when a server offered in the run has charts', () => {
+  const line = "When a tool's answer is shown as a chart, summarize what it shows and point to the chart; don't list every value, and never state a number the chart doesn't show.";
+  const charted = systemPrompt(withServers.settings, { available: true, servers: [{ name: 'xdmod', display: 'XDMoD', charts: true }] }, context);
+  assert.equal(charted.split(line).length, 2, 'the line appears once');
+  const plainServer = systemPrompt(withServers.settings, { available: true, servers: [{ name: 'xdmod', display: 'XDMoD' }] }, context);
+  assert.ok(!plainServer.includes(line));
+  assert.ok(!systemPrompt(loaded.settings, plain, context).includes(line));
+});

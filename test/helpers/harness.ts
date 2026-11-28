@@ -1,6 +1,6 @@
 // Runs the run loop against the fake model and the fake tool helper, and
 // checks every event stream with AG-UI's own verifier.
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
@@ -26,6 +26,10 @@ export interface FakeServer {
   exitAtStart?: boolean;
   /** The server has a `connect` section, so it is given the Connections token. */
   connect?: boolean;
+  /** The server's `charts` setting. */
+  charts?: { origin: string };
+  /** Served by the fake's usage_chart as structuredContent.chart. */
+  chart?: unknown;
 }
 
 export interface HarnessOptions {
@@ -82,12 +86,16 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     const dir = mkdtempSync(join(tmpdir(), `ood-agent-server-${name}-`));
     const envLog = join(dir, 'env.log');
     const tokenLog = join(dir, 'token.log');
-    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}) });
+    // The chart goes in a file: a large one would pass the limit on one environment variable.
+    const chartFile = join(dir, 'chart.json');
+    if (fake.chart !== undefined) writeFileSync(chartFile, JSON.stringify(fake.chart));
+    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}), ...(fake.chart === undefined ? {} : { FAKE_TOOLS_CHART_FILE: chartFile }) });
     servers[name] = { log: made.log, envLog, tokenLog };
     serverSettings[name] = {
       command: made.command,
       display: fake.display,
       ...(fake.connect ? { connect: { kind: 'xdmod', check_args: ['check'], url: 'https://xdmod.example.edu/' } } : {}),
+      ...(fake.charts ? { charts: fake.charts } : {}),
     };
   }
   const loaded = interpret({

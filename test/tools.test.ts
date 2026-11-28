@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
@@ -230,4 +231,20 @@ test('the Project Manager tools have names the page can show', () => {
   assert.equal(displayName('list_projects'), 'List projects');
   assert.equal(displayName('get_project'), 'Look up a project');
   assert.equal(displayName('open_launcher'), 'Link to a launcher');
+});
+
+test('a read keeps structuredContent beside the text', async () => {
+  const chart = { version: 1, marker: 'structured' };
+  const chartFile = join(mkdtempSync(join(tmpdir(), 'ood-agent-chart-')), 'chart.json');
+  writeFileSync(chartFile, JSON.stringify(chart));
+  const { command } = fakeToolsCommand('xdmod', { FAKE_TOOLS_CHART_FILE: chartFile });
+  const child = await ToolChild.start(command, [], process.env, 10_000);
+  try {
+    const result = await child.read('usage_chart', {}, 5000);
+    assert.equal(result.text, 'usage by resource, two resources');
+    assert.deepEqual(result.structured, { chart });
+    assert.equal((await child.read('describe_xdmod', {}, 5000)).structured, undefined, 'a result without it has none');
+  } finally {
+    child.close();
+  }
 });

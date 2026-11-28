@@ -49,6 +49,8 @@ export interface ToolServer {
   env: string[];
   display: string;
   connect?: { kind: 'xdmod'; check_args: string[]; url: string };
+  /** Set when the server's charts may be shown; `origin` is the only origin its chart links may point at. */
+  charts?: { origin: string };
 }
 
 export interface Settings {
@@ -202,7 +204,7 @@ function theme(value: unknown): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect'];
+const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts'];
 const CONNECT_KEYS = ['kind', 'check_args', 'url'];
 
 function connect(value: unknown, where: string): NonNullable<ToolServer['connect']> {
@@ -216,6 +218,22 @@ function connect(value: unknown, where: string): NonNullable<ToolServer['connect
   const address = text(value.url, `${where}.url`);
   if (!/^https:\/\/[^\s\\]+$/i.test(address)) fail(`${where}.url must be an https address`);
   return { kind: 'xdmod', check_args: checkArgs, url: address };
+}
+
+function charts(value: unknown, where: string): NonNullable<ToolServer['charts']> {
+  if (!isRecord(value)) fail(`${where} must be a mapping`);
+  for (const key of Object.keys(value)) {
+    if (key !== 'origin') fail(`unknown setting ${where}.${key}`);
+  }
+  const origin = text(value.origin, `${where}.origin`);
+  let parsed: URL | undefined;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    // Left undefined, and refused below.
+  }
+  if (parsed?.protocol !== 'https:') fail(`${where}.origin must be an https URL`);
+  return { origin: parsed.origin };
 }
 
 function servers(value: unknown): Record<string, ToolServer> {
@@ -245,6 +263,7 @@ function servers(value: unknown): Record<string, ToolServer> {
       env,
       display: text(entry.display, `${where}.display`),
       ...(entry.connect === undefined ? {} : { connect: connect(entry.connect, `${where}.connect`) }),
+      ...(entry.charts === undefined ? {} : { charts: charts(entry.charts, `${where}.charts`) }),
     };
   }
   if (Object.values(result).filter((server) => server.connect !== undefined).length > 1) {

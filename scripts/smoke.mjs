@@ -79,6 +79,10 @@ try {
   check(/default-src 'none'/.test(page.headers.get('content-security-policy') ?? ''), 'the page carries the CSP');
   const script = await get('/assets/app.js');
   check(script.status === 200 && /javascript/.test(script.headers.get('content-type') ?? ''), 'the page script is served');
+  for (const split of ['chunk.js', 'chart.js']) {
+    const part = await get(`/assets/${split}`);
+    check(part.status === 200 && /javascript/.test(part.headers.get('content-type') ?? '') && (await part.text()).length > 0, `the page script's split file ${split} is served`);
+  }
   const style = await get('/assets/app.css');
   check(style.status === 200, 'the page stylesheet is served');
   const settings = await (await get('/api/config')).json();

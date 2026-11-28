@@ -58,8 +58,8 @@ function whenLine(context: PromptContext): string {
 /** What the run's tools are, for the prompt. */
 export interface PromptTools {
   available: boolean;
-  /** The extra servers whose tools this run offers. */
-  servers: { name: string; display: string }[];
+  /** The extra servers whose tools this run offers; `charts` when their charts are shown. */
+  servers: { name: string; display: string; charts?: boolean }[];
   /** The display names of extra servers configured at the site that this run could not start. */
   unavailable?: string[];
   /** The site's policies for assistants, from ood-api; '' or absent when it has none. */
@@ -76,6 +76,9 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   ];
   if (!tools.available) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
   for (const server of tools.servers) parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
+  if (tools.servers.some((server) => server.charts)) {
+    parts.push("When a tool's answer is shown as a chart, summarize what it shows and point to the chart; don't list every value, and never state a number the chart doesn't show.");
+  }
   for (const display of tools.unavailable ?? []) {
     parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);
   }

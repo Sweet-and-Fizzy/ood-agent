@@ -184,3 +184,22 @@ test('a bad server name or an unknown prefix in tools.writes turns the app off',
   const r = interpret({ ...base, tools: { writes: ['other__thing'] } });
   assert.ok(!r.ok); assert.match(r.reason, /other__thing/);
 });
+
+test('charts.origin must be an https URL', () => {
+  const base = { enabled: true, model: { base_url: 'http://m', name: 'm' } };
+  const withCharts = (charts: unknown) => interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', charts } } });
+  const good = withCharts({ origin: 'https://xdmod.example.edu/' });
+  assert.ok(good.ok);
+  assert.deepEqual(good.settings.servers.xdmod?.charts, { origin: 'https://xdmod.example.edu' }, 'kept as the origin alone');
+  for (const bad of [{ origin: 'http://xdmod.example.edu' }, { origin: 'xdmod.example.edu' }, { origin: 'javascript:alert(1)' }, {}, 'https://xdmod.example.edu', { origin: 'https://x', extra: 1 }]) {
+    const r = withCharts(bad);
+    assert.ok(!r.ok, JSON.stringify(bad));
+    assert.match(r.reason, /servers\.xdmod\.charts/);
+  }
+});
+
+test('charts is optional', () => {
+  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'X' } } });
+  assert.ok(r.ok);
+  assert.equal(r.settings.servers.xdmod?.charts, undefined);
+});

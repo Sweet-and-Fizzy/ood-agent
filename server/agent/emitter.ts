@@ -2,6 +2,7 @@
 // every text message, tool call and step is closed before the run ends,
 // however it ends.
 import { EventType, type BaseEvent, type Interrupt, type Message } from '@ag-ui/core';
+import type { ChartPayload } from '@connectci/xdmod-charts';
 import { randomId } from '../store/files.js';
 
 export type Send = (event: BaseEvent) => void;
@@ -59,6 +60,11 @@ export class Emitter {
   toolResult(toolCallId: string, messageId: string, content: string): void {
     this.endText();
     this.emit({ type: EventType.TOOL_CALL_RESULT, toolCallId, messageId, content, role: 'tool' });
+  }
+
+  /** A tool call's chart, for the page alone; keyed by the call's id. */
+  chart(toolCallId: string, chart: ChartPayload, instance: NonNullable<ChartPayload['instance']>): void {
+    this.emit({ type: EventType.ACTIVITY_SNAPSHOT, messageId: toolCallId, activityType: 'xdmod-chart', content: { chart, instance } });
   }
 
   /** Starts a progress step; its name is unique, and the words to show go in metadata. */

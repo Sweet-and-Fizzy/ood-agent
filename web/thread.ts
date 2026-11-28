@@ -9,7 +9,18 @@ import type { Config, Interrupt, Rating } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, readSummary, revealHidden, type Item, type PaneItem, type ToolView } from './view.js';
+import { argText, readSummary, revealHidden, turnCharts, type ChartShown, type Item, type PaneItem, type ToolView } from './view.js';
+
+// The chart element, with Plot and d3, is fetched the first time a chart is
+// shown, so a page or Dashboard widget that never shows one doesn't load it.
+// A failed fetch is tried again by the next render that needs it.
+let chartModule: Promise<unknown> | undefined;
+function loadChart(): void {
+  chartModule ??= import('./chart.js').catch((error: unknown) => {
+    chartModule = undefined;
+    console.error('ood-agent: the chart module did not load', error);
+  });
+}
 
 function brief(args: string): string {
   try {
@@ -62,6 +73,8 @@ export class AgentThread extends LitElement {
     paneKey: { attribute: false },
     ratings: { attribute: false },
     canRetry: { attribute: false },
+    scheme: { attribute: false },
+    widget: { attribute: false },
   };
 
   /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
@@ -97,6 +110,10 @@ export class AgentThread extends LitElement {
   declare ratings: Record<string, Rating>;
   /** The last answer can be tried again. */
   declare canRetry: boolean;
+  /** The colour scheme the page is in, for charts' series colours. */
+  declare scheme: 'light' | 'dark';
+  /** Shown as a widget on another page, whose own CSP may not allow drawing a chart's PNG. */
+  declare widget: boolean;
   private pinned = true;
 
   constructor() {
@@ -118,6 +135,8 @@ export class AgentThread extends LitElement {
     this.paneKey = null;
     this.ratings = {};
     this.canRetry = false;
+    this.scheme = 'light';
+    this.widget = false;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -208,10 +227,22 @@ export class AgentThread extends LitElement {
 
   override render() {
     const empty = !this.loading && this.items.length === 0 && !this.busy;
+    const charts = turnCharts(this.items);
+    if (charts.size > 0) loadChart();
+    // A turn's chart follows its last message as an entry of its own, keyed by
+    // the call that sent it: when the answer arrives after the tool call, the
+    // answer is inserted before the chart, and the chart element, with its
+    // view, open dialog and focus, stays where it is.
+    const entries: Array<{ key: string; item: Item } | { key: string; chart: ChartShown; answer: string }> = [];
+    for (const item of this.items) {
+      entries.push({ key: item.id, item });
+      const chart = charts.get(item.id);
+      if (chart) entries.push({ key: `chart:${chart.toolCallId}`, chart, answer: item.id });
+    }
     return html`
       <div class="column">
         ${empty ? this.welcome() : nothing}
-        ${repeat(this.items, (item) => item.id, (item) => (item.kind === 'user' ? this.user(item) : this.assistant(item)))}
+        ${repeat(entries, (entry) => entry.key, (entry) => ('chart' in entry ? this.chart(entry.chart, entry.answer) : entry.item.kind === 'user' ? this.user(entry.item) : this.assistant(entry.item)))}
         ${this.stopped && !this.lastIsIncomplete() ? html`<p class="stopped">${icon('stop')}${t('stopped')}</p>` : nothing}
         ${this.approvals.map((interrupt) => this.approval(interrupt))}
         ${this.changeRunning ? html`<p class="running">${icon('clock')}<span>${t('change_running')}</span></p>` : nothing}
@@ -242,6 +273,14 @@ export class AgentThread extends LitElement {
         <h2 class="vh">${t('you')}</h2>
         <p>${item.text}</p>
       </article>`;
+  }
+
+  /** A turn's chart, under the message `answer` (its last), which it names for tests and readers of the DOM. */
+  private chart(chart: ChartShown, answer: string) {
+    return html`
+      <div class="msg-chart" data-chart-for=${answer}>
+        <oa-chart data-call=${chart.toolCallId} .chart=${chart.chart} .instance=${chart.instance} .scheme=${this.scheme} .png=${!this.widget}></oa-chart>
+      </div>`;
   }
 
   private assistant(item: Extract<Item, { kind: 'assistant' }>) {

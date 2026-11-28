@@ -75,6 +75,21 @@ test('the page and every answer carry the CSP and nosniff, and the bare path red
   await h.close();
 });
 
+test('the CSP allows blob: images and nothing else new', () => {
+  // PNG export draws the chart's SVG through an object URL the page made.
+  assert.equal(CSP, [
+    "default-src 'none'",
+    "script-src 'self'",
+    "style-src 'self'",
+    "connect-src 'self'",
+    "img-src 'self' blob:",
+    "font-src 'self'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join('; '));
+});
+
 test('requests another site could send are refused', async () => {
   const h = await harness();
   const { url, origin, server } = await serve(h);

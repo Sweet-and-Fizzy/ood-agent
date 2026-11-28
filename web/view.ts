@@ -1,5 +1,23 @@
 // How stored and streamed messages become what the thread shows.
+import { isChartWorthy, parsePayload, type ChartPayload } from '@connectci/xdmod-charts';
 import type { CallView, Message } from './api.js';
+
+/** A chart to draw: the payload, and the XDMoD instance the site's settings name for its server. */
+export interface ChartShown {
+  toolCallId: string;
+  chart: ChartPayload;
+  instance?: { name: string; url: string };
+}
+
+const isInstance = (value: unknown): value is { name: string; url: string } =>
+  !!value && typeof value === 'object' && typeof (value as { name?: unknown }).name === 'string' && typeof (value as { url?: unknown }).url === 'string';
+
+/** A tool's chart as the page draws it, or undefined when it is not a payload this page knows or holds a single value. */
+export function chartFrom(toolCallId: string, chart: unknown, instance: unknown): ChartShown | undefined {
+  const parsed = parsePayload(chart);
+  if (!parsed || !isChartWorthy(parsed)) return undefined;
+  return { toolCallId, chart: parsed, ...(isInstance(instance) ? { instance: { name: instance.name, url: instance.url } } : {}) };
+}
 
 export interface ToolView {
   id: string;
@@ -9,6 +27,8 @@ export interface ToolView {
   result?: string;
   /** running, done, failed, or a write's state: pending, claimed, unknown, declined, expired, superseded, stopped. */
   status: string;
+  /** The chart the tool sent beside its text. */
+  chart?: ChartShown;
 }
 
 export type Item =
@@ -31,6 +51,12 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
     else if (message.role === 'assistant') {
       const views = (message.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, args: c.function.arguments, status: 'done' }));
       for (const view of views) tools.set(view.id, view);
+      // A turn's charts come on its last assistant message, keyed by the call that sent each.
+      for (const record of message.metadata?.charts ?? []) {
+        const tool = tools.get(record.toolCallId);
+        const chart = chartFrom(record.toolCallId, record.chart, record.instance);
+        if (tool && chart) tool.chart = chart;
+      }
       const incomplete = message.metadata?.incomplete;
       items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}) });
     } else {
@@ -40,6 +66,31 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   }
   for (const tool of tools.values()) tool.status = toolStatus(tool, calls, false);
   return items;
+}
+
+/**
+ * The chart each turn shows: the last one its tools sent, under the turn's
+ * last assistant message, by that message's id.
+ */
+export function turnCharts(items: Item[]): Map<string, ChartShown> {
+  const shown = new Map<string, ChartShown>();
+  let answer: string | undefined;
+  let chart: ChartShown | undefined;
+  const endTurn = () => {
+    if (answer && chart) shown.set(answer, chart);
+    answer = undefined;
+    chart = undefined;
+  };
+  for (const item of items) {
+    if (item.kind === 'user') {
+      endTurn();
+      continue;
+    }
+    answer = item.id;
+    for (const tool of item.tools) if (tool.chart) chart = tool.chart;
+  }
+  endTurn();
+  return shown;
 }
 
 const SUMMARY_LIMIT = 300;
