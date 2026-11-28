@@ -2,7 +2,7 @@
 // the archived conversations; and a menu of actions on each row. It owns only
 // view state; changes are requested from the parent through events:
 //
-//   oa-open { id }    oa-delete { id }    oa-file { id, filing }    oa-hide-list
+//   oa-open { id }    oa-delete { id }    oa-file { id, filing }    oa-hide-list    oa-close-list
 //   oa-say { text }
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
@@ -98,6 +98,7 @@ export class AgentConversations extends LitElement {
       <h2 class="vh" id="oa-list-title">${t('conversations')}</h2>
       <div class="side-head">
         <button type="button" class="btn ghost icon-btn side-back" aria-label=${t('hide_list')} title=${t('hide_list')} @click=${() => this.emit('oa-hide-list')}>${icon('back')}</button>
+        <button type="button" class="btn ghost icon-btn side-close" aria-label=${t('hide_list_wide')} title=${t('hide_list_wide')} @click=${() => this.emit('oa-close-list')}>${icon('close')}</button>
         <label class="search-box">
           ${icon('search')}
           <input class="search" type="search" aria-label=${t('search')} placeholder=${t('search_placeholder')} autocomplete="off"

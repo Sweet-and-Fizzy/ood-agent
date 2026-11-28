@@ -326,7 +326,8 @@ code, pre {
 }
 
 .list-toggle,
-.side-back {
+.side-back,
+.side-close {
   display: none;
 }
 
@@ -1454,6 +1455,33 @@ ood-agent-composer {
   .oa[data-pane] ood-agent-thread,
   .oa[data-pane] ood-agent-composer {
     visibility: hidden;
+  }
+}
+
+/* ---- Full page, wide: the list is shown only when asked for ------------- */
+
+/* The full page opens with the list hidden and the thread at full width. The
+   list button docks it beside the thread, and a button in the list hides it
+   again; the page remembers which. With the pane open below 72rem the list
+   still opens over the thread from the same button, as above. */
+@container oa (width > 44rem) {
+  .oa[data-mode="page"]:not([data-list-shown]):not([data-pane][data-list-open]) .side {
+    display: none;
+  }
+
+  .oa[data-mode="page"]:not([data-list-shown]) .list-toggle {
+    display: inline-flex;
+  }
+
+  .oa[data-mode="page"][data-list-shown] .side-close {
+    display: inline-flex;
+  }
+}
+
+/* Where the pane folds the list over the thread, its back button closes it. */
+@container oa (44rem < width <= 72rem) {
+  .oa[data-mode="page"][data-pane] .side-close {
+    display: none;
   }
 }
 

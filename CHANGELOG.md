@@ -6,6 +6,10 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The full page opens with the conversation list hidden, so the thread gets the width and a shared screen does not show past questions. Show conversations docks it beside the thread and Hide conversations puts it away; the browser remembers which, falling back to hidden when storage is off. The panel on Dashboard pages is unchanged.
+
 ### Added
 
 - The site's policies for assistants, the Markdown files ood-api serves from `/etc/ood/config/agents.d` as `ood://context`, are read at the start of each turn and added to the model's instructions, up to 32 KiB.
