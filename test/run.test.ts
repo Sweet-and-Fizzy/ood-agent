@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
-import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
+import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
@@ -871,4 +871,56 @@ test('a server that starts but has every tool left out counts as unavailable', a
   assert.deepEqual(tools.availableServers(), ['']);
   assert.deepEqual(tools.unavailableServers(), ['xdmod']);
   tools.close();
+});
+
+async function withContextEnv<T>(env: Record<string, string>, body: () => Promise<T>): Promise<T> {
+  const saved = Object.fromEntries(Object.keys(env).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, env);
+  try {
+    return await body();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+test("the prompt carries the site's policies from ood-api", async () => {
+  await withContextEnv({ FAKE_TOOLS_CONTEXT: '# Login nodes\nDo not run heavy work on login nodes; use the batch partition.\n' }, async () => {
+    const h = await harness();
+    h.model.push({ text: 'ok' });
+    await h.say('can I run R on the login node?');
+    const prompt = systemText(h);
+    assert.match(prompt, /The site's administrators set these policies for assistants\./);
+    assert.match(prompt, /Do not run heavy work on login nodes; use the batch partition\./);
+    await h.close();
+  });
+});
+
+test('with no site policies, or policies that cannot be read, the prompt has no policy section', async () => {
+  const cases: Record<string, string>[] = [{ FAKE_TOOLS_CONTEXT: '  \n' }, { FAKE_TOOLS_CONTEXT_FAIL: '1' }];
+  for (const env of cases) {
+    await withContextEnv(env, async () => {
+      const h = await harness();
+      h.model.push({ text: 'ok' });
+      await h.say('hi');
+      assert.doesNotMatch(systemText(h), /set these policies/);
+      assert.equal(h.model.received.length, 1, 'the turn still runs');
+      await h.close();
+    });
+  }
+});
+
+test("the site's policies are cut to the prompt's limit", async () => {
+  const long = `${'a'.repeat(MAX_SITE_CONTEXT_BYTES)}TAIL`;
+  await withContextEnv({ FAKE_TOOLS_CONTEXT: long }, async () => {
+    const h = await harness();
+    h.model.push({ text: 'ok' });
+    await h.say('hi');
+    const prompt = systemText(h);
+    assert.match(prompt, /set these policies/);
+    assert.doesNotMatch(prompt, /TAIL/);
+    await h.close();
+  });
 });

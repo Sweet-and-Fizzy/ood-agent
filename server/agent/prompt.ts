@@ -60,6 +60,8 @@ export interface PromptTools {
   servers: { name: string; display: string }[];
   /** The display names of extra servers configured at the site that this run could not start. */
   unavailable?: string[];
+  /** The site's policies for assistants, from ood-api; '' or absent when it has none. */
+  siteContext?: string;
   /** The server with a connect, when it is offered in this run. */
   connect?: { display: string; connected: boolean };
 }
@@ -78,6 +80,9 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   if (tools.connect && !tools.connect.connected) {
     const name = tools.connect.display;
     parts.push(`The user has not connected their ${name} account, so ${name} can answer only site-wide questions. For questions about their own ${name} jobs or usage, tell them to use Connect ${name} on this page.`);
+  }
+  if (tools.siteContext) {
+    parts.push(`The site's administrators set these policies for assistants. Follow them, and when one bears on the user's question, say that it is this site's policy.\n\n${tools.siteContext}`);
   }
   if (settings.prompt.file) {
     try {

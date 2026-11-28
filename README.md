@@ -95,7 +95,7 @@ model:
 | `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
 | `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
-| `prompt.file` | none | A file with the site's own instructions for the model, added after the app's |
+| `prompt.file` | none | A file with the site's own instructions for the model, added after the app's and after the site's policies (see below). Use it for what only this assistant needs; policies every assistant should follow belong in `agents.d` |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
 `limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
@@ -111,6 +111,20 @@ Each running turn calls the model and holds one tool helper, about 50 MB, on the
 **Conversations** can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team. Ratings follow the ACCESS agent's contract (`PUT api/threads/:id/messages/:message_id/rating` with `{ "rating": "helpful" | "not_helpful" }`), and the model never sees them. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Free-text feedback on a not-helpful rating (at most 500 characters; longer is refused with 400, and feedback on a helpful rating is ignored) is accepted for ACCESS compatibility but not kept until the app has somewhere on the site's side to send it. They are saved in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 **The tools' restrictions** come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
+
+## The site's policies
+
+ood-api serves the Markdown files in `/etc/ood/config/agents.d` as its `ood://context` resource, for any assistant that connects to it. ood-agent reads it at the start of each turn and adds it to the model's instructions, so a site writes its rules once for every assistant. For example, `/etc/ood/config/agents.d/usage.md`:
+
+```markdown
+# Using the clusters
+
+- Don't run heavy work on the login nodes; submit it to the `batch` partition.
+- The `gpu` partition is for jobs that use GPUs.
+- Files in /fs/scratch not used for 30 days are removed.
+```
+
+The model is told to follow these and to say when an answer rests on one. They are guidance for the model, not limits: what the assistant can do is set by ood-api's settings and the approval cards. Up to 32 KiB is used; a longer text is cut and the cut is logged.
 
 ## Checking a model before turning it on
 

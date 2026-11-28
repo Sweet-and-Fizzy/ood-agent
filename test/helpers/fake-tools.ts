@@ -87,6 +87,15 @@ function buildXdmod(): McpServer {
 function buildOodApi(): McpServer {
   const server = new McpServer({ name: 'fake-ood-api', version: '0.0.0' });
 
+  // FAKE_TOOLS_CONTEXT serves ood://context with that text, as ood-api serves
+  // a site's agents.d files; FAKE_TOOLS_CONTEXT_FAIL makes reading it fail.
+  if (process.env.FAKE_TOOLS_CONTEXT !== undefined || process.env.FAKE_TOOLS_CONTEXT_FAIL) {
+    server.registerResource('cluster-context', 'ood://context', { mimeType: 'text/markdown' }, async (uri) => {
+      if (process.env.FAKE_TOOLS_CONTEXT_FAIL) throw new Error('context unreadable');
+      return { contents: [{ uri: uri.href, text: process.env.FAKE_TOOLS_CONTEXT ?? '' }] };
+    });
+  }
+
   server.registerTool(
     'list_jobs',
     { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
