@@ -987,7 +987,7 @@ test("the site's policies are cut to the prompt's limit", async () => {
 });
 
 test('a link on another origin is dropped', async () => {
-  for (const link of ['https://evil.example/#x', 'http://xdmod.example.edu/#x', 'https://xdmod.example.edu.evil.example/', 'not a url']) {
+  for (const link of ['https://evil.example/#x', 'http://xdmod.example.edu/#x', 'https://xdmod.example.edu.evil.example/', 'https://xdmod.example.edu@evil.example/', 'not a url']) {
     await chartTurn(charted(aggregateChart({ link })), (h, events) => {
       const [activity] = activities(events);
       assert.ok(activity, `the chart is still sent (${link})`);
@@ -996,6 +996,32 @@ test('a link on another origin is dropped', async () => {
       assert.ok(stored && !('link' in stored), link);
     });
   }
+});
+
+test('a chart over the size cap is ignored with one log line, and the text stands', async () => {
+  // About 300 KB of categories, past the 256 KB cap.
+  const categories = Array.from({ length: 4000 }, (_, i) => ({ name: `cluster-${String(i).padStart(4, '0')}-${'x'.repeat(40)}`, value: 4000 - i }));
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    await chartTurn(charted(aggregateChart({ categories })), (h, events) => {
+      assert.deepEqual(activities(events), []);
+      assert.equal(storedTool(h).chart, undefined);
+      assert.equal(results(events)[0], 'usage by resource, two resources', 'the text still reaches the model and the page');
+    });
+  } finally {
+    process.stderr.write = write;
+  }
+  const said = lines.filter((line) => /chart/.test(line) && /KB/.test(line));
+  assert.equal(said.length, 1, lines.join(''));
+});
+
+test('a chart just under the size cap is sent', async () => {
+  const categories = Array.from({ length: 2000 }, (_, i) => ({ name: `cluster-${String(i).padStart(4, '0')}-${'x'.repeat(40)}`, value: 2000 - i }));
+  await chartTurn(charted(aggregateChart({ categories })), (_h, events) => {
+    assert.equal(activities(events).length, 1);
+  });
 });
 
 test('instance comes from settings, not the payload', async () => {

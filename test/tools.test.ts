@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
@@ -234,7 +235,9 @@ test('the Project Manager tools have names the page can show', () => {
 
 test('a read keeps structuredContent beside the text', async () => {
   const chart = { version: 1, marker: 'structured' };
-  const { command } = fakeToolsCommand('xdmod', { FAKE_TOOLS_CHART: JSON.stringify(chart) });
+  const chartFile = join(mkdtempSync(join(tmpdir(), 'ood-agent-chart-')), 'chart.json');
+  writeFileSync(chartFile, JSON.stringify(chart));
+  const { command } = fakeToolsCommand('xdmod', { FAKE_TOOLS_CHART_FILE: chartFile });
   const child = await ToolChild.start(command, [], process.env, 10_000);
   try {
     const result = await child.read('usage_chart', {}, 5000);

@@ -36,10 +36,24 @@ import { currentContext, systemPrompt } from './prompt.js';
  * one the page can draw: its instance is the site's, and a link that leaves
  * that instance is dropped. Anything else is ignored, and the text stands.
  */
+/**
+ * The largest chart kept, in bytes of JSON. xdmod-mcp's largest answer, eight
+ * series of 400 days, is about 140 KB; past this a chart would weigh on the
+ * conversation file and every snapshot that resends it, and draw slowly.
+ */
+export const MAX_CHART_BYTES = 256 * 1024;
+
 function vetChart(structured: unknown, server: ToolServer | undefined): ChartPayload | undefined {
   const charts = server?.charts;
   if (!charts || typeof structured !== 'object' || structured === null) return undefined;
-  const chart = parsePayload((structured as { chart?: unknown }).chart);
+  const raw = (structured as { chart?: unknown }).chart;
+  if (raw === undefined) return undefined;
+  const bytes = Buffer.byteLength(JSON.stringify(raw) ?? '');
+  if (bytes > MAX_CHART_BYTES) {
+    process.stderr.write(`ood-agent: a chart from ${server.display} was ignored: ${Math.ceil(bytes / 1024)} KB is over the ${MAX_CHART_BYTES / 1024} KB limit\n`);
+    return undefined;
+  }
+  const chart = parsePayload(raw);
   if (!chart || !isChartWorthy(chart)) return undefined;
   const vetted: ChartPayload = { ...chart, instance: { name: server.display, url: charts.origin } };
   if (typeof vetted.link === 'string' && !sameOrigin(vetted.link, charts.origin)) delete vetted.link;
