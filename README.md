@@ -160,6 +160,8 @@ servers:
       kind: xdmod
       check_args: [check-token, --config, /etc/xdmod-mcp/site.toml]
       url: https://xdmod.example.edu
+    charts:
+      origin: https://xdmod.example.edu
 ```
 
 **Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
@@ -169,6 +171,8 @@ servers:
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
 **What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+
+**Charts.** A server with `charts` may send a chart beside a tool's text, in its result's `structuredContent.chart`, as xdmod-mcp does. The agent keeps a chart only if it is a valid `@connectci/xdmod-charts` payload with more than one value, names it after the server's `display` and `charts.origin`, and drops its link unless the link is on `charts.origin`, which must be an `https` address. The chart is stored with the conversation and sent to the page, never to the model, which gets the text alone. A server without `charts` has its charts ignored.
 
 **Where xdmod-mcp goes.** Install it on the OnDemand host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its README has the steps. Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
 

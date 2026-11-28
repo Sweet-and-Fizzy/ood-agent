@@ -8,6 +8,7 @@ import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Ref
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
+import { aggregateChart } from './helpers/chart.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
 const cancel = (job: string, extra: Record<string, unknown> = {}) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: job, ...extra }) });
@@ -912,6 +913,66 @@ test('with no site policies, or policies that cannot be read, the prompt has no 
   }
 });
 
+// Charts. The `xdmod` fake's usage_chart answers with text and a chart in structuredContent.
+const ORIGIN = 'https://xdmod.example.edu';
+const charted = (chart: unknown, charts: { origin: string } | null = { origin: `${ORIGIN}/` }) => ({
+  servers: { xdmod: { display: 'XDMoD', chart, ...(charts ? { charts } : {}) } },
+});
+type Events = Awaited<ReturnType<Awaited<ReturnType<typeof harness>>['say']>>;
+type Activity = { messageId: string; activityType: string; content: { chart: Record<string, unknown>; instance: { name: string; url: string } } };
+const activities = (events: Events): Activity[] => events.filter((e) => e.type === EventType.ACTIVITY_SNAPSHOT) as unknown as Activity[];
+const toolCallIds = (events: Events): string[] =>
+  events.filter((e) => e.type === EventType.TOOL_CALL_RESULT).map((e) => (e as unknown as { toolCallId: string }).toolCallId);
+
+/** One turn that reads usage_chart and answers; the harness is closed however `check` ends. */
+async function chartTurn(options: ReturnType<typeof charted>, check: (h: Awaited<ReturnType<typeof harness>>, events: Events) => void): Promise<void> {
+  const h = await harness({}, undefined, options);
+  try {
+    h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{}' }] }, { text: 'cluster-zebra ran the most jobs; see the chart.' });
+    check(h, await h.say('jobs by resource last month'));
+  } finally {
+    await h.close();
+  }
+}
+
+const storedTool = (h: Awaited<ReturnType<typeof harness>>) => {
+  const tool = h.store.read(h.conversation()).messages.find((m) => m.role === 'tool');
+  assert.ok(tool?.role === 'tool');
+  return tool;
+};
+
+test('a chart from an opted-in server is sent as an activity and stored on the tool message', async () => {
+  await chartTurn(charted(aggregateChart({ link: `${ORIGIN}/#main_tab_panel:usage_explorer` })), (h, events) => {
+    const [activity, ...more] = activities(events);
+    assert.equal(more.length, 0);
+    assert.equal(activity?.activityType, 'xdmod-chart');
+    assert.equal(activity?.messageId, toolCallIds(events)[0], 'keyed by the tool call');
+    assert.deepEqual(activity?.content.instance, { name: 'XDMoD', url: ORIGIN });
+    assert.equal((activity?.content.chart.categories as unknown[]).length, 2);
+    assert.equal(activity?.content.chart.link, `${ORIGIN}/#main_tab_panel:usage_explorer`, 'a link on the instance stays');
+    const tool = storedTool(h);
+    assert.deepEqual(tool.chart, activity?.content.chart);
+    assert.equal(tool.content, 'usage by resource, two resources');
+  });
+});
+
+test('a chart from a server without charts is ignored', async () => {
+  await chartTurn(charted(aggregateChart(), null), (h, events) => {
+    assert.deepEqual(activities(events), []);
+    assert.equal(storedTool(h).chart, undefined);
+    assert.equal(results(events)[0], 'usage by resource, two resources', 'the text still reaches the model and the page');
+  });
+});
+
+test('a chart that does not parse, or is not worth a chart, is ignored', async () => {
+  for (const chart of [aggregateChart({ version: 2 }), aggregateChart({ categories: [{ name: 'cluster-zebra', value: 1 }] })]) {
+    await chartTurn(charted(chart), (h, events) => {
+      assert.deepEqual(activities(events), []);
+      assert.equal(storedTool(h).chart, undefined);
+    });
+  }
+});
+
 test("the site's policies are cut to the prompt's limit", async () => {
   const long = `${'a'.repeat(MAX_SITE_CONTEXT_BYTES)}TAIL`;
   await withContextEnv({ FAKE_TOOLS_CONTEXT: long }, async () => {
@@ -922,5 +983,39 @@ test("the site's policies are cut to the prompt's limit", async () => {
     assert.match(prompt, /set these policies/);
     assert.doesNotMatch(prompt, /TAIL/);
     await h.close();
+  });
+});
+
+test('a link on another origin is dropped', async () => {
+  for (const link of ['https://evil.example/#x', 'http://xdmod.example.edu/#x', 'https://xdmod.example.edu.evil.example/', 'not a url']) {
+    await chartTurn(charted(aggregateChart({ link })), (h, events) => {
+      const [activity] = activities(events);
+      assert.ok(activity, `the chart is still sent (${link})`);
+      assert.ok(!('link' in activity.content.chart), link);
+      const stored = storedTool(h).chart;
+      assert.ok(stored && !('link' in stored), link);
+    });
+  }
+});
+
+test('instance comes from settings, not the payload', async () => {
+  await chartTurn(charted(aggregateChart({ instance: { name: 'Totally Real XDMoD', url: 'https://evil.example' } })), (_h, events) => {
+    const [activity] = activities(events);
+    assert.deepEqual(activity?.content.instance, { name: 'XDMoD', url: ORIGIN });
+    assert.deepEqual(activity?.content.chart.instance, { name: 'XDMoD', url: ORIGIN });
+  });
+});
+
+test('the model\'s messages never contain the chart', async () => {
+  await chartTurn(charted(aggregateChart()), (h, events) => {
+    assert.equal(activities(events).length, 1);
+    assert.equal(h.model.received.length, 2);
+    for (const request of h.model.received) {
+      const sent = JSON.stringify(request.messages);
+      assert.ok(!sent.includes('cluster-yak'), 'no chart value reaches the model');
+      assert.ok(!sent.includes('categories'));
+    }
+    assert.match(JSON.stringify(h.model.received[1]!.messages), /usage by resource, two resources/);
+    assert.ok(!results(events).join('').includes('cluster-yak'), 'nor the tool result the page is sent');
   });
 });

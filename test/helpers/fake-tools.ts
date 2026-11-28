@@ -10,6 +10,8 @@
 // appends `token=<value>` and `token-in-env=<yes|no>` to FAKE_TOOLS_TOKEN_LOG, one pair per start. Tests pass fake tokens only.
 // FAKE_TOOLS_PID_LOG records its pid, and FAKE_TOOLS_HANG makes it, once it has
 // read its token, never answer, as a server stuck at start would.
+// FAKE_TOOLS_CHART, with the xdmod set, adds usage_chart, which answers with
+// text and with that JSON as structuredContent.chart, as xdmod-mcp does.
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -80,6 +82,15 @@ function buildXdmod(): McpServer {
     'find_my_job',
     { title: 'Find my job', description: 'Find one of your jobs in XDMoD', inputSchema: { job_id: z.string().optional(), ...common }, annotations: read },
     handler('find_my_job', (args) => `job ${String(args.job_id ?? 'none')} in XDMoD`),
+  );
+  const chart = process.env.FAKE_TOOLS_CHART;
+  if (chart !== undefined) server.registerTool(
+    'usage_chart',
+    { title: 'Usage chart', description: 'Chart usage in XDMoD', inputSchema: { ...common }, annotations: read },
+    async () => {
+      record('received usage_chart');
+      return { content: [{ type: 'text' as const, text: 'usage by resource, two resources' }], structuredContent: { chart: JSON.parse(chart) } };
+    },
   );
   return server;
 }

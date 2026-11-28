@@ -1,5 +1,6 @@
 // The stored shape of a conversation. Tool-call ids are the server's own;
 // a model's ids are used only to pair calls inside one model response.
+import type { ChartPayload } from '@connectci/xdmod-charts';
 
 export interface ToolCall {
   id: string;
@@ -53,6 +54,12 @@ export interface ToolMessage {
   notRun?: true;
   /** The result of checking this read for instructions addressed to the assistant. */
   check?: ReadCheck;
+  /**
+   * The chart the tool sent beside its text, vetted, with `instance` from the
+   * site's settings. The model never sees it; the page shows it with the
+   * turn's answer.
+   */
+  chart?: ChartPayload;
   createdAt: string;
 }
 

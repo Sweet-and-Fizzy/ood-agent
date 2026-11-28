@@ -5,6 +5,7 @@
 import type { Interrupt } from '@ag-ui/core';
 import type { Tool } from '@modelcontextprotocol/client';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
+import { isChartWorthy, parsePayload, type ChartPayload } from '@connectci/xdmod-charts';
 import {
   advance,
   newTurn,
@@ -18,7 +19,7 @@ import {
 import type { ConnectionKind, Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
-import type { Settings } from '../settings.js';
+import type { Settings, ToolServer } from '../settings.js';
 import { randomId } from '../store/files.js';
 import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
@@ -29,6 +30,29 @@ import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { InjectionCheck } from './injection.js';
 import { currentContext, systemPrompt } from './prompt.js';
+
+/**
+ * A tool result's chart, if its server's charts are shown and the chart is
+ * one the page can draw: its instance is the site's, and a link that leaves
+ * that instance is dropped. Anything else is ignored, and the text stands.
+ */
+function vetChart(structured: unknown, server: ToolServer | undefined): ChartPayload | undefined {
+  const charts = server?.charts;
+  if (!charts || typeof structured !== 'object' || structured === null) return undefined;
+  const chart = parsePayload((structured as { chart?: unknown }).chart);
+  if (!chart || !isChartWorthy(chart)) return undefined;
+  const vetted: ChartPayload = { ...chart, instance: { name: server.display, url: charts.origin } };
+  if (typeof vetted.link === 'string' && !sameOrigin(vetted.link, charts.origin)) delete vetted.link;
+  return vetted;
+}
+
+function sameOrigin(link: string, origin: string): boolean {
+  try {
+    return new URL(link).origin === origin;
+  } catch {
+    return false;
+  }
+}
 
 /** A request the server refuses before streaming, with its HTTP status. */
 export class Refusal extends Error {
@@ -869,7 +893,11 @@ export class Runner {
         {
           available: tools.available,
           siteContext: tools.siteContext,
-          servers: offered.map((name) => ({ name, display: this.settings.servers[name]!.display })),
+          servers: offered.map((name) => ({
+            name,
+            display: this.settings.servers[name]!.display,
+            ...(this.settings.servers[name]!.charts ? { charts: true } : {}),
+          })),
           unavailable: tools
             .unavailableServers()
             .filter((name) => name !== '')
@@ -1019,8 +1047,8 @@ export class Runner {
         for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true);
         for (const { call, server, remote, args } of reads) {
           stopIfAsked();
-          const content = await this.read(tools, emitter, call, server, remote, args, signal, remaining);
-          await this.answer(emitter, call.id, content, save);
+          const { content, chart } = await this.read(tools, emitter, call, server, remote, args, signal, remaining);
+          await this.answer(emitter, call.id, content, save, false, chart);
         }
         stopIfAsked();
 
@@ -1076,19 +1104,29 @@ export class Runner {
     }
   }
 
-  /** Saves a tool message and sends it as the call's result. */
+  /** Saves a tool message and sends it as the call's result, and its chart, if any, to the page alone. */
   private async answer(
     emitter: Emitter,
     callId: string,
     content: string,
     save: (f: (c: Conversation) => void) => Promise<void>,
     notRun = false,
+    chart?: ChartPayload,
   ): Promise<void> {
     const messageId = randomId();
     await save((c) => {
-      c.messages.push({ id: messageId, role: 'tool', toolCallId: callId, content, ...(notRun ? { notRun: true as const } : {}), createdAt: iso(this.now()) });
+      c.messages.push({
+        id: messageId,
+        role: 'tool',
+        toolCallId: callId,
+        content,
+        ...(notRun ? { notRun: true as const } : {}),
+        ...(chart ? { chart } : {}),
+        createdAt: iso(this.now()),
+      });
     });
     emitter.toolResult(callId, messageId, content);
+    if (chart?.instance) emitter.chart(callId, chart, chart.instance);
   }
 
   /** Saves and sends a fixed assistant message. */
@@ -1110,7 +1148,7 @@ export class Runner {
     args: Record<string, unknown>,
     signal: AbortSignal,
     remaining: () => number,
-  ): Promise<string> {
+  ): Promise<{ content: string; chart?: ChartPayload }> {
     const step = `tool:${call.id}`;
     emitter.stepStarted(step, displayName(call.name));
     const limitMs = Math.max(1000, Math.min(this.settings.limits.read_seconds * 1000, remaining()));
@@ -1118,18 +1156,22 @@ export class Runner {
       const child = await tools.idle(server);
       // boundRead is keyed on the offered name, so its read_file cap is ood-api's alone.
       const result = await child.read(remote, boundRead(call.name, args), limitMs, signal);
-      return cut(result.isError ? `Error: ${result.text}` : result.text, this.settings.limits.tool_result_bytes);
+      if (result.isError) return { content: cut(`Error: ${result.text}`, this.settings.limits.tool_result_bytes) };
+      const chart = vetChart(result.structured, this.settings.servers[server]);
+      return { content: cut(result.text, this.settings.limits.tool_result_bytes), ...(chart ? { chart } : {}) };
     } catch (error) {
       // A read that failed may have left its child mid-call, so the child is
       // stopped and the next call to its server gets a new one.
       tools.discard(server);
       if (signal.aborted) throw new Stopped();
       const changed = error instanceof ConnectionChanged ? error : tools.connectionChanged(server);
-      if (changed) return `Error: ${changed.message}`;
+      if (changed) return { content: `Error: ${changed.message}` };
       const message = (error as Error).message;
-      return /timed? ?out/i.test(message)
-        ? `Error: the tool did not answer within ${Math.round(limitMs / 1000)} s and was stopped.`
-        : `Error: the tool failed (${message}).`;
+      return {
+        content: /timed? ?out/i.test(message)
+          ? `Error: the tool did not answer within ${Math.round(limitMs / 1000)} s and was stopped.`
+          : `Error: the tool failed (${message}).`,
+      };
     } finally {
       emitter.stepFinished(step);
     }

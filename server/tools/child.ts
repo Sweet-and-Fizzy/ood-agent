@@ -15,6 +15,8 @@ export const WRITE_SDK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export interface ToolResult {
   isError: boolean;
   text: string;
+  /** The result's structuredContent, if it had any. It is never shown to the model. */
+  structured?: unknown;
 }
 
 export class ChildBusy extends Error {
@@ -28,6 +30,14 @@ function resultText(content: unknown): string {
   return content
     .map((item: { type?: string; text?: string }) => (item.type === 'text' ? (item.text ?? '') : `[${item.type ?? 'content'} omitted]`))
     .join('\n');
+}
+
+function toolResult(result: { isError?: unknown; content?: unknown; structuredContent?: unknown }): ToolResult {
+  return {
+    isError: result.isError === true,
+    text: resultText(result.content),
+    ...(result.structuredContent === undefined ? {} : { structured: result.structuredContent }),
+  };
 }
 
 export class ToolChild {
@@ -98,7 +108,7 @@ export class ToolChild {
         maxTotalTimeout: timeoutMs,
         ...(signal ? { signal } : {}),
       });
-      return { isError: result.isError === true, text: resultText(result.content) };
+      return toolResult(result);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -114,7 +124,7 @@ export class ToolChild {
         timeout: WRITE_SDK_TIMEOUT_MS,
         maxTotalTimeout: WRITE_SDK_TIMEOUT_MS,
       });
-      return { isError: result.isError === true, text: resultText(result.content) };
+      return toolResult(result);
     } finally {
       this.writing = false;
       this.endIfDone();

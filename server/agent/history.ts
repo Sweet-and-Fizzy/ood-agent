@@ -1,6 +1,7 @@
 // The two views of a stored conversation: the model's chat history and the
 // page's AG-UI messages.
 import type { Message as AguiMessage } from '@ag-ui/core';
+import type { ChartPayload } from '@connectci/xdmod-charts';
 import type { CallRecord, Conversation } from '../../shared/conversation.js';
 import type { ChatMessage } from '../model/client.js';
 
@@ -79,14 +80,29 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
   return out;
 }
 
-/** The page's copy: user, assistant and tool messages, without the notes. */
+/**
+ * The page's copy: user, assistant and tool messages, without the notes. The
+ * charts of a turn's tool messages go on the turn's last assistant message,
+ * its final answer, as `metadata.charts`.
+ */
 export function aguiMessages(conversation: Conversation): AguiMessage[] {
   const out: AguiMessage[] = [];
+  let answer: AguiMessage | undefined;
+  let charts: { toolCallId: string; chart: ChartPayload; instance: ChartPayload['instance'] }[] = [];
+  const endTurn = () => {
+    if (answer && charts.length > 0) answer.metadata = { ...answer.metadata, charts };
+    answer = undefined;
+    charts = [];
+  };
   for (const message of conversation.messages) {
-    if (message.role === 'user') out.push({ id: message.id, role: 'user', content: message.content });
-    else if (message.role === 'tool') out.push({ id: message.id, role: 'tool', toolCallId: message.toolCallId, content: message.content });
-    else if (message.role === 'assistant') {
-      out.push({
+    if (message.role === 'user') {
+      endTurn();
+      out.push({ id: message.id, role: 'user', content: message.content });
+    } else if (message.role === 'tool') {
+      out.push({ id: message.id, role: 'tool', toolCallId: message.toolCallId, content: message.content });
+      if (message.chart) charts.push({ toolCallId: message.toolCallId, chart: message.chart, instance: message.chart.instance });
+    } else if (message.role === 'assistant') {
+      answer = {
         id: message.id,
         role: 'assistant',
         content: message.content,
@@ -94,8 +110,10 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
         ...(message.toolCalls?.length
           ? { toolCalls: message.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
           : {}),
-      });
+      };
+      out.push(answer);
     }
   }
+  endTurn();
   return out;
 }
