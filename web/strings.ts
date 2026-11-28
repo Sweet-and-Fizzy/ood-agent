@@ -8,6 +8,7 @@ const STRINGS = {
   conversations: 'Conversations',
   show_list: 'Show conversations',
   hide_list: 'Back to the conversation',
+  hide_list_wide: 'Hide conversations',
   new_conversation: 'New conversation',
   search: 'Search conversations',
   search_placeholder: 'Search',
