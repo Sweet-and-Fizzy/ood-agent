@@ -3,13 +3,16 @@
 // served with the server's real Content-Security-Policy.
 //
 //   npm run test:web
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { MAX_SERIES, PALETTE, captionLines, chartCsv, chartFileName, isChartWorthy, parsePayload, periods, shownCount, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
 import { createApp } from '../../server/http/app.js';
 import type { Settings } from '../../server/settings.js';
+import { randomId } from '../../server/store/files.js';
+import { aggregateChart } from '../helpers/chart.js';
 import { fakeCheckCommand } from '../helpers/fake-check-command.js';
 import { harness, type Harness } from '../helpers/harness.js';
 
@@ -1183,6 +1186,369 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
   });
 }
 
+// ---- Charts ---------------------------------------------------------------
+
+const FIXTURES = join(ROOT, 'node_modules', '@connectci', 'xdmod-charts', 'fixtures');
+const CHART_ORIGIN = 'https://xdmod.example.edu';
+const INSTANCE = { name: 'OSC XDMoD', url: CHART_ORIGIN };
+// Not the fixtures' zone, so their caption says which zone the days are in.
+const VIEWER_ZONE = 'America/Los_Angeles';
+
+// The shared fixtures: each `expected` is a payload every client must draw by the same rules.
+const chartFixtures = readdirSync(FIXTURES)
+  .filter((name) => name.endsWith('.json'))
+  .sort()
+  .map((name) => ({ name, expected: (JSON.parse(readFileSync(join(FIXTURES, name), 'utf8')) as { expected: Record<string, unknown> }).expected }));
+const chartFixture = (name: string): Record<string, unknown> => {
+  const found = chartFixtures.find((f) => f.name === name);
+  if (!found) throw new Error(`no fixture ${name}`);
+  return found.expected;
+};
+
+/** A line chart with four series and no link, as a personal chart has, and ranked bars with a link on the instance. */
+const LINE_CHART = { ...chartFixture('early-end-several-resources.json'), link: null };
+const BAR_CHART = aggregateChart({
+  categories: ['cluster-zebra', 'cluster-yak', 'cluster-xerus', 'cluster-walrus', 'cluster-vole', 'cluster-urial', 'cluster-tapir-with-a-long-name'].map((name, i) => ({ name, value: [41250, 30880, 18200, 9650, 4120, 1310, 220][i] })),
+  link: `${CHART_ORIGIN}/#main_tab_panel:usage_explorer`,
+});
+
+/** What the page draws, from the same payload and instance it was sent. */
+const chartView = (chart: unknown): ChartView => toView(parsePayload({ ...(chart as object), instance: INSTANCE }) as ChartPayload, { instance: INSTANCE, viewerZone: VIEWER_ZONE });
+
+interface Label { text: string; x: number; y: number }
+interface Drawn {
+  found: boolean;
+  role: string | null;
+  label: string | null;
+  series: Array<{ segments: number; strokes: string[] }>;
+  bars: Array<{ left: number; right: number; top: number; bottom: number; fill: string }>;
+  xLabels: Label[];
+  yLabels: Label[];
+  caption: string[];
+  legend: string[];
+  width: number;
+  boxRight: number;
+  articleRight: number;
+}
+
+/** What the chart under the message with this id draws. */
+const drawn = (page: Page, mid: string): Promise<Drawn> =>
+  page.evaluate((id) => {
+    const root = (document.querySelector('ood-agent-chat') as HTMLElement).shadowRoot as ShadowRoot;
+    const article = root.querySelector(`[data-mid="${id}"]`);
+    const chart = article?.querySelector('oa-chart');
+    const svg = chart?.querySelector('svg.oa-plot');
+    const empty = { found: false, role: null, label: null, series: [], bars: [], xLabels: [], yLabels: [], caption: [], legend: [], width: 0, boxRight: 0, articleRight: 0 };
+    if (!article || !chart || !svg) return { ...empty, found: Boolean(chart) };
+    const series: Array<{ segments: number; strokes: string[] }> = [];
+    for (let i = 0; ; i++) {
+      const groups = [...svg.querySelectorAll(`g.oa-line.oa-s${i}`)];
+      if (groups.length === 0) break;
+      const segments = groups.reduce((n, g) => n + [...g.querySelectorAll('path')].reduce((m, p) => m + (p.getAttribute('d')?.match(/L/g)?.length ?? 0), 0), 0);
+      series.push({ segments, strokes: groups.map((g) => g.getAttribute('stroke') ?? '') });
+    }
+    const bars = [...svg.querySelectorAll('g.oa-bar rect')].map((rect) => {
+      const r = rect.getBoundingClientRect();
+      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, fill: rect.closest('[fill]')?.getAttribute('fill') ?? '' };
+    });
+    const labels = (axis: string) => [...svg.querySelectorAll(`g[aria-label="${axis}-axis tick label"] text`)].map((text) => {
+      const r = text.getBoundingClientRect();
+      return { text: text.textContent ?? '', x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+    const box = svg.getBoundingClientRect();
+    return {
+      found: true,
+      role: svg.getAttribute('role'),
+      label: svg.getAttribute('aria-label'),
+      series,
+      bars,
+      xLabels: labels('x'),
+      yLabels: labels('y'),
+      caption: [...chart.querySelectorAll('.chart-caption p')].map((p) => (p.textContent ?? '').trim()),
+      legend: [...chart.querySelectorAll('.chart-legend li')].map((li) => (li.textContent ?? '').trim()),
+      width: box.width,
+      boxRight: box.right,
+      articleRight: article.getBoundingClientRect().right,
+    };
+  }, mid);
+
+/** The rules every drawing of the shared fixtures keeps; each failure is named. */
+function chartRules(chart: ChartPayload, view: ChartView, out: Drawn): string[] {
+  const broken: string[] = [];
+  const expect = (ok: boolean, rule: string) => { if (!ok) broken.push(rule); };
+  expect(out.role === 'img' && out.label === view.summary, 'the drawing is an image named by the summary');
+  expect(JSON.stringify(out.caption) === JSON.stringify(captionLines(view.caption, shownCount(view))), `caption ${JSON.stringify(out.caption)}`);
+  const colours = new Set<string>();
+  if (view.kind === 'line') {
+    expect(view.series.length <= MAX_SERIES && out.series.length === view.series.length, `${out.series.length} series drawn of ${view.series.length}`);
+    if (chart.measure.missing === 'gap') {
+      for (const s of view.series) {
+        const source = chart.series?.find((o) => o.name === s.name);
+        expect(s.points.every((p, i) => source?.points[i]?.value !== null || p.value === null), `${s.name}: a gap stays a gap`);
+      }
+    }
+    // The line breaks at each null: a segment joins only two real values.
+    view.series.forEach((s, i) => {
+      const pairs = s.points.filter((p, k) => p.value !== null && s.points[k + 1]?.value != null).length;
+      expect(out.series[i]?.segments === pairs, `${s.name}: ${out.series[i]?.segments} segments for ${pairs} pairs of values`);
+      for (const stroke of out.series[i]?.strokes ?? []) colours.add(stroke);
+    });
+    expect(JSON.stringify(out.legend) === JSON.stringify(view.series.length > 1 ? view.series.map((s) => s.name) : []), `legend ${JSON.stringify(out.legend)}`);
+  } else {
+    const shown = view.bars.filter((b) => b.value !== null);
+    expect(out.bars.length === shown.length, `${out.bars.length} bars for ${shown.length} values`);
+    // Bars start at zero: their shared edge is where the value axis's "0" sits.
+    const ranked = view.kind === 'bar-ranked';
+    const zeros = (ranked ? out.xLabels : out.yLabels).filter((l) => l.text === '0');
+    expect(zeros.length === 1, 'the value axis has one 0 tick');
+    if (zeros[0]) {
+      const zero = zeros[0];
+      for (const b of out.bars) expect(Math.abs((ranked ? b.left : b.bottom) - (ranked ? zero.x : zero.y)) <= 2, `a bar starts at ${ranked ? b.left : b.bottom}, zero is at ${ranked ? zero.x : zero.y}`);
+    }
+    // Ordered buckets keep the payload's order.
+    if (view.kind === 'bar-ordered') {
+      expect(JSON.stringify(view.bars.map((b) => b.name)) === JSON.stringify((chart.categories ?? []).map((c) => c.name)), 'the view keeps the bucket order');
+      const drawnOrder = [...out.xLabels].sort((a, b) => a.x - b.x).map((l) => l.text);
+      const shortened = view.bars.map((b) => (b.name.length > 18 ? `${b.name.slice(0, 17)}…` : b.name));
+      expect(JSON.stringify(drawnOrder) === JSON.stringify(shortened), `buckets drawn as ${JSON.stringify(drawnOrder)}`);
+    }
+    for (const b of out.bars) colours.add(b.fill);
+    expect(out.legend.length === 0, 'bars have no legend');
+  }
+  expect(colours.size <= MAX_SERIES && [...colours].every((c) => (PALETTE.light as readonly string[]).includes(c)), `colours ${[...colours].join(' ')}`);
+  return broken;
+}
+
+/** Waits for the run's answer, then stops it, for a check made while it is still streaming. */
+async function answerShown(page: Page, text: string): Promise<string> {
+  const answer = page.locator('.msg-assistant', { hasText: text });
+  await answer.waitFor();
+  return (await answer.getAttribute('data-mid')) ?? '';
+}
+
+const chartIds = (page: Page) => page.locator('oa-chart').evaluateAll((nodes) => nodes.map((n) => ({ call: n.getAttribute('data-call'), mid: n.closest('[data-mid]')?.getAttribute('data-mid') })));
+
+async function charts(browser: Browser): Promise<void> {
+  const h = await harness({ ui: { name: 'Cluster Assistant', welcome: 'Ask about your usage.', starters: [], theme: {} } }, undefined, {
+    servers: { xdmod: { display: INSTANCE.name, charts: { origin: CHART_ORIGIN }, chart: [LINE_CHART, BAR_CHART] } },
+  });
+  const { server, url } = await serve(h);
+  const contexts: BrowserContext[] = [];
+  const openHere = async (at: string, options: Parameters<Browser['newContext']>[0] = {}) => {
+    const opened = await open(browser, at, { timezoneId: VIEWER_ZONE, ...options });
+    contexts.push(opened.context);
+    return opened;
+  };
+  try {
+    const { page, state } = await openHere(url);
+    await page.locator('textarea').waitFor();
+    const lineView = chartView(LINE_CHART);
+    const barView = chartView(BAR_CHART);
+    let lineMid = '';
+    let barsMid = '';
+    let lineConversation = '';
+
+    await section('charts: a chart activity', async () => {
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { text: 'Usage by resource is in the chart below.', hang: true });
+      await ask(page, 'usage by resource by month');
+      lineMid = await answerShown(page, 'Usage by resource is in the chart');
+      await page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      const live = await drawn(page, lineMid);
+      const ids = await chartIds(page);
+      check('charts: a chart activity draws a chart under the answer with its caption', live.found && ids.length === 1 && ids[0]?.mid === lineMid && JSON.stringify(live.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))), `${JSON.stringify(ids)} ${JSON.stringify(live.caption)}`);
+      check('charts: the caption says the days are counted in the chart\'s zone, not the viewer\'s', live.caption.includes('Days are counted in America/New_York time.'));
+      check('charts: two or more series have a legend naming each', JSON.stringify(live.legend) === JSON.stringify(lineView.series.map((s) => s.name)), JSON.stringify(live.legend));
+      check('charts: each series is drawn in its light colour on a light page', live.series.map((s) => s.strokes[0]).join(' ') === lineView.series.map((s) => s.color).join(' '), live.series.map((s) => s.strokes.join('/')).join(' '));
+      await page.locator('.stop').click();
+      await idle(page);
+      lineConversation = (await page.evaluate(() => fetch('api/threads').then((r) => r.json())) as Array<{ id: string; title: string }>).find((c) => c.title === 'usage by resource by month')?.id ?? '';
+      check('charts: the chart stays once the answer is saved', (await drawn(page, lineMid)).found);
+    });
+
+    await section('charts: no inline style', async () => {
+      const styles = await shadow<number>(page, '(r) => r.querySelectorAll("style").length + document.querySelectorAll("style").length');
+      check('charts: no inline style element remains in the page after a chart renders', styles === 0, `${styles}`);
+      check('charts: no console errors or CSP violations while drawing', state.errors.length === 0, state.errors.join(' | '));
+      await axe(page, 'a line chart under its answer');
+    });
+
+    await section('charts: only the last of a turn', async () => {
+      await page.locator('.new').click();
+      h.model.push({ toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":0}' }] }, { toolCalls: [{ name: 'xdmod__usage_chart', arguments: '{"pick":1}' }] }, { text: 'The resources are ranked in the chart.', hang: true });
+      await ask(page, 'jobs by resource');
+      barsMid = await answerShown(page, 'The resources are ranked');
+      await page.locator(`[data-mid="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      const calls = await page.locator('.tool').evaluateAll((nodes) => nodes.map((n) => n.getAttribute('data-call')));
+      const live = await chartIds(page);
+      const liveBars = (await drawn(page, barsMid)).bars.length;
+      await page.locator('.stop').click();
+      await idle(page);
+      const saved = await chartIds(page);
+      check('charts: only the last chart of a turn shows', live.length === 1 && live[0]?.call === calls[1] && liveBars === 7 && JSON.stringify(saved) === JSON.stringify(live), `${JSON.stringify(live)} then ${JSON.stringify(saved)}, calls ${calls.join(',')}`);
+      const bars = await drawn(page, barsMid);
+      check('charts: ranked bars are drawn by the rules', chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).length === 0, chartRules(parsePayload(BAR_CHART) as ChartPayload, barView, bars).join('; '));
+      const link = page.locator(`[data-mid="${barsMid}"] a.chart-link`);
+      check('charts: the XDMoD link names the instance and opens safely', (await link.getAttribute('href')) === BAR_CHART.link && ((await link.textContent()) ?? '').includes(INSTANCE.name) && (await link.getAttribute('rel')) === 'noopener noreferrer');
+      check('charts: a chart without a link offers none', (await page.locator('a.chart-link').count()) === 1);
+    });
+
+    await section('charts: table view', async () => {
+      const chart = page.locator(`[data-mid="${barsMid}"] oa-chart`);
+      await chart.locator('button[data-view="table"]').click();
+      await chart.locator('.chart-table table').waitFor();
+      const rows = await chart.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.children].map((c) => (c.textContent ?? '').trim())));
+      const same = rows.length === barView.bars.length && rows.every((row, i) => row[0] === barView.bars[i]?.name && Math.abs(Number((row[1] ?? '').replace(/,/g, '')) - (barView.bars[i]?.value ?? Number.NaN)) < 0.01);
+      check('charts: the table toggle shows the same values as the chart', same && (await chart.locator('svg.oa-plot').count()) === 0 && (await chart.locator('button[data-view="table"]').getAttribute('aria-pressed')) === 'true', JSON.stringify(rows));
+      await axe(page, 'a chart as a table');
+      await chart.locator('button[data-view="chart"]').click();
+      await chart.locator('svg.oa-plot').waitFor();
+
+      // The line chart's table: one row per period, one column per series.
+      await page.locator('.row', { hasText: 'usage by resource by month' }).locator('.row-open').click();
+      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      await line.locator('button[data-view="table"]').click();
+      const head = await line.locator('.chart-table thead th').allTextContents();
+      const cells = await line.locator('.chart-table tbody tr').evaluateAll((trs) => trs.map((tr) => [...tr.querySelectorAll('td')].map((c) => (c.textContent ?? '').trim())));
+      const values = periods(lineView).map((_, p) => lineView.series.map((s) => s.points[p]?.value ?? null));
+      const match = cells.length === values.length && cells.every((row, p) => row.every((cell, i) => {
+        const value = values[p]?.[i] ?? null;
+        return value === null ? cell === '—' : Math.abs(Number(cell.replace(/,/g, '')) - value) < Math.max(0.01, Math.abs(value) * 0.005);
+      }));
+      check('charts: a line chart\'s table has a row per period and a column per series', match && JSON.stringify(head.slice(1)) === JSON.stringify(lineView.series.map((s) => s.name)), `${JSON.stringify(head)} ${JSON.stringify(cells.slice(0, 3))}`);
+      await line.locator('button[data-view="chart"]').click();
+    });
+
+    await section('charts: downloads', async () => {
+      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      const [csv] = await Promise.all([page.waitForEvent('download'), line.locator('[data-act="csv"]').click()]);
+      const csvText = readFileSync(await csv.path(), 'utf8');
+      const expected = chartCsv(lineView).split('\n');
+      const differs = csvText.split('\n').findIndex((line, i) => line !== expected[i]);
+      check('charts: CSV download contains the caption header and rows', csvText === chartCsv(lineView) && csv.suggestedFilename() === `${chartFileName(lineView)}.csv`, `${csv.suggestedFilename()} line ${differs}: ${JSON.stringify(csvText.split('\n')[differs])} vs ${JSON.stringify(expected[differs])}`);
+      const errorsBefore = state.errors.length;
+      const [png] = await Promise.all([page.waitForEvent('download'), line.locator('[data-act="png"]').click()]);
+      const bytes = readFileSync(await png.path());
+      const isPng = bytes.length > 1000 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const size = isPng ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : { width: 0, height: 0 };
+      check('charts: PNG download produces a non-empty image/png, under the real CSP', isPng && size.width > 300 && size.height > 300 && png.suggestedFilename() === `${chartFileName(lineView)}.png` && state.errors.length === errorsBefore, `${bytes.length} bytes ${size.width}x${size.height} ${state.errors.slice(errorsBefore).join(' | ')}`);
+    });
+
+    await section('charts: larger', async () => {
+      const line = page.locator(`[data-mid="${lineMid}"] oa-chart`);
+      const small = await line.locator('.chart-draw svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
+      await line.locator('[data-act="larger"]').click();
+      const dialog = page.locator('dialog.chart-dialog[open]');
+      await dialog.locator('svg.oa-plot').waitFor();
+      const large = await dialog.locator('svg.oa-plot').evaluate((svg) => svg.getBoundingClientRect().width);
+      check('charts: Larger opens the chart wider in a dialog', large > small + 100 && (await dialog.locator('svg.oa-plot').getAttribute('aria-label')) === lineView.summary, `${small} -> ${large}`);
+      check('charts: the dialog keeps the legend', JSON.stringify(await dialog.locator('.chart-legend li').allTextContents()) === JSON.stringify(lineView.series.map((s) => s.name)));
+      await axe(page, 'a chart in the larger dialog');
+      check('charts: no inline style element in the dialog either', (await shadow<number>(page, '(r) => r.querySelectorAll("style").length')) === 0);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(100);
+      check('charts: Escape closes the dialog and focus goes back to Larger', (await page.locator('dialog.chart-dialog[open]').count()) === 0 && (await focused(page))?.text === 'Larger' && (await page.locator('.pane').count()) === 0);
+    });
+
+    await section('charts: dark', async () => {
+      await page.emulateMedia({ colorScheme: 'dark' });
+      await page.waitForTimeout(300);
+      const dark = await drawn(page, lineMid);
+      check('charts: a series\' drawn colour switches with the scheme', dark.series.map((s) => s.strokes[0]).join(' ') === lineView.series.map((s) => s.darkColor).join(' '), dark.series.map((s) => s.strokes.join('/')).join(' '));
+      await axe(page, 'a line chart, dark');
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.waitForTimeout(300);
+      check('charts: and back to light', (await drawn(page, lineMid)).series[0]?.strokes[0] === lineView.series[0]?.color);
+    });
+
+    await section('charts: reloaded', async () => {
+      await page.goto(`${url}#${encodeURIComponent(lineConversation)}`);
+      await page.reload();
+      await page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      const again = await drawn(page, lineMid);
+      check('charts: a reloaded conversation shows its charts', again.found && JSON.stringify(again.caption) === JSON.stringify(captionLines(lineView.caption, shownCount(lineView))) && again.series.length === lineView.series.length);
+      check('charts: no console errors or CSP violations', state.errors.length === 0, state.errors.join(' | '));
+    });
+
+    await section('charts: shared fixtures', async () => {
+      // One turn per fixture, stored as a run would store it.
+      const conversation = h.store.create();
+      const answers = new Map<string, string>();
+      const at = new Date().toISOString();
+      await h.store.change(conversation.id, (c) => {
+        c.title = 'Shared fixtures';
+        for (const f of chartFixtures) {
+          const call = randomId();
+          const answer = randomId();
+          answers.set(f.name, answer);
+          c.messages.push(
+            { id: randomId(), role: 'user', content: f.name, createdAt: at },
+            { id: randomId(), role: 'assistant', content: '', toolCalls: [{ id: call, name: 'xdmod__usage_chart', arguments: '{}' }], createdAt: at },
+            { id: randomId(), role: 'tool', toolCallId: call, content: 'usage', chart: { ...f.expected, instance: INSTANCE } as unknown as ChartPayload, createdAt: at },
+            { id: answer, role: 'assistant', content: `The chart for ${f.name}.`, createdAt: at },
+          );
+        }
+      });
+      await page.goto(`${url}#${encodeURIComponent(conversation.id)}`);
+      await page.reload();
+      await page.locator('.msg-assistant', { hasText: chartFixtures.at(-1)?.name ?? '' }).waitFor();
+      await page.waitForTimeout(500);
+      const broken: string[] = [];
+      for (const f of chartFixtures) {
+        const chart = parsePayload(f.expected);
+        const out = await drawn(page, answers.get(f.name) ?? '');
+        if (!chart) {
+          broken.push(`${f.name}: does not parse`);
+          continue;
+        }
+        // A single value opens no chart; the text answer stands.
+        if (!isChartWorthy(chart)) {
+          if (out.found) broken.push(`${f.name}: drew a chart for a single value`);
+          continue;
+        }
+        if (!out.found) {
+          broken.push(`${f.name}: no chart`);
+          continue;
+        }
+        broken.push(...chartRules(chart, chartView(f.expected), out).map((rule) => `${f.name}: ${rule}`));
+      }
+      check(`charts: every shared fixture renders by the rules (${chartFixtures.length} fixtures)`, broken.length === 0, broken.slice(0, 6).join(' ;; '));
+      check('charts: no console errors drawing the fixtures', state.errors.length === 0, state.errors.slice(0, 3).join(' | '));
+    });
+
+    await section('charts: narrow', async () => {
+      const narrow = await openHere(`${url}#${encodeURIComponent(lineConversation)}`, { viewport: { width: 420, height: 800 } });
+      await narrow.page.locator(`[data-mid="${lineMid}"] oa-chart svg.oa-plot`).waitFor();
+      const fit = await drawn(narrow.page, lineMid);
+      const sideways = await narrow.page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+      const column = await shadow<{ scroll: number; client: number }>(narrow.page, '(r) => { const c = r.querySelector(".column"); return { scroll: c.scrollWidth, client: c.clientWidth }; }');
+      check('charts: narrow, the chart fits its answer with no sideways scroll', !sideways && fit.boxRight <= fit.articleRight + 1 && column.scroll <= column.client && fit.width > 250, `${fit.boxRight} vs ${fit.articleRight}, column ${JSON.stringify(column)}`);
+      await axe(narrow.page, 'narrow, a line chart');
+      check('charts: narrow, no console errors', narrow.state.errors.length === 0, narrow.state.errors.join(' | '));
+    });
+
+    await section('charts: widget', async () => {
+      const widgetPage = await openHere(`${new URL(url).origin}/dashboard/one`);
+      const w = widgetPage.page;
+      await w.locator('.launcher').click();
+      await w.locator('.list-toggle').click();
+      await w.locator('.row', { hasText: 'jobs by resource' }).locator('.row-open').click();
+      await w.locator(`[data-mid="${barsMid}"] oa-chart svg.oa-plot`).waitFor();
+      const fit = await drawn(w, barsMid);
+      const panel = await w.locator('.panel').evaluate((el) => el.getBoundingClientRect().right);
+      const thread = await shadow<{ scroll: number; client: number }>(w, '(r) => { const t = r.querySelector("ood-agent-thread"); return { scroll: t.scrollWidth, client: t.clientWidth }; }');
+      check('charts: the widget shows the chart inside its panel, with no sideways scroll', fit.found && fit.boxRight <= panel && fit.boxRight <= fit.articleRight + 1 && thread.scroll <= thread.client, `${fit.boxRight} vs panel ${panel}, ${JSON.stringify(thread)}`);
+      check('charts: the widget offers CSV but not PNG, which the host page\'s CSP decides', (await w.locator(`[data-mid="${barsMid}"] [data-act="csv"]`).count()) === 1 && (await w.locator(`[data-mid="${barsMid}"] [data-act="png"]`).count()) === 0);
+      await axe(w, 'widget with a chart');
+      check('charts: widget, no console errors or CSP violations', widgetPage.state.errors.length === 0, widgetPage.state.errors.join(' | '));
+    });
+  } finally {
+    for (const context of contexts) await context.close().catch(() => {});
+    server.closeAllConnections();
+    server.close();
+    await h.close();
+  }
+}
+
 void (async () => {
   const h = await harness({
     ui: {
@@ -1206,6 +1572,7 @@ void (async () => {
     await fullPage(browser, h, url);
     await darkAndNarrow(browser, url);
     await widget(browser, h, url);
+    await charts(browser);
   } finally {
     await browser.close();
     for (const s of [server, plain.server]) {

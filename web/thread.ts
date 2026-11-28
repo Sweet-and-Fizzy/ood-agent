@@ -7,9 +7,10 @@ import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
 import type { Config, Interrupt, Rating } from './api.js';
 import { icon } from './icons.js';
+import './chart.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, readSummary, revealHidden, type Item, type PaneItem, type ToolView } from './view.js';
+import { argText, readSummary, revealHidden, turnCharts, type ChartShown, type Item, type PaneItem, type ToolView } from './view.js';
 
 function brief(args: string): string {
   try {
@@ -62,6 +63,8 @@ export class AgentThread extends LitElement {
     paneKey: { attribute: false },
     ratings: { attribute: false },
     canRetry: { attribute: false },
+    scheme: { attribute: false },
+    widget: { attribute: false },
   };
 
   /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
@@ -97,6 +100,10 @@ export class AgentThread extends LitElement {
   declare ratings: Record<string, Rating>;
   /** The last answer can be tried again. */
   declare canRetry: boolean;
+  /** The colour scheme the page is in, for charts' series colours. */
+  declare scheme: 'light' | 'dark';
+  /** Shown as a widget on another page, whose own CSP may not allow drawing a chart's PNG. */
+  declare widget: boolean;
   private pinned = true;
 
   constructor() {
@@ -118,6 +125,8 @@ export class AgentThread extends LitElement {
     this.paneKey = null;
     this.ratings = {};
     this.canRetry = false;
+    this.scheme = 'light';
+    this.widget = false;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -208,10 +217,11 @@ export class AgentThread extends LitElement {
 
   override render() {
     const empty = !this.loading && this.items.length === 0 && !this.busy;
+    const charts = turnCharts(this.items);
     return html`
       <div class="column">
         ${empty ? this.welcome() : nothing}
-        ${repeat(this.items, (item) => item.id, (item) => (item.kind === 'user' ? this.user(item) : this.assistant(item)))}
+        ${repeat(this.items, (item) => item.id, (item) => (item.kind === 'user' ? this.user(item) : this.assistant(item, charts.get(item.id))))}
         ${this.stopped && !this.lastIsIncomplete() ? html`<p class="stopped">${icon('stop')}${t('stopped')}</p>` : nothing}
         ${this.approvals.map((interrupt) => this.approval(interrupt))}
         ${this.changeRunning ? html`<p class="running">${icon('clock')}<span>${t('change_running')}</span></p>` : nothing}
@@ -244,7 +254,7 @@ export class AgentThread extends LitElement {
       </article>`;
   }
 
-  private assistant(item: Extract<Item, { kind: 'assistant' }>) {
+  private assistant(item: Extract<Item, { kind: 'assistant' }>, chart: ChartShown | undefined) {
     const streaming = item.id === this.streamingId;
     const settled = !streaming && item.text.trim() !== '';
     return html`
@@ -252,6 +262,7 @@ export class AgentThread extends LitElement {
         <h2 class="vh">${this.config?.name || t('title')}</h2>
         ${item.text !== '' ? html`<ood-agent-markdown class="md" .content=${{ text: item.text, streaming }}></ood-agent-markdown>` : nothing}
         ${item.tools.map((tool) => this.tool(tool))}
+        ${chart ? html`<oa-chart data-call=${chart.toolCallId} .chart=${chart.chart} .instance=${chart.instance} .scheme=${this.scheme} .png=${!this.widget}></oa-chart>` : nothing}
         ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : item.incomplete === 'length' ? 'cut_length' : 'cut_off')}</p>` : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;

@@ -1288,6 +1288,170 @@ ood-agent-composer {
   color: var(--warn-fg);
 }
 
+/* ---- Charts: an XDMoD chart under its answer ------------------------------ */
+
+oa-chart {
+  display: block;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.chart {
+  display: grid;
+  gap: var(--s-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+
+.chart-head,
+.chart-dialog-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.chart-title {
+  min-width: 0;
+  font-weight: 600;
+  line-height: var(--lh-tight);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1) var(--s-4);
+  font-size: var(--t-sm);
+}
+
+.chart-legend li {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.chart-swatch {
+  flex: none;
+}
+
+.chart-draw {
+  min-width: 0;
+}
+
+/* Plot's own rules, kept here because the page's CSP refuses the <style>
+   element Plot adds; PNG export copies the .oa-plot rules into its image. */
+.oa-plot {
+  --plot-background: var(--bg);
+  display: block;
+  height: auto;
+  max-width: 100%;
+  overflow: visible;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 12px;
+}
+
+.oa-plot text,
+.oa-plot tspan {
+  white-space: pre;
+}
+
+.chart-caption {
+  display: grid;
+  gap: 2px;
+  color: var(--muted);
+  font-size: var(--t-sm);
+  overflow-wrap: anywhere;
+}
+
+.chart-caption p:first-child {
+  color: var(--fg);
+}
+
+.chart-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.chart-toggle {
+  display: inline-flex;
+}
+
+.chart-toggle .btn {
+  border-radius: 0;
+}
+
+.chart-toggle .btn:first-child {
+  border-radius: var(--r-sm) 0 0 var(--r-sm);
+}
+
+.chart-toggle .btn:last-child {
+  margin-left: -1px;
+  border-radius: 0 var(--r-sm) var(--r-sm) 0;
+}
+
+.chart-toggle .btn[aria-pressed="true"] {
+  background: var(--sunken);
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.chart-link {
+  font-size: var(--t-sm);
+}
+
+.chart-table .num {
+  text-align: end;
+}
+
+.chart-table tbody th {
+  background: none;
+  color: var(--fg);
+  font-size: var(--t-sm);
+  font-weight: 400;
+}
+
+.chart-error {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--danger-fg);
+  font-size: var(--t-sm);
+}
+
+.chart-dialog {
+  width: min(64rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  padding: var(--s-5);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--bg);
+  color: var(--fg);
+  box-shadow: var(--shadow-2);
+}
+
+.chart-dialog[open] {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.chart-dialog::backdrop {
+  background: rgb(10 14 18 / 0.45);
+}
+
+.chart-dialog h3 {
+  font-size: var(--t-lg);
+  font-weight: 600;
+}
+
 /* A narrow thread column, beside the pane, keeps its header on one line. */
 @container main (max-width: 36rem) {
   .new-label,

@@ -52,9 +52,16 @@ export interface ToolCall {
   function: { name: string; arguments: string };
 }
 
+/** A chart a tool sent, as the server vetted it, with the XDMoD instance from the site's settings. */
+export interface ChartRecord {
+  toolCallId: string;
+  chart: unknown;
+  instance?: unknown;
+}
+
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length' } }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[] } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
@@ -122,7 +129,9 @@ export interface AgEvent {
   toolCallId?: string;
   toolCallName?: string;
   parentMessageId?: string;
-  content?: string;
+  /** A tool's result text, or an activity's content: an xdmod-chart's is `{ chart, instance }`. */
+  content?: string | { chart?: unknown; instance?: unknown };
+  activityType?: string;
   stepName?: string;
   metadata?: { label?: string };
   messages?: Message[];

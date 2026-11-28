@@ -139,6 +139,16 @@ const STRINGS = {
   disconnect: 'Disconnect',
   disconnect_done: '%{name} disconnected.',
   close: 'Close',
+  chart_larger: 'Larger',
+  chart_legend: 'Legend',
+  chart_show_as: 'Show as',
+  chart_as_chart: 'Chart',
+  chart_table: '%{title}, as a table',
+  chart_period: 'Period',
+  chart_csv: 'Download CSV',
+  chart_png: 'Download PNG',
+  chart_png_failed: 'The chart could not be saved as an image.',
+  chart_link: 'Open in %{name}',
   delete_refused: 'This conversation cannot be deleted while it is answering or a change in it may still be running.',
 } as const;
 

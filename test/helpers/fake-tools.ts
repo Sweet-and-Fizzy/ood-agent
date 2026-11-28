@@ -11,7 +11,8 @@
 // FAKE_TOOLS_PID_LOG records its pid, and FAKE_TOOLS_HANG makes it, once it has
 // read its token, never answer, as a server stuck at start would.
 // FAKE_TOOLS_CHART, with the xdmod set, adds usage_chart, which answers with
-// text and with that JSON as structuredContent.chart, as xdmod-mcp does.
+// text and with that JSON as structuredContent.chart, as xdmod-mcp does. When
+// the JSON is a list, its `pick` argument chooses one (the first by default).
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
@@ -86,10 +87,12 @@ function buildXdmod(): McpServer {
   const chart = process.env.FAKE_TOOLS_CHART;
   if (chart !== undefined) server.registerTool(
     'usage_chart',
-    { title: 'Usage chart', description: 'Chart usage in XDMoD', inputSchema: { ...common }, annotations: read },
-    async () => {
+    { title: 'Usage chart', description: 'Chart usage in XDMoD', inputSchema: { pick: z.number().optional(), ...common }, annotations: read },
+    async (args) => {
       record('received usage_chart');
-      return { content: [{ type: 'text' as const, text: 'usage by resource, two resources' }], structuredContent: { chart: JSON.parse(chart) } };
+      const charts = JSON.parse(chart) as unknown;
+      const picked = Array.isArray(charts) ? charts[args.pick ?? 0] : charts;
+      return { content: [{ type: 'text' as const, text: 'usage by resource, two resources' }], structuredContent: { chart: picked } };
     },
   );
   return server;
