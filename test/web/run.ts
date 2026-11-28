@@ -1143,6 +1143,22 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
     await page.locator('.md table').waitFor();
     check('narrow: opening a conversation closes the list and focuses the thread', (await page.locator('.main').isVisible()) && (await focused(page))?.tag === 'ood-agent-thread');
+    // A long title gives way to the bar's buttons instead of pushing them off the screen.
+    const jobsId = await page.locator('.row', { hasText: 'List my jobs' }).getAttribute('data-id');
+    const retitle = (title: string) => page.evaluate(([id, t]) => fetch(`api/threads/${id}`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: t }) }), [jobsId, title] as const);
+    const long = 'What projects do I have, and what is in Cell growth? I would like to see every job in each of them';
+    await retitle(long);
+    await page.reload();
+    await page.locator('.list-toggle').click();
+    await page.locator('.row', { hasText: 'What projects do I have' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
+    const fit = await page.locator('.bar').evaluate((el) => ({ right: Math.round(el.getBoundingClientRect().right), width: window.innerWidth, buttons: [...el.querySelectorAll('button, a')].map((b) => Math.round(b.getBoundingClientRect().right)) }));
+    check('narrow: a long title is cut short and every bar button stays on the screen', fit.right <= fit.width && fit.buttons.every((r) => r <= fit.width), JSON.stringify(fit));
+    await retitle('List my jobs');
+    await page.reload();
+    await page.locator('.list-toggle').click();
+    await page.locator('.row', { hasText: 'List my jobs' }).locator('.row-open').click();
+    await page.locator('.md table').waitFor();
     await page.locator('.code-block .open-pane').click();
     await page.locator('.pane').waitFor();
     const sheet = await page.locator('.pane').evaluate((el) => el.getBoundingClientRect().width);
