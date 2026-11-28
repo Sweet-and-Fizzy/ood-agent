@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Changed
 
+- The thread scrolls as the ACCESS full-screen client does. A question just sent moves to the top of the view and stays there while its answer arrives below it, rather than the view following the end, and a Scroll to bottom button appears when there is more below. A new confirmation card arrives with its top in view and is never scrolled past, so its title shows even when the card is taller than the view, and deciding one card brings the next in the same way. A conversation opened from the list, or the panel opening, still starts at the end. Scrolling yourself leaves the view where you put it.
 - The full page opens with the conversation list hidden, so the thread gets the width and a shared screen does not show past questions. Show conversations docks it beside the thread and Hide conversations puts it away; the browser remembers which, falling back to hidden when storage is off. The panel on Dashboard pages is unchanged.
 
 ### Added

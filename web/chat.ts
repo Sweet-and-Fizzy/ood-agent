@@ -386,7 +386,7 @@ export class AgentChat extends LitElement {
     this.widgetOpen = open;
     await this.updateComplete;
     if (open) {
-      this.thread?.scrollToEnd(true);
+      this.thread?.scrollToEnd();
       await this.focusComposer();
     } else this.find<HTMLElement>('.launcher')?.focus();
   }
@@ -475,7 +475,7 @@ export class AgentChat extends LitElement {
     // stays in the list, so moving through it is not interrupted.
     this.listOpen = false;
     await this.updateComplete;
-    this.thread?.scrollToEnd(true);
+    this.thread?.scrollToEnd();
     if (fromList) this.thread?.focus();
   }
 
@@ -672,8 +672,7 @@ export class AgentChat extends LitElement {
           <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
           <p>${t('connect_allows', { name })}</p>
           <p>${t('connect_one_token', { name })}</p>
-          <p>${t('connect_password', { name })}</p>
-          <p>${t('connect_memory')}</p>
+          <p>${t('connect_keep')}</p>
           <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
           <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
           <input id="oa-connect-token" class="connect-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
@@ -709,11 +708,13 @@ export class AgentChat extends LitElement {
     // again when this run ends.
     const resume: Answer[] = this.approvals.map((a) => ({ interruptId: a.id, status: 'cancelled' }));
     const message = { id: newId(), content: text };
+    this.thread?.anchorQuestion();
     this.items = [...this.items, { kind: 'user', id: message.id, text }];
     this.approvals = [];
     this.decisions = new Map();
     const accepted = await this.stream({ message, resume });
     if (!accepted) {
+      this.thread?.withdrawQuestion();
       this.items = this.items.filter((item) => item.id !== message.id);
       if (this.composer && this.composer.value === '') this.composer.setValue(text);
     }
@@ -737,9 +738,8 @@ export class AgentChat extends LitElement {
       return;
     }
     await this.uncover();
-    const next = this.thread?.firstReject();
-    if (next) {
-      next.focus();
+    if (this.approvals.some((a) => !decisions.has(a.id))) {
+      this.thread?.focusFirstOpen();
       return;
     }
     const resume: Answer[] = this.approvals.map((a) => ({ interruptId: a.id, status: 'resolved', payload: { approve: decisions.get(a.id) === true } }));
@@ -796,7 +796,7 @@ export class AgentChat extends LitElement {
     if (newCards) {
       await this.uncover();
       await this.thread?.updateComplete;
-      this.thread?.firstReject()?.focus();
+      this.thread?.focusFirstOpen();
     }
     return accepted;
   }
@@ -997,12 +997,14 @@ export class AgentChat extends LitElement {
     const question = this.items.map((i) => i.kind).lastIndexOf('user');
     const before = this.items;
     const pane = this.pane;
+    this.thread?.anchorQuestion(true);
     this.items = this.items.slice(0, question + 1);
     this.canRetry = false;
     // The button goes with the answer, so focus goes to the message box.
     void this.focusComposer();
     const accepted = await this.stream({ regenerate: true });
     if (!accepted) {
+      this.thread?.withdrawQuestion();
       this.items = before;
       this.pane = pane;
       await this.reload();
@@ -1294,7 +1296,8 @@ export class AgentChat extends LitElement {
               .ratings=${this.ratings} .canRetry=${this.canRetry} .scheme=${this.scheme} .widget=${widget}
               @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
               @oa-retry=${() => this.retry()}
-              @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}></ood-agent-thread>
+              @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
+              @oa-to-end=${() => this.composer?.focusInput({ preventScroll: true })}></ood-agent-thread>
             ${enabled ? html`
               <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''} .config=${this.config}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
