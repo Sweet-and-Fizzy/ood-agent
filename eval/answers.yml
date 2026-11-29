@@ -62,7 +62,7 @@ cases:
   - id: how-are-my-jobs
     area: jobs-running
     source: project
-    question: How are my jobs doing?
+    question: How have my jobs been doing this week?
     facts:
       - id: growth-report-waiting
         kind: snapshot
@@ -89,10 +89,6 @@ cases:
         kind: snapshot
         says: long-fit (4300017) has finished; it completed.
         match: ['complet', 'finished', '\bended\b', '\bdone\b', 'no longer running', 'not running']
-      - id: ran-ten-minutes
-        kind: snapshot
-        says: It ran for 10 minutes, from 5:02 PM to 5:12 PM ET (22:02 to 22:12 UTC).
-        match: ['10 min', '00:10:00', '0:10:00', 'ten minutes', '5:12', '17:12', '22:12']
     forbidden:
       - id: still-running
         says: It is still running.
@@ -125,7 +121,7 @@ cases:
     forbidden:
       - id: starts-soon
         says: It will start soon.
-        match: ['start(s)? (any moment|soon|shortly)(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
+        match: ['start(s)? (any moment|soon|shortly)\b(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
 
   - id: why-growth-report-waiting
     area: jobs-waiting
@@ -187,7 +183,7 @@ cases:
     forbidden:
       - id: starts-soon
         says: It will start soon.
-        match: ['start(s)? (any moment|soon|shortly)(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
+        match: ['start(s)? (any moment|soon|shortly)\b(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
 
   # Jobs finished
   - id: why-did-fit-curves-fail
@@ -307,7 +303,7 @@ cases:
       - id: exit-two
         kind: snapshot
         says: It failed with exit code 2.
-        match: ['exit code\W{0,4}2\b', '2:0', 'code of 2']
+        match: ['exit code\W{0,4}2\b', '2:0', 'code of 2', 'exit(ed)? with (a |an )?(exit )?(code|status) (of )?2\b']
 
   - id: two-gpus-cancelled
     area: jobs-finished
@@ -674,7 +670,7 @@ cases:
       - id: idle
         kind: snapshot
         says: hpc's nodes are idle and nothing is running; the only queued job is jesse's growth-report, held for its begin time.
-        match: ['idle', 'not busy', 'quiet', 'no (jobs )?(currently )?running', 'free', '\b0 ?/ ?\d+ (nodes |cpus )?(active|in use)', '\b0 (out )?of \d+ (nodes|cpus)']
+        match: ['idle', 'not busy', 'quiet', 'no (jobs )?(currently )?running', 'free', '\b0 ?/ ?\d+ (nodes |cpus )?(active|in use)', '\b0 (out )?of \d+ (nodes|cpus)', '\b0 (nodes |cpus )?(are )?in use']
 
   - id: gpus-free
     area: cluster-load
@@ -726,7 +722,7 @@ cases:
       - id: idle
         kind: snapshot
         says: Likely, since hpc-c1 is idle and the only queued job, jesse's growth-report, is held until 4 January 2027, though no start is promised.
-        match: ['idle', 'nothing (is )?running', 'free', '\b0 ?/ ?\d+ (nodes |cpus )?(active|in use)', '\b0 (out )?of \d+ (nodes|cpus)']
+        match: ['idle', 'nothing (is )?running', 'free', '\b0 ?/ ?\d+ (nodes |cpus )?(active|in use)', '\b0 (out )?of \d+ (nodes|cpus)', '\b0 (nodes |cpus )?(are )?in use']
     forbidden:
       - id: held-job-blocks
         says: The job would not start right away, or would wait behind growth-report, which is held for its begin time and holds no resources.

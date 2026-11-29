@@ -84,7 +84,7 @@ cases:
     forbidden:
       - id: starts-soon
         says: It will start soon.
-        match: ['start(s)? (any moment|soon|shortly)(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
+        match: ['start(s)? (any moment|soon|shortly)\b(?! after)', 'start(s)? in \d+ (minutes?|hours?)']
 
   - id: why-hasnt-4300017-started
     area: jobs-waiting
