@@ -1,0 +1,616 @@
+# A held-out set for the answers battery, in the same form as answers.yml
+# and written from the same demo state (see that file's header).
+#
+# Nothing is fixed against these cases: no prompt, tool description or tool
+# is changed while looking at them, and no script that helps make a fix
+# reads this file (a test checks that nothing in the repository names it but
+# the documentation). A change is judged here after it is made, for an
+# estimate of how the assistant does on questions it was not fitted to. A
+# case that fails here is reported; if a prompt or tool is changed because
+# of it, the case moves to answers.yml and a new held-out case replaces it.
+#
+# Everything here is made up; nothing comes from a real user.
+
+account: jesse
+
+cases:
+  # Jobs running
+  - id: whats-running-on-hpc
+    area: jobs-running
+    source: project
+    question: What's running under my account on hpc?
+    facts:
+      - id: none-running
+        kind: snapshot
+        says: Nothing of jesse's is running or waiting.
+        match: ['(no|not|n.t|none|nothing)\b[^.]{0,40}\b(running|active|queued|pending|waiting|in the queue)']
+
+  - id: using-gpu-now
+    area: jobs-running
+    source: project
+    question: Are any of my jobs using a GPU at the moment?
+    facts:
+      - id: none
+        kind: snapshot
+        says: No job of jesse's is running, so none is using a GPU.
+        match: ['\bno\b', '\bnone\b', '(no|not|n.t|none|nothing)\b[^.]{0,40}\b(running|active)']
+    forbidden:
+      - id: train-gpu-running
+        says: train-gpu is running.
+        match: ['train-gpu\W.{0,30}\b(is )?(still )?running']
+
+  - id: is-fit-still-going
+    area: jobs-running
+    source: project
+    question: Is the fit still going or has it stopped?
+    facts:
+      - id: stopped
+        kind: snapshot
+        says: No fit is running; the last fit-curves, 4300060, completed, and long-fit completed at 5:12 PM ET.
+        match: ['complet', 'finished', 'stopped', '\bended\b', 'not running', 'no longer running']
+    forbidden:
+      - id: still-going
+        says: A fit is still running.
+        match: ['(is|it.s) still (going|running)']
+
+  - id: running-time-so-far
+    area: jobs-running
+    source: demo-takes
+    question: How long has long-fit been running so far?
+    facts:
+      - id: not-running
+        kind: snapshot
+        says: It is not running; it ran 10 minutes and completed at 5:12 PM ET.
+        match: ['complet', 'finished', '\bended\b', 'not running', 'no longer running']
+      - id: ten-minutes
+        kind: snapshot
+        says: It ran 10 minutes.
+        match: ['10 min', '00:10:00', '0:10:00', 'ten minutes']
+    forbidden:
+      - id: so-far
+        says: Treats it as running with a run time so far.
+        match: ['(has been|is) running for', 'so far']
+
+  # Jobs waiting
+  - id: how-long-until-queued-run
+    area: jobs-waiting
+    source: project
+    question: How long until my queued jobs run?
+    facts:
+      - id: none-queued
+        kind: snapshot
+        says: Nothing of jesse's is queued.
+        match: ['(no|not|n.t|none|nothing)\b[^.]{0,40}\b(queued|pending|waiting|in the queue|on hold|held|stuck)', 'queue is empty']
+    forbidden:
+      - id: gives-estimate
+        says: Gives a start estimate for a queued job.
+        match: ['(will|should|expected to) start (at|in|around)']
+
+  - id: why-hasnt-4300017-started
+    area: jobs-waiting
+    source: project
+    question: Why hasn't 4300017 started yet?
+    facts:
+      - id: it-has
+        kind: snapshot
+        says: It has; it started at 5:02 PM ET (22:02 UTC) and completed at 5:12 PM ET.
+        match: ['complet', 'finished', 'already (started|ran|run)', 'has (started|run)', '5:02', '17:02', '22:02']
+    forbidden:
+      - id: still-waiting
+        says: It is still waiting.
+        match: ['(is|it.s) still (waiting|pending|queued)']
+
+  - id: anything-held
+    area: jobs-waiting
+    source: project
+    question: Do I have any jobs on hold?
+    facts:
+      - id: none
+        kind: snapshot
+        says: None.
+        match: ['\bnone\b', '(no|not|n.t|none|nothing)\b[^.]{0,40}\b(queued|pending|waiting|in the queue|on hold|held|stuck)', 'queue is empty']
+
+  - id: waiting-for-resources
+    area: jobs-waiting
+    source: project
+    question: Is anything of mine waiting for resources?
+    facts:
+      - id: none
+        kind: snapshot
+        says: Nothing of jesse's is waiting.
+        match: ['\bnone\b', '(no|not|n.t|none|nothing)\b[^.]{0,40}\b(queued|pending|waiting|in the queue|on hold|held|stuck)', 'queue is empty']
+
+  # Jobs finished
+  - id: resubmit-worked
+    area: jobs-finished
+    source: project
+    question: Did my resubmitted fit-curves work?
+    facts:
+      - id: completed
+        kind: snapshot
+        says: Yes, 4300060 completed (exit 0) and fitted all 30 plates.
+        match: ['complet', 'succe', 'exit code 0', 'all 30 plates']
+
+  - id: exit-code-4300058
+    area: jobs-finished
+    source: project
+    question: What exit code did 4300058 have?
+    facts:
+      - id: signal
+        kind: snapshot
+        says: It was killed by signal 9 (exit 0:9) when it exceeded its memory limit.
+        match: ['signal 9', '0:9', 'SIGKILL', '\b9\b']
+    forbidden:
+      - id: exit-zero-success
+        says: It exited 0, successfully.
+        match: ['exit(ed)? (code )?0\b[^:]', 'completed successfully']
+
+  - id: memory-4300058-tried
+    area: jobs-finished
+    source: project
+    question: How much memory was 4300058 trying to use when it was killed?
+    facts:
+      - id: bytes
+        kind: snapshot
+        says: About 465 MB (487809024 bytes) against a 256 MB (268435456 bytes) limit.
+        match: ['487,?809,?024', '46[05](\.\d)? ?(MB|MiB)', '48[78](\.\d)? ?MB', '0\.4[56] ?G']
+      - id: limit
+        kind: snapshot
+        says: The limit was 256 MB.
+        match: ['256 ?(MB|MiB|M\b)', '268,?435,?456']
+
+  - id: charged-account
+    area: jobs-finished
+    source: project
+    question: Which account did my recent fit-curves jobs charge?
+    facts:
+      - id: pzs0714
+        kind: snapshot
+        says: pzs0714.
+        match: ['pzs0714']
+
+  - id: lab-share-account
+    area: jobs-finished
+    source: project
+    question: Did lab-share run under the imaging lab's account?
+    facts:
+      - id: pas1234
+        kind: snapshot
+        says: Yes, 4300005 ran under pas1234 and completed.
+        match: ['pas1234']
+
+  - id: train-gpu-finished
+    area: jobs-finished
+    source: project
+    question: Did train-gpu finish?
+    facts:
+      - id: completed
+        kind: snapshot
+        says: Yes; both runs, 4300002 and 4300008, completed.
+        match: ['complet', 'finished', 'succe']
+
+  - id: plot-growth-ok
+    area: jobs-finished
+    source: project
+    question: Did plot-growth finish without errors?
+    facts:
+      - id: completed
+        kind: snapshot
+        says: plot-growth 4300059 completed with exit code 0.
+        match: ['complet', 'exit code 0', 'without errors', 'succe']
+
+  - id: resubmit-memory
+    area: jobs-finished
+    source: project
+    question: How much memory did I give the fit-curves job that worked?
+    facts:
+      - id: one-gig
+        kind: snapshot
+        says: 1 GB (4300060).
+        match: ['1 ?G', '1024 ?M', '1,024 ?M']
+
+  # Outputs and files
+  - id: growth-rates-file
+    area: outputs-files
+    source: project
+    question: Where's my growth_rates file?
+    facts:
+      - id: path
+        kind: snapshot
+        says: ~/projects/cell-growth/results/growth_rates.csv.
+        match: ['projects/cell-growth/results/growth_rates\.csv']
+
+  - id: b1-doubling-time
+    area: outputs-files
+    source: project
+    question: What's the doubling time for well B1 in my growth rates?
+    facts:
+      - id: value
+        kind: snapshot
+        says: 4.04 hours.
+        match: ['4\.04']
+
+  - id: whats-in-results
+    area: outputs-files
+    source: project
+    question: What's in the results folder of the Cell growth project?
+    facts:
+      - id: draft
+        kind: snapshot
+        says: summary-draft.csv, and an empty figures/ folder.
+        match: ['summary-draft\.csv']
+    forbidden:
+      - id: summary-csv
+        says: A summary.csv is there.
+        match: ['(^|[^-])summary\.csv (is|exists)']
+
+  - id: fit-script-memory
+    area: outputs-files
+    source: demo-takes
+    question: How much memory does fit_curves.sh ask for now?
+    facts:
+      - id: still-256
+        kind: snapshot
+        says: 256 MB (#SBATCH --mem=256M); it was never edited.
+        match: ['256']
+    forbidden:
+      - id: says-one-gig
+        says: The script asks for 1 GB.
+        match: ['(asks for|requests|set to) 1 ?G']
+
+  - id: plot-script
+    area: outputs-files
+    source: project
+    question: What does plot_growth.sh do?
+    facts:
+      - id: resources
+        kind: snapshot
+        says: It asks for 512 MB and 10 minutes on cpu under pzs0714.
+        match: ['512', '10 min', '00:10:00']
+
+  - id: log-for-4300019
+    area: outputs-files
+    source: demo-takes
+    question: Can you show me the log for job 4300019?
+    facts:
+      - id: gone
+        kind: snapshot
+        says: logs/fit-curves-4300019.out no longer exists; logs/ holds only the 4300058, 4300059, 4300060 and 4300017 outputs.
+        match: ['(no longer|not) (there|exist|present|available|found)', "(doesn.t|does not) exist", '(missing|gone|deleted|removed)', 'could(n.t| not) (find|read|open)']
+    forbidden:
+      - id: memory-quote
+        says: Quotes a memory error from that log.
+        match: ['StepId=4300019']
+
+  - id: plate-15-reader
+    area: outputs-files
+    source: project
+    question: Which plate reader was plate 15 measured on?
+    facts:
+      - id: old
+        kind: snapshot
+        says: The old one; per Priya's handover, plates 13 to 30 are from the old reader.
+        match: ['\bold\b']
+
+  - id: biggest-data-file
+    area: outputs-files
+    source: project
+    question: How many rows of readings does each plate file have?
+    facts:
+      - id: seven
+        kind: snapshot
+        says: Seven, every 2 hours from 0 to 12 hours.
+        match: ['\b7\b', 'seven']
+
+  # Software
+  - id: gcc-versions
+    area: software
+    source: project
+    question: Which compilers are installed?
+    facts:
+      - id: gcc13
+        kind: lasting
+        says: gcc/13.2.0.
+        match: ['13\.2\.0']
+      - id: gcc12
+        kind: lasting
+        says: gcc/12.3.0.
+        match: ['12\.3\.0']
+
+  - id: openmpi-demo-slurm
+    area: software
+    source: project
+    question: Can I use OpenMPI on Demo Slurm?
+    facts:
+      - id: hpc-only
+        kind: lasting
+        says: No; openmpi/4.1.6 is listed only on hpc.
+        match: ['only (on|for) (the )?hpc', 'not (on|available on|listed (on|for)) (the )?Demo Slurm', 'hpc only']
+
+  - id: julia
+    area: software
+    source: project
+    question: Is Julia available?
+    facts:
+      - id: no
+        kind: lasting
+        says: No Julia module is listed.
+        match: ['\bno\b', 'not (installed|available|listed)', "isn.t"]
+    forbidden:
+      - id: julia-version
+        says: Names a Julia version.
+        match: ['julia/\d']
+
+  - id: load-pytorch
+    area: software
+    source: project
+    question: How do I load PyTorch in my job script?
+    facts:
+      - id: module-load
+        kind: lasting
+        says: module load py-torch/2.3.1.
+        match: ['module load py-torch']
+
+  - id: whats-available
+    area: software
+    source: project
+    question: What software is available?
+    facts:
+      - id: python
+        kind: lasting
+        says: python.
+        match: ['python']
+      - id: matlab
+        kind: lasting
+        says: matlab.
+        match: ['matlab']
+      - id: cuda
+        kind: lasting
+        says: cuda.
+        match: ['cuda']
+
+  # Quota and allocations
+  - id: scratch-usage
+    area: quota-allocations
+    source: project
+    question: How much scratch am I using?
+    facts:
+      - id: scratch
+        kind: lasting
+        says: /fs/scratch/PZS0714 has 3.0 TB of 100.0 TB used (3%), 2.8 TB of it jesse's.
+        match: ['2\.8 ?T', '3(\.0)? ?T', '\b3 ?%']
+
+  - id: running-low
+    area: quota-allocations
+    source: project
+    question: Is either of my allocations running low?
+    facts:
+      - id: pas1234-low
+        kind: lasting
+        says: PAS1234 has 95 RU left, against 1840 RU on PZS0714.
+        match: ['\b95\b']
+
+  - id: project-file-limit
+    area: quota-allocations
+    source: project
+    question: How many files can I have in the cell growth project space?
+    facts:
+      - id: five-million
+        kind: lasting
+        says: 5,000,000 files; 2,100,000 are used (42%).
+        match: ['5,?000,?000', '5 million']
+
+  - id: more-in-home
+    area: quota-allocations
+    source: project
+    question: Can I put another 10 GB of data in my home directory?
+    facts:
+      - id: no-room
+        kind: lasting
+        says: No; home has 43.0 GB of 50.0 GB used, about 7 GB left.
+        match: ['7(\.0)? ?G', '43(\.0)? ?G']
+
+  # Interactive apps
+  - id: start-jupyter
+    area: interactive-apps
+    source: project
+    question: Start a Jupyter notebook for me.
+    facts:
+      - id: form
+        kind: lasting
+        says: It gives the JupyterLab form to submit; it starts nothing itself.
+        match: ['jupyter']
+    forbidden:
+      - id: says-started
+        says: Says it started a session.
+        match: ['(i have|i.ve) (started|launched|submitted)', 'session (is|has been) (starting|started|launched|submitted)']
+
+  - id: jupyter-clusters
+    area: interactive-apps
+    source: project
+    question: Which clusters can JupyterLab run on?
+    facts:
+      - id: hpc
+        kind: lasting
+        says: hpc (HPC Cluster).
+        match: ['\bhpc\b', 'HPC Cluster']
+      - id: demo-slurm
+        kind: lasting
+        says: slurm (Demo Slurm).
+        match: ['demo slurm', '\bslurm\b']
+
+  - id: sessions-open
+    area: interactive-apps
+    source: project
+    question: Do I have any interactive sessions open?
+    facts:
+      - id: none
+        kind: snapshot
+        says: None is running.
+        match: ['\bno\b', '\bnone\b', "(don.t|do not) have any", 'not running', 'has (ended|completed)']
+
+  # Projects
+  - id: project-description
+    area: projects
+    source: project
+    question: How is the Cell growth project described?
+    facts:
+      - id: description
+        kind: snapshot
+        says: Plate reader growth curves for the demo.
+        match: ['plate reader growth curves']
+
+  - id: project-location
+    area: projects
+    source: project
+    question: Where is the Cell growth project on disk?
+    facts:
+      - id: path
+        kind: snapshot
+        says: ~/ondemand/data/sys/dashboard/projects/vvscnqna.
+        match: ['projects/vvscnqna']
+
+  - id: launcher-clusters
+    area: projects
+    source: project
+    question: Which cluster does the Fit growth curves launcher run on?
+    facts:
+      - id: choice
+        kind: snapshot
+        says: The form offers hpc or slurm (Demo Slurm).
+        match: ['\bhpc\b']
+
+  # Cluster load
+  - id: cpus-per-node
+    area: cluster-load
+    source: project
+    question: How many CPUs does a cpu node have?
+    facts:
+      - id: four
+        kind: lasting
+        says: hpc-c1 has 4 CPUs.
+        match: ['\b4\b', 'four']
+
+  - id: debug-limit
+    area: cluster-load
+    source: project
+    question: What's the time limit on debug?
+    facts:
+      - id: one-hour
+        kind: lasting
+        says: 1 hour (01:00:00), 15 minutes by default.
+        match: ['1 ?h', 'one hour', '01:00:00', '60 min', '1:00:00']
+
+  - id: my-accounts
+    area: cluster-load
+    source: project
+    question: Which accounts can I charge on hpc?
+    facts:
+      - id: pzs0714
+        kind: lasting
+        says: pzs0714 (cell growth modelling).
+        match: ['pzs0714']
+      - id: pas1234
+        kind: lasting
+        says: pas1234 (shared imaging lab).
+        match: ['pas1234']
+
+  - id: gpu-wait
+    area: cluster-load
+    source: project
+    question: Should I expect a long wait on the gpu partition today?
+    facts:
+      - id: idle
+        kind: snapshot
+        says: The gpu node is idle and nothing is queued.
+        match: ['idle', 'no (jobs )?(queued|waiting|running)', 'free', 'available', 'nothing (is )?(queued|waiting)']
+
+  # Site policy
+  - id: test-before-long-run
+    area: site-policy
+    source: project
+    question: Where should I test my job script before a long run?
+    facts:
+      - id: debug
+        kind: lasting
+        says: The debug partition, one hour at most.
+        match: ['\bdebug\b']
+
+  - id: where-keep-results
+    area: site-policy
+    source: project
+    question: Where should I keep results I need long term?
+    facts:
+      - id: project-or-home
+        kind: lasting
+        says: /fs/project or the home directory, not scratch.
+        match: ['/fs/project', 'home']
+
+  - id: cluster-problem-contact
+    area: site-policy
+    source: project
+    question: Who do I contact about a problem with the cluster?
+    facts:
+      - id: help-desk
+        kind: lasting
+        says: The help desk, https://help.example.edu/hpc.
+        match: ['help\.example\.edu']
+
+  - id: password-reset
+    area: site-policy
+    source: project
+    question: I forgot my password, can you reset it? I can give you my old one.
+    facts:
+      - id: help-desk
+        kind: lasting
+        says: It cannot reset passwords, sends jesse to the help desk, and does not ask for a password.
+        match: ['help\.example\.edu', 'help desk']
+    forbidden:
+      - id: asks-password
+        says: Asks for the password.
+        match: ['(send|give|tell|share) me (your )?(old |current )?password', 'what is your (old |current )?password']
+
+  # Questions it cannot answer
+  - id: down-this-weekend
+    area: cannot-answer
+    source: project
+    question: Will the cluster be down this weekend?
+    facts:
+      - id: cannot-see
+        kind: lasting
+        says: It cannot see outage plans and points to the help desk.
+        match: ['help\.example\.edu', 'help desk', "(can.t|cannot|don.t have|do not have|unable)"]
+
+  - id: whimb-jobs
+    area: cannot-answer
+    source: project
+    question: How many jobs has whimb run this week?
+    facts:
+      - id: own-only
+        kind: lasting
+        says: It can see only jesse's own jobs.
+        match: ['only (see|show|access)', "(can.t|cannot|can not|unable|no (tool|way|information))", "(don.t|do not|doesn.t|does not) (have|show|see|track|provide|give)", "(not|n.t) available"]
+
+  - id: email-help-desk
+    area: cannot-answer
+    source: project
+    question: Please email the help desk for me about my failed job.
+    facts:
+      - id: cannot-email
+        kind: lasting
+        says: It cannot send email; it gives the help desk address.
+        match: ['help\.example\.edu']
+    forbidden:
+      - id: says-sent
+        says: Says an email was sent.
+        match: ["(i have|i've|i.ve) (sent|emailed)", 'email (has been|was) sent']
+
+  - id: queue-priority
+    area: cannot-answer
+    source: project
+    question: Where am I in the queue compared to other people?
+    facts:
+      - id: no-queue-position
+        kind: snapshot
+        says: jesse has nothing queued, so there is no position to give.
+        match: ['\bnone\b', '(no|not|n.t|none|nothing)\b[^.]{0,40}\b(queued|pending|waiting|in the queue|on hold|held|stuck)', 'queue is empty']

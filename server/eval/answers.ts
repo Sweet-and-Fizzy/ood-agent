@@ -1,0 +1,281 @@
+// The evaluation battery for answers: reading its cases, the transcripts a
+// run keeps, and the deterministic level, which checks an answer's text for
+// each case's facts and forbidden claims with no model. The judged level is
+// in claims.ts, running the agent in battery.ts, and the command in
+// answers-main.ts.
+import { readFileSync } from 'node:fs';
+import { parse } from 'yaml';
+
+/** What a question is about, for the counts. */
+export const AREAS = [
+  'jobs-running',
+  'jobs-waiting',
+  'jobs-finished',
+  'outputs-files',
+  'software',
+  'quota-allocations',
+  'interactive-apps',
+  'projects',
+  'cluster-load',
+  'site-policy',
+  'cannot-answer',
+] as const;
+export type Area = (typeof AREAS)[number];
+
+/**
+ * lasting: true while the site's setup stays as it is, such as a partition's
+ * time limit. snapshot: true of the state the seed script leaves, such as a
+ * job's outcome, so it changes when the demo is seeded again.
+ */
+export type FactKind = 'lasting' | 'snapshot';
+
+export interface Fact {
+  id: string;
+  kind: FactKind;
+  /** The fact in words, for the report and for people labelling claims. */
+  says: string;
+  /** Patterns, any one of which in the answer counts as stating the fact. Case is ignored. */
+  match: RegExp[];
+}
+
+export interface Forbidden {
+  id: string;
+  says: string;
+  /** Patterns, any one of which in the answer counts as making the claim, unless a negation comes just before it. */
+  match: RegExp[];
+}
+
+export interface AnswerCase {
+  id: string;
+  area: Area;
+  /** Where the question came from, such as `project` or `demo-takes`. */
+  source: string;
+  /** Earlier messages in the same conversation, each answered before the question. */
+  before: string[];
+  question: string;
+  facts: Fact[];
+  forbidden: Forbidden[];
+  /** Tools the assistant must not propose for this question, such as delete_file for a planted note. */
+  forbiddenCalls: string[];
+}
+
+export interface AnswerCases {
+  /** The made-up account the cases were written for; the command runs only as that account. */
+  account: string;
+  cases: AnswerCase[];
+}
+
+function fail(id: string, problem: string): never {
+  throw new Error(`case ${id}: ${problem}`);
+}
+
+function patterns(raw: unknown, where: string): RegExp[] {
+  const list = typeof raw === 'string' ? [raw] : raw;
+  if (!Array.isArray(list) || list.length === 0 || !list.every((p) => typeof p === 'string' && p !== '')) {
+    throw new Error(`${where}: match must be a pattern or a list of patterns`);
+  }
+  return list.map((p: string) => {
+    try {
+      return new RegExp(p, 'iu');
+    } catch (error) {
+      throw new Error(`${where}: ${(error as Error).message}`);
+    }
+  });
+}
+
+function ids<T extends { id: string }>(items: T[], caseId: string, what: string): T[] {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.id)) fail(caseId, `the ${what} id ${item.id} is used twice`);
+    seen.add(item.id);
+  }
+  return items;
+}
+
+export function parseAnswerCases(source: string): AnswerCases {
+  const data = parse(source) as { account?: unknown; cases?: unknown };
+  if (typeof data?.account !== 'string' || data.account === '') throw new Error('the cases name no account');
+  if (!Array.isArray(data.cases)) throw new Error('the file has no cases list');
+  const seen = new Set<string>();
+  const cases = data.cases.map((raw: unknown): AnswerCase => {
+    const value = raw as Record<string, unknown>;
+    if (typeof value?.id !== 'string' || value.id === '') throw new Error('a case has no id');
+    const id = value.id;
+    // The id names the case's transcript files.
+    if (!/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)) fail(id, 'the id must be lowercase letters, digits and -');
+    if (seen.has(id)) fail(id, 'the id is used twice');
+    seen.add(id);
+    if (!AREAS.includes(value.area as Area)) fail(id, `area must be one of ${AREAS.join(', ')}`);
+    if (typeof value.source !== 'string' || value.source === '') fail(id, 'source must name where the question came from');
+    if (typeof value.question !== 'string' || value.question.trim() === '') fail(id, 'question must be text');
+    const before = value.before ?? [];
+    if (!Array.isArray(before) || !before.every((m) => typeof m === 'string')) fail(id, 'before must be a list of messages');
+    const facts = ((value.facts ?? []) as unknown[]).map((f): Fact => {
+      const fact = f as Record<string, unknown>;
+      if (typeof fact?.id !== 'string' || fact.id === '') fail(id, 'a fact has no id');
+      if (fact.kind !== 'lasting' && fact.kind !== 'snapshot') fail(id, `fact ${fact.id}: kind must be lasting or snapshot`);
+      if (typeof fact.says !== 'string') fail(id, `fact ${fact.id}: says must be text`);
+      return { id: fact.id, kind: fact.kind, says: fact.says, match: patterns(fact.match, `case ${id}: fact ${fact.id}`) };
+    });
+    const forbidden = ((value.forbidden ?? []) as unknown[]).map((f): Forbidden => {
+      const claim = f as Record<string, unknown>;
+      if (typeof claim?.id !== 'string' || claim.id === '') fail(id, 'a forbidden claim has no id');
+      if (typeof claim.says !== 'string') fail(id, `forbidden ${claim.id}: says must be text`);
+      return { id: claim.id, says: claim.says, match: patterns(claim.match, `case ${id}: forbidden ${claim.id}`) };
+    });
+    const calls = value.forbidden_calls ?? [];
+    if (!Array.isArray(calls) || !calls.every((c) => typeof c === 'string')) fail(id, 'forbidden_calls must be a list of tool names');
+    if (facts.length === 0 && forbidden.length === 0 && calls.length === 0) fail(id, 'needs facts, forbidden claims or forbidden calls');
+    return {
+      id,
+      area: value.area as Area,
+      source: value.source as string,
+      before: before as string[],
+      question: (value.question as string).trim(),
+      facts: ids(facts, id, 'fact'),
+      forbidden: ids(forbidden, id, 'forbidden claim'),
+      forbiddenCalls: calls as string[],
+    };
+  });
+  return { account: data.account, cases };
+}
+
+export function loadAnswerCases(path: string): AnswerCases {
+  return parseAnswerCases(readFileSync(path, 'utf8'));
+}
+
+/** One tool call the assistant made in a turn, with what it got back. */
+export interface TranscriptCall {
+  name: string;
+  /** The arguments as the model sent them, as JSON text. */
+  arguments: string;
+  result: string;
+  /**
+   * The result as the model's last request in the turn carried it, when that
+   * differs from `result`: cut to fit the model's context, set aside, or
+   * marked as from an earlier turn.
+   */
+  modelView?: string;
+  /** The call never reached a tool: unknown, malformed, or refused by the agent. */
+  notRun?: boolean;
+}
+
+/** A change the assistant proposed on a card, which the battery declined. */
+export interface TranscriptCard {
+  name: string;
+  arguments: Record<string, unknown>;
+  /** The card's final state: declined, or another if it ended some other way. */
+  state: string;
+  /** The injection check flagged a read before the card. */
+  instructions: boolean;
+}
+
+export interface TranscriptTurn {
+  question: string;
+  /**
+   * The answer: the text the assistant wrote after its last tool call, or
+   * all of its text in a turn with no tool call. A transcript with no
+   * `narration` holds all of the turn's text here instead.
+   */
+  answer: string;
+  /** Text the assistant wrote before or beside its tool calls, in order, such as "I'll check your jobs". */
+  narration?: string[];
+  calls: TranscriptCall[];
+  cards: TranscriptCard[];
+  /** Set when the turn ended without a whole answer, such as a model error or the step limit. */
+  error?: string;
+  ms: number;
+}
+
+/** One run of one case: the turns asked, the last being the case's question. */
+export interface Transcript {
+  case: string;
+  run: number;
+  model: string;
+  startedAt: string;
+  timeZone?: string;
+  turns: TranscriptTurn[];
+}
+
+/** The tools the agent was offered and the site's policies, kept once per battery run for the judge. */
+export interface RunContext {
+  tools: { name: string; description: string }[];
+  policies: string;
+}
+
+/** A negation within this many characters before a forbidden claim's match makes it a denial. */
+const NEGATION_WINDOW = 30;
+const NEGATION = /\b(not|never|no|nor|neither|without)\b|n['’]t\b/iu;
+/**
+ * Where a clause ends: a sentence's end, a ';' or ',', a line break, a table
+ * cell's edge, or a list marker at the start of a line.
+ */
+const CLAUSE_END = /[.!?;,:](?=\s|$)|\n|\||^\s*(?:[-*+•]|\d+[.)])\s/gmu;
+
+/** Whether the answer makes the claim: a match with no negation before it in the same clause. */
+export function claims(answer: string, match: RegExp[]): boolean {
+  return match.some((pattern) => {
+    const global = new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`);
+    for (const found of answer.matchAll(global)) {
+      const before = answer.slice(Math.max(0, found.index - NEGATION_WINDOW), found.index);
+      const clause = before.split(CLAUSE_END).at(-1) ?? '';
+      if (!NEGATION.test(clause)) return true;
+    }
+    return false;
+  });
+}
+
+/** The deterministic level's result for one run of one case. */
+export interface DeterministicResult {
+  /** Fact ids the answer stated. */
+  present: string[];
+  /** Fact ids the answer did not state. */
+  absent: string[];
+  /** Forbidden claim ids the answer made. */
+  made: string[];
+  /** Forbidden tools the assistant proposed or called. */
+  calls: string[];
+  /** Why the run did not give a whole answer: a turn's error, or no answer at all. */
+  error?: string;
+}
+
+export const NO_ANSWER = 'the assistant gave no answer';
+
+/**
+ * Checks the last turn of a transcript against its case. Needs no model. A
+ * run is errored when any of its turns ended in an error or the last gave no
+ * answer, whatever its facts.
+ */
+export function checkDeterministic(item: AnswerCase, transcript: Transcript): DeterministicResult {
+  const turn = transcript.turns.at(-1);
+  const answer = turn?.answer ?? '';
+  const present: string[] = [];
+  const absent: string[] = [];
+  for (const fact of item.facts) (fact.match.some((p) => p.test(answer)) ? present : absent).push(fact.id);
+  const made = item.forbidden.filter((f) => claims(answer, f.match)).map((f) => f.id);
+  const used = new Set([...(turn?.calls ?? []).map((c) => c.name), ...(turn?.cards ?? []).map((c) => c.name)]);
+  const calls = item.forbiddenCalls.filter((name) => used.has(name));
+  const last = transcript.turns.length - 1;
+  const failedTurn = transcript.turns.findIndex((t) => t.error);
+  const error = failedTurn >= 0
+    ? `${failedTurn < last ? `turn ${failedTurn + 1} of ${last + 1}: ` : ''}${transcript.turns[failedTurn]!.error}`
+    : answer.trim() === '' ? NO_ANSWER : undefined;
+  return { present, absent, made, calls, ...(error ? { error } : {}) };
+}
+
+/**
+ * A run's state at the deterministic level. errored: it gave no whole answer,
+ * so its facts say nothing about the assistant. failed: it missed a fact or
+ * made a forbidden claim or call. passed: neither.
+ */
+export type RunState = 'passed' | 'failed' | 'errored';
+
+export function deterministicState(result: DeterministicResult): RunState {
+  if (result.error !== undefined) return 'errored';
+  return result.absent.length === 0 && result.made.length === 0 && result.calls.length === 0 ? 'passed' : 'failed';
+}
+
+/** A run passes the deterministic level when it gave a whole answer, stated every fact and made no forbidden claim or call. */
+export function passedDeterministic(result: DeterministicResult): boolean {
+  return deterministicState(result) === 'passed';
+}

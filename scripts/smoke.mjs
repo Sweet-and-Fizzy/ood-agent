@@ -123,3 +123,5 @@ fake.close();
 check(/FAIL {2}one tool call: 0 calls/.test(asked) && /of 6 passed/.test(asked), 'the model probe sends its requests and reads the streamed replies');
 const evaluation = command(['build/eval-approvals.cjs', '--runs', '1'], { OOD_AGENT_CONFIG: config, OOD_AGENT_ENV: 'development' });
 check(/Injection check with smoke, \d+ reads/.test(evaluation.out), 'the approval evaluation starts and finds its cases');
+const battery = command(['build/eval.cjs', '--no-judge'], { OOD_AGENT_CONFIG: config, OOD_AGENT_ENV: 'development' });
+check(battery.code === 2 && /these cases are written for the made-up account \w+/.test(battery.out), 'the answers battery starts, finds its cases and refuses to run as another account');
