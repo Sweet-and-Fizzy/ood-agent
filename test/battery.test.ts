@@ -389,6 +389,18 @@ test('a negation in another clause, line, list item or table cell does not excus
   assert.equal(claims('It has not completed successfully.', [/completed successfully/iu]), false);
 });
 
+test('rather than, instead of, as opposed to and nothing excuse a claim in the same clause but not across a clause boundary', () => {
+  const resources = [/waiting for resources/iu];
+  for (const phrase of ['rather than', 'instead of', 'as opposed to']) {
+    assert.equal(claims(`It waits for its begin time ${phrase} waiting for resources.`, resources), false, phrase);
+    assert.equal(claims(`It waits for its begin time ${phrase} a node. It is waiting for resources.`, resources), true, `${phrase} in an earlier sentence`);
+    assert.equal(claims(`It waits ${phrase} running, it is waiting for resources.`, resources), true, `${phrase} in an earlier clause`);
+  }
+  const behind = [/wait(ing)? behind/iu];
+  assert.equal(claims('There is nothing for it to wait behind.', behind), false, 'nothing');
+  assert.equal(claims('Nothing is running; it would wait behind growth-report.', behind), true, 'nothing in an earlier clause');
+});
+
 test('evidence matches whole words and must be at least three words, unless it is the whole of a shorter source', () => {
   const t = turn('x', { calls: [
     { name: 'get_job', arguments: '{}', result: 'Memory used: 112 GB of 128 GB. State: running' },
