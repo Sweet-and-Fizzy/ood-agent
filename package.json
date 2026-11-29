@@ -12,6 +12,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node scripts/build.mjs --tests && node --test --test-reporter=spec \"build/test/**/*.test.js\"",
     "eval:approvals": "node scripts/build.mjs && node build/eval-approvals.cjs",
+    "eval:answers": "node scripts/build.mjs && node build/eval.cjs",
     "test:web": "node scripts/build.mjs && node scripts/build.mjs --tests && node build/test/web/run.js"
   },
   "dependencies": {

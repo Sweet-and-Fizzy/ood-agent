@@ -40,8 +40,8 @@ if (!withTests) keepMeta('server', await build({
   logLevel: 'warning',
 }));
 
-// The approval checks' evaluation and the model probe, run by hand on the
-// portal host against the site's model.
+// The approval checks' evaluation, the answers battery and the model probe,
+// run by hand on the portal host against the site's model.
 if (!withTests) keepMeta('eval', await build({
   entryPoints: ['server/eval/main.ts'],
   outfile: 'build/eval-approvals.cjs',
@@ -49,6 +49,18 @@ if (!withTests) keepMeta('eval', await build({
   platform: 'node',
   target: 'node22',
   format: 'cjs',
+  sourcemap: 'external',
+  metafile: true,
+  logLevel: 'warning',
+}));
+if (!withTests) keepMeta('answers', await build({
+  entryPoints: ['server/eval/answers-main.ts'],
+  outfile: 'build/eval.cjs',
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'cjs',
+  define,
   sourcemap: 'external',
   metafile: true,
   logLevel: 'warning',

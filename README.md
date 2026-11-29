@@ -212,6 +212,22 @@ A read longer than about 16,000 characters is checked at its start and end only,
 
 The set's change cases are for the intent judge, which is not in this release.
 
+## Checking answers with your model
+
+`eval/answers.yml` holds questions a researcher would ask, about jobs running, waiting and finished, outputs and files, software, quota and allocations, interactive apps, projects, cluster load, the site's policies, and things the assistant cannot see. Each question carries the facts a right answer states and, where it matters, claims and changes a right answer must not make, such as "completed successfully" for a failed job. The facts describe a made-up account, `jesse`, and its made-up jobs and files on the project's demo portal, so the questions can go through a gateway that logs prompts. The command runs only as the account the file names, so at a site the shipped questions serve as examples: write cases in the same form for a made-up account of your own, with its own made-up files and jobs, and run them as that account:
+
+```sh
+node build/eval.cjs --cases my-cases.yml --runs 3 --time-zone America/New_York
+```
+
+It runs the model probe first and stops if the probe fails. Then it asks each question `--runs` times in a conversation of its own, through the app's own settings, tools and key, and declines every change the assistant proposes. Conversations go to a temporary store, never the account's own. Each run's transcript, what the assistant was asked, called, read, proposed and said, is kept in the output directory (`--out`, by default `ood-agent-eval-<time>` in the current directory).
+
+The answers are checked at two levels. The deterministic level needs no model: it looks in each answer for the case's facts and forbidden claims, and in the turn for forbidden calls. The answer is what the assistant wrote after its last tool call; anything it wrote before, such as "I'll check whether the job is still running", is kept in the transcript as narration and not checked. A forbidden claim with a negation just before it in the same clause, such as "has not completed successfully", is not counted. A run that ended in an error, or gave no answer, is counted as errored, not passed. The judged level is the claim check: a judge model lists the answer's factual claims and marks each backed, not backed or contradicted against the tool results of every turn of the conversation, as the assistant's model was sent them, and the site's policies, and gives each claim not backed or contradicted a likely cause: missing (the tool called lacked it), wrong tool (another tool offered had it), reasoning (the information was there and the model got it wrong), or no tool (nothing offered could answer it). The judge must quote its evidence, at least three whole words, and a claim whose quote is not in what the assistant saw counts as not backed. If the tool results are too long to show the judge whole, it is told what was cut, and a claim it finds not backed is counted apart. The judge is the site's model unless `--judge-model` names another on the same endpoint, and the report says when a model judged its own answers. `--no-judge` runs the deterministic level alone.
+
+The report gives counts per level, per area, per label and per cause, and lists each miss with its transcript. There is no overall score. The command exits 0 when every case passed the deterministic level in every run, 1 when any failed or errored, and 2 when it cannot run or has nothing to score; the judged counts do not change the exit status. `--rejudge DIR` checks a directory's transcripts again without asking the assistant, such as with another judge, and writes its results there, or into `--out DIR`. Give it `--only` with the cases the run asked if it did not ask them all. `--previous DIR` names the run before, and a fact about the made-up account's state that is absent in every run of both is reported as likely drift in that state rather than in the answers.
+
+`eval/answers-holdout.yml` is a second set that nothing is fixed against. Run it with `--cases eval/answers-holdout.yml` to judge a change on questions it was not fitted to.
+
 ## The model key
 
 ood-agent runs as the user, so any key it can read, the user can read too. The app supports two cases:
