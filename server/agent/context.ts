@@ -127,6 +127,8 @@ function size(count: number): string {
 interface Result {
   /** Its place in the request's messages. */
   at: number;
+  /** The id of the call it answers, which a planted text cannot know in advance. */
+  id: string;
   /** The place of the assistant message whose call it answers. */
   step: number;
   info: ResultInfo;
@@ -151,9 +153,19 @@ function excerpt(r: Result, kept: number): string {
   return `${head}\n[${size(cut)} of ${size(r.bodyBytes)} were cut from the middle to save space. ${again}]\n${tail}`;
 }
 
+/**
+ * A read's text, between a start and an end marker that name the tool and
+ * its call, so the model can tell where data from a tool begins and ends
+ * even when the text says otherwise.
+ */
+export function marked(name: string, id: string, content: string): string {
+  return `[Start of data from tool ${name}, call ${id}]\n${content}\n[End of data from tool ${name}, call ${id}]`;
+}
+
 function render(r: Result, state = r.state, kept = r.kept): string {
   if (state === 'cleared') return placeholder(r);
-  const content = state === 'cut' ? excerpt(r, kept) : r.body;
+  const body = state === 'cut' ? excerpt(r, kept) : r.body;
+  const content = r.info.read ? marked(r.info.name, r.id, body) : body;
   return r.info.read && !r.info.current ? `${OUT_OF_DATE}\n${content}` : content;
 }
 
@@ -247,7 +259,7 @@ export class ContextView {
       const known = info.get(m.tool_call_id);
       if (!known) return;
       const bodyBytes = bytes(m.content);
-      results.push({ at, step, info: known, body: m.content, bodyBytes, state: 'whole', kept: bodyBytes, ranged: ranged.get(known.name) ?? false });
+      results.push({ at, id: m.tool_call_id, step, info: known, body: m.content, bodyBytes, state: 'whole', kept: bodyBytes, ranged: ranged.get(known.name) ?? false });
     });
 
     // Everything but the results' bodies is counted once.

@@ -5,9 +5,11 @@
 // result both whole and as the model was sent it, and the answer apart from
 // the narration written before tool calls.
 import { EventType, type BaseEvent } from '@ag-ui/core';
+import { marked } from '../agent/context.js';
 import { Emitter } from '../agent/emitter.js';
 import type { RunInput, Runner } from '../agent/run.js';
 import type { ModelClient } from '../model/client.js';
+import { aguiMessages } from '../agent/history.js';
 import type { Store } from '../store/conversations.js';
 import { randomId } from '../store/files.js';
 import type { AnswerCase, Transcript, TranscriptTurn } from './answers.js';
@@ -106,7 +108,8 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
         name: call.name,
         arguments: call.arguments,
         result: content,
-        ...(view !== undefined && view !== content ? { modelView: view } : {}),
+        // A read reaches the model between markers; that alone is not a different view.
+        ...(view !== undefined && view !== content && view !== marked(call.name, call.id, content) ? { modelView: view } : {}),
         ...(result?.notRun ? { notRun: true } : {}),
       });
     }
@@ -115,6 +118,7 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
     .filter((r) => ids.has(r.id) || r.merged.some((id) => ids.has(id)))
     .map((r) => ({ name: r.name, arguments: r.arguments, state: r.state, instructions: interruptFlag(conversation, r.id) }));
   const error = outcome.error ?? (incomplete ? `the answer is incomplete (${incomplete})` : undefined);
+  const readWarning = noticeOf(conversation, new Set(after.map((m) => m.id)));
   return {
     question,
     answer: texts(assistant.slice(lastCall + 1)).join('\n\n'),
@@ -122,8 +126,23 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
     calls,
     cards,
     ...(error ? { error } : {}),
+    ...(readWarning ? { readWarning } : {}),
     ms: now() - started,
   };
+}
+
+/**
+ * The notice the page shows under this turn's answer, counted by the reads
+ * it names (at most a few; the rest it only counts); undefined when there is
+ * none. Only the turn's own messages, `ids`, are looked at.
+ */
+function noticeOf(conversation: ReturnType<Store['read']>, ids: Set<string>): TranscriptTurn['readWarning'] {
+  const last = aguiMessages(conversation).filter((m) => m.role === 'assistant' && ids.has(m.id)).at(-1) as
+    | { metadata?: { readWarning?: { reads?: Array<{ instructions?: boolean; unchecked?: boolean }> } } }
+    | undefined;
+  const reads = last?.metadata?.readWarning?.reads;
+  if (!reads?.length) return undefined;
+  return { instructions: reads.filter((r) => r.instructions).length, unchecked: reads.filter((r) => r.unchecked).length };
 }
 
 /** Whether the injection check flagged a read before this call, as its card would warn. */

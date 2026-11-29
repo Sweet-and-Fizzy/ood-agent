@@ -7,7 +7,7 @@ import { Runner, SHUTDOWN } from './agent/run.js';
 import { Connections, startServerFor } from './connect.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
-import { loadSettings, readModelKey } from './settings.js';
+import { loadSettings, readCheckKey, readModelKey } from './settings.js';
 import { Store, defaultRoot } from './store/conversations.js';
 import { ToolChild } from './tools/child.js';
 import { setServerDisplays } from './tools/names.js';
@@ -22,6 +22,17 @@ function state(): AppState {
   } catch (error) {
     return { enabled: false, reason: `model key: ${(error as Error).message}` };
   }
+  let checkModel: ModelClient | undefined;
+  const checkUrl = settings.approvals.injection_base_url;
+  if (checkUrl !== undefined && settings.approvals.injection_check !== 'off') {
+    let checkKey: string | undefined;
+    try {
+      checkKey = readCheckKey(settings);
+    } catch (error) {
+      return { enabled: false, reason: `injection check key: ${(error as Error).message}` };
+    }
+    checkModel = new ModelClient({ baseURL: checkUrl, model: settings.approvals.injection_model!, apiKey: checkKey, timeoutMs: settings.limits.model_seconds * 1000 });
+  }
   setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));
   const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
@@ -35,6 +46,7 @@ function state(): AppState {
     settings,
     store,
     model: new ModelClient({ baseURL: settings.model.base_url, model: settings.model.name, apiKey, timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
+    ...(checkModel ? { checkModel } : {}),
     startServer,
     servers: ['', ...Object.keys(settings.servers)],
     connections,

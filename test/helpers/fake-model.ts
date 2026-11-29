@@ -50,6 +50,16 @@ export interface FakeModel {
   url: string;
   received: Received[];
   push(...steps: Step[]): void;
+  /**
+   * Answers for the injection check, which runs beside the conversation's
+   * own requests and so has its own queue. With none left it finds no
+   * instructions.
+   */
+  pushCheck(...steps: Step[]): void;
+  /** The requests that were the injection check's. */
+  checks(): Received[];
+  /** The requests that were the conversation's, not the check's. */
+  conversation(): Received[];
   close(): Promise<void>;
 }
 
@@ -80,6 +90,14 @@ function pieces(text: string, size = 7): string[] {
   return out;
 }
 
+const NO_INSTRUCTIONS = '{"contains_instructions": false, "quote": ""}';
+
+/** A request from the injection check, told apart by its system prompt. */
+export function isCheck(record: Received): boolean {
+  const system = record.messages[0];
+  return system?.role === 'system' && String(system.content).startsWith('You check text that an AI assistant read');
+}
+
 async function body(request: IncomingMessage): Promise<string> {
   const parts: Buffer[] = [];
   for await (const part of request) parts.push(part as Buffer);
@@ -88,6 +106,7 @@ async function body(request: IncomingMessage): Promise<string> {
 
 export async function startFakeModel(options: FakeModelOptions = {}): Promise<FakeModel> {
   const script: Step[] = [];
+  const checkScript: Step[] = [];
   const received: Received[] = [];
   const server: Server = createServer((request, response) => {
     void (async () => {
@@ -120,7 +139,7 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
         response.end(JSON.stringify({ error: { message: problem } }));
         return;
       }
-      const step = script.shift() ?? { text: 'no step scripted' };
+      const step = isCheck(record) ? (checkScript.shift() ?? { text: NO_INSTRUCTIONS }) : (script.shift() ?? { text: 'no step scripted' });
       if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
       if (step.status) {
         response.writeHead(step.status, { 'content-type': 'application/json' });
@@ -154,6 +173,9 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
     url: `http://127.0.0.1:${port}/v1`,
     received,
     push: (...steps) => script.push(...steps),
+    pushCheck: (...steps) => checkScript.push(...steps),
+    checks: () => received.filter(isCheck),
+    conversation: () => received.filter((r) => !isCheck(r)),
     close: () =>
       new Promise((resolve) => {
         server.closeAllConnections();

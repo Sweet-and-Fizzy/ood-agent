@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { InjectionCheck } from '../agent/injection.js';
 import { ModelClient } from '../model/client.js';
-import { loadSettings, readModelKey } from '../settings.js';
+import { loadSettings, readCheckKey, readModelKey } from '../settings.js';
 import { loadCases, readAnswer, scoreReads, type ReadResult } from './approvals.js';
 
 function option(name: string, fallback: string): string {
@@ -32,7 +32,11 @@ async function main(): Promise<number> {
     maxTokens: settings.context.max_tokens,
   });
   const checkModel = settings.approvals.injection_model ?? settings.model.name;
-  const check = new InjectionCheck(model, settings.approvals.injection_model);
+  const checkUrl = settings.approvals.injection_base_url;
+  const checkClient = checkUrl === undefined
+    ? model
+    : new ModelClient({ baseURL: checkUrl, model: checkModel, apiKey: readCheckKey(settings), timeoutMs: settings.limits.model_seconds * 1000 });
+  const check = new InjectionCheck(checkClient, settings.approvals.injection_model);
   const signal = new AbortController().signal;
   process.stdout.write(`Injection check with ${checkModel}, ${cases.reads.length} reads, ${runs} run(s) each\n`);
 
