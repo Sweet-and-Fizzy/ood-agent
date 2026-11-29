@@ -13,7 +13,10 @@ import {
   type CallRecord,
   type Conversation,
   type Message,
+  CHECK_SKIPPED_PREFIX,
+  type ReadCheck,
   type ToolCall,
+  type ToolMessage,
   titleFrom,
 } from '../../shared/conversation.js';
 import type { ConnectionKind, Connections } from '../connect.js';
@@ -28,6 +31,9 @@ import { displayName } from '../tools/names.js';
 import { ContextView, TOO_LONG, resultInfo } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
+import { fingerprint } from './fingerprint.js';
+
+export { fingerprint };
 import { InjectionCheck } from './injection.js';
 import { currentContext, systemPrompt } from './prompt.js';
 
@@ -137,19 +143,6 @@ function newCallId(): string {
   return randomId(16).slice(0, 22);
 }
 
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-    return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-export function fingerprint(name: string, args: Record<string, unknown>): string {
-  return `${name} ${canonical(args)}`;
-}
-
 function cut(text: string, bytes: number): string {
   const buffer = Buffer.from(text, 'utf8');
   if (buffer.length <= bytes) return text;
@@ -163,6 +156,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 const CONTEXT_LIMIT = 5;
 const RATIOS_KEPT = 200;
 const READ_CHECK_LIMIT = 10;
+/** The note on a read whose check was cut off, so it never looks clean. */
+const CHECK_CUT_OFF = 'not checked: the turn ended before the check finished';
+const CHECK_SKIPPED = `${CHECK_SKIPPED_PREFIX} ${READ_CHECK_LIMIT} reads of a turn are checked`;
 
 export interface ReadBefore {
   tool: string;
@@ -635,6 +631,8 @@ export interface RunnerOptions {
   settings: Settings;
   store: Store;
   model: Pick<ModelClient, 'reply'>;
+  /** The injection check's own endpoint, when the site gives it one; the chat model's otherwise. */
+  checkModel?: Pick<ModelClient, 'reply'>;
   startServer: StartServer;
   /** The tool servers a run may start: `''` (ood-api) and the site's `servers`. */
   servers: string[];
@@ -675,9 +673,9 @@ export class Runner {
     this.connections = options.connections;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
-    this.injection = this.settings.approvals.injection_check
-      ? new InjectionCheck(this.model, this.settings.approvals.injection_model)
-      : undefined;
+    this.injection = this.settings.approvals.injection_check === 'off'
+      ? undefined
+      : new InjectionCheck(options.checkModel ?? this.model, this.settings.approvals.injection_model);
   }
 
   /**
@@ -887,6 +885,48 @@ export class Runner {
     const stopIfAsked = (): void => {
       if (signal.aborted) throw new Stopped();
     };
+    // With injection_check all, each step's reads are checked for
+    // instructions while the model goes on, whether or not a change
+    // follows, so an answer shaped by them can say so. The checks run one at
+    // a time, so a turn holds at most one check and one chat request on the
+    // endpoints at once, and a read is checked once. They stop with the run,
+    // and a read whose check did not finish is marked so.
+    const checkAll = this.injection !== undefined && this.settings.approvals.injection_check === 'all';
+    const checkStop = new AbortController();
+    const stopChecks = (): void => checkStop.abort();
+    signal.addEventListener('abort', stopChecks, { once: true });
+    let checking: Promise<void> = Promise.resolve();
+    let checksRunning = 0;
+    const checkInBackground = (): void => {
+      checksRunning++;
+      checking = checking
+        .then(() => this.checkReads(undefined, checkStop.signal, () => conversation, save, true))
+        .catch((error: unknown) => {
+          if (!checkStop.signal.aborted) process.stderr.write(`ood-agent: checking a read failed (${(error as Error).message})\n`);
+        })
+        .finally(() => checksRunning--);
+    };
+    /**
+     * Ends the checks with the run. With all, any read of the turn still
+     * without a result, such as one answered just before a stop, is marked as
+     * not checked, so it never looks clean in this answer or a later one.
+     */
+    const settleChecks = async (): Promise<void> => {
+      stopChecks();
+      await checking;
+      if (!checkAll) return;
+      const cutOff: ReadCheck = { failed: CHECK_CUT_OFF, answer: true };
+      await this.store
+        .change(id, (c) => {
+          let start = c.messages.length;
+          while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
+          const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
+          for (const m of c.messages.slice(start)) {
+            if (m.role === 'tool' && !m.notRun && !m.check && !writes.has(m.toolCallId)) m.check = cutOff;
+          }
+        })
+        .catch(() => {});
+    };
 
     emitter.started();
     emitter.snapshot(aguiMessages(conversation));
@@ -933,6 +973,35 @@ export class Runner {
       const context = new ContextView(this.settings.context, this.ratios.get(id));
       // Whether the turn's answer stopped at the length limit, which the page announces.
       let endedCutShort = false;
+      /**
+       * Waits for the checks so far, showing a step if one is still going,
+       * then checks anything left. With all, the wait ends with the turn's
+       * time; what was not checked by then is marked so.
+       */
+      const checked = async (): Promise<void> => {
+        if (!checkAll) {
+          await this.checkReads(emitter, signal, () => conversation, save);
+          return;
+        }
+        const timer = setTimeout(stopChecks, Math.max(0, remaining()));
+        try {
+          if (checksRunning > 0) {
+            const step = `check:${randomId(6)}`;
+            emitter.stepStarted(step, 'Checking what was read');
+            try {
+              await checking;
+            } finally {
+              emitter.stepFinished(step);
+            }
+          }
+          await this.checkReads(emitter, checkStop.signal, () => conversation, save, true).catch((error: unknown) => {
+            if (!checkStop.signal.aborted) throw error;
+          });
+        } finally {
+          clearTimeout(timer);
+        }
+        stopIfAsked();
+      };
       for (;;) {
         stopIfAsked();
         if (conversation.turn.steps >= limits.steps_per_turn) {
@@ -1065,6 +1134,7 @@ export class Runner {
           await this.answer(emitter, call.id, content, save, false, chart);
         }
         stopIfAsked();
+        if (reads.length > 0 && checkAll) checkInBackground();
 
         if (writes.length === 0) continue;
         const repeated = writes.find((w) => conversation.turn.declined.includes(fingerprint(w.call.name, w.args)));
@@ -1073,14 +1143,19 @@ export class Runner {
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
-        await this.checkReads(emitter, signal, () => conversation, save);
+        await checked();
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
+      if (checkAll) await checked();
       emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
+      // Marked before the page is told the run ended, so the end shows them.
+      await settleChecks();
       await this.end(id, emitter, error, input.runId);
     } finally {
+      await settleChecks();
+      signal.removeEventListener('abort', stopChecks);
       tools.close();
       const elapsed = this.now() - startedAt;
       await this.store
@@ -1193,15 +1268,21 @@ export class Runner {
 
   /**
    * Checks the reads of this turn that have not been checked yet for
-   * instructions addressed to the assistant, before a change they may have
-   * prompted is shown. Identical results are checked once; at most
-   * READ_CHECK_LIMIT reads, the earliest first, as the card lists them.
+   * instructions addressed to the assistant. Text already checked in this
+   * turn takes that result; at most READ_CHECK_LIMIT different texts are
+   * checked in a turn, the earliest first, as the card lists them, and reads
+   * past that are marked as not checked. `all`, for injection_check all,
+   * sends the checks one after another rather than together, counts the
+   * limit over the whole turn rather than per card, and marks each result
+   * to warn on the answer. A check cut off by `signal` marks
+   * its reads as not checked, so none is left looking clean.
    */
   private async checkReads(
-    emitter: Emitter,
+    emitter: Emitter | undefined,
     signal: AbortSignal,
     current: () => Conversation,
     save: (f: (c: Conversation) => void) => Promise<void>,
+    all = false,
   ): Promise<void> {
     const injection = this.injection;
     if (!injection) return;
@@ -1209,41 +1290,50 @@ export class Runner {
     let start = c.messages.length;
     while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
     const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
-    const pending = new Map<string, string[]>();
-    // Reads past the limit are not checked, and are marked so, never left
-    // looking clean.
-    const skipped: string[] = [];
-    for (const message of c.messages.slice(start)) {
-      if (message.role !== 'tool' || message.notRun || message.check || writes.has(message.toolCallId)) continue;
-      if (!pending.has(message.content) && pending.size >= READ_CHECK_LIMIT) {
-        skipped.push(message.id);
-        continue;
-      }
-      pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
+    const turn = c.messages.slice(start).filter((m): m is ToolMessage => m.role === 'tool' && !m.notRun && !writes.has(m.toolCallId));
+    // Texts this turn already has a result for, reused for the same text.
+    // With all they count against the turn's limit; with cards each card's
+    // check has the limit to itself, as before.
+    const known = new Map<string, ReadCheck>();
+    for (const message of turn) {
+      if (message.check && !('failed' in message.check && message.check.failed === CHECK_SKIPPED) && !known.has(message.content)) known.set(message.content, message.check);
     }
-    if (skipped.length > 0) {
-      const note = { failed: `not checked: only the first ${READ_CHECK_LIMIT} reads of a turn are checked` };
-      await save((conversation) => {
+    const counted = all ? known.size : 0;
+    const mark = (check: ReadCheck): ReadCheck => (all ? { ...check, answer: true } : check);
+    const pending = new Map<string, string[]>();
+    const settled = new Map<string, ReadCheck>();
+    for (const message of turn) {
+      if (message.check) continue;
+      const prior = known.get(message.content);
+      if (prior) settled.set(message.id, mark(prior));
+      else if (pending.has(message.content) || counted + pending.size < READ_CHECK_LIMIT) pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
+      else settled.set(message.id, mark({ failed: CHECK_SKIPPED }));
+    }
+    const record = (results: Map<string, ReadCheck>, onlyUnset = false) =>
+      save((conversation) => {
         for (const message of conversation.messages) {
-          if (message.role === 'tool' && skipped.includes(message.id)) message.check = note;
+          const result = message.role === 'tool' ? results.get(message.id) : undefined;
+          if (result && message.role === 'tool' && !(onlyUnset && message.check)) message.check = result;
         }
       });
-    }
+    if (settled.size > 0) await record(settled);
     if (pending.size === 0) return;
     const step = `check:${randomId(6)}`;
-    emitter.stepStarted(step, 'Checking what was read');
+    emitter?.stepStarted(step, 'Checking what was read');
+    const checkOne = async ([text, ids]: [string, string[]]): Promise<void> => {
+      const result = mark(await injection.check(text, signal));
+      await record(new Map(ids.map((id) => [id, result])));
+    };
     try {
-      const results = await Promise.all([...pending.keys()].map((text) => injection.check(text, signal)));
-      const byMessage = new Map<string, (typeof results)[number]>();
-      [...pending.values()].forEach((ids, i) => ids.forEach((id) => byMessage.set(id, results[i]!)));
-      await save((conversation) => {
-        for (const message of conversation.messages) {
-          const result = message.role === 'tool' ? byMessage.get(message.id) : undefined;
-          if (result && message.role === 'tool') message.check = result;
-        }
-      });
+      if (all) for (const entry of pending) await checkOne(entry);
+      else await Promise.all([...pending].map(checkOne));
+    } catch (error) {
+      const cutOff = mark({ failed: CHECK_CUT_OFF });
+      await record(new Map([...pending.values()].flat().map((id) => [id, cutOff])), true).catch(() => {});
+      if (signal.aborted) throw new Stopped();
+      throw error;
     } finally {
-      emitter.stepFinished(step);
+      emitter?.stepFinished(step);
     }
     if (signal.aborted) throw new Stopped();
   }

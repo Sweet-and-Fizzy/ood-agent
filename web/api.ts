@@ -59,9 +59,26 @@ export interface ChartRecord {
   instance?: unknown;
 }
 
+/** A read named in an answer's warning: it holds instructions addressed to the assistant, or could not be checked. */
+export interface WarnedRead {
+  tool: string;
+  title: string;
+  arguments: Record<string, unknown>;
+  instructions?: true;
+  quote?: string;
+  /** The read could not be checked. */
+  unchecked?: true;
+}
+
+/** The reads of a turn found to hold instructions or not checked, shown under its answer. */
+export interface ReadWarning {
+  reads: WarnedRead[];
+  more: number;
+}
+
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[] } }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[]; readWarning?: ReadWarning } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {

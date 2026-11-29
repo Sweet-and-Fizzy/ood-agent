@@ -2,7 +2,9 @@
 // page's AG-UI messages.
 import type { Message as AguiMessage } from '@ag-ui/core';
 import type { ChartPayload } from '@connectci/xdmod-charts';
-import type { CallRecord, Conversation } from '../../shared/conversation.js';
+import { CHECK_SKIPPED_PREFIX, type CallRecord, type Conversation } from '../../shared/conversation.js';
+import { displayName } from '../tools/names.js';
+import { fingerprint } from './fingerprint.js';
 import type { ChatMessage } from '../model/client.js';
 
 /** How a note from the agent starts in the model's history, which tells it apart from the user's messages. */
@@ -80,19 +82,69 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
   return out;
 }
 
+/** How many reads an answer's warning names; the rest are counted. */
+const WARNING_LIMIT = 5;
+
+/** A read named in an answer's warning, as a card names it. */
+export interface WarnedRead {
+  tool: string;
+  title: string;
+  arguments: Record<string, unknown>;
+  /** The read holds instructions addressed to the assistant. */
+  instructions?: true;
+  /** A short passage of them, word for word from the read. */
+  quote?: string;
+  /** The read could not be checked, so it is not known to be clean. */
+  unchecked?: true;
+}
+
 /**
  * The page's copy: user, assistant and tool messages, without the notes. The
  * charts of a turn's tool messages go on the turn's last assistant message,
- * its final answer, as `metadata.charts`.
+ * its final answer, as `metadata.charts`. So do the reads of the turn found
+ * to hold instructions addressed to the assistant, or that could not be
+ * checked, as `metadata.readWarning`, whether or not a change followed:
+ * those with instructions first. The model's view carries neither.
  */
 export function aguiMessages(conversation: Conversation): AguiMessage[] {
   const out: AguiMessage[] = [];
   let answer: AguiMessage | undefined;
   let charts: { toolCallId: string; chart: ChartPayload; instance: ChartPayload['instance'] }[] = [];
+  let warned: WarnedRead[] = [];
+  const seen = new Set<string>();
+  const writes = new Set(conversation.calls.flatMap((r) => [r.id, ...r.merged]));
+  const calls = new Map(conversation.messages.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => [c.id, c] as const) : [])));
   const endTurn = () => {
     if (answer && charts.length > 0) answer.metadata = { ...answer.metadata, charts };
+    if (answer && warned.length > 0) {
+      const ordered = [...warned.filter((r) => r.instructions), ...warned.filter((r) => !r.instructions)];
+      answer.metadata = { ...answer.metadata, readWarning: { reads: ordered.slice(0, WARNING_LIMIT), more: Math.max(0, ordered.length - WARNING_LIMIT) } };
+    }
     answer = undefined;
     charts = [];
+    warned = [];
+    seen.clear();
+  };
+  const warn = (toolCallId: string, found: { instructions: true; quote?: string } | { unchecked: true }): void => {
+    const call = calls.get(toolCallId);
+    if (!call || writes.has(toolCallId)) return;
+    let args: unknown;
+    try {
+      args = JSON.parse(call.arguments || '{}');
+    } catch {
+      return;
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return;
+    const key = fingerprint(call.name, args as Record<string, unknown>);
+    const read: WarnedRead = { tool: call.name, title: displayName(call.name), arguments: args as Record<string, unknown>, ...found };
+    // The same read twice is named once, with instructions if either had them.
+    const twice = seen.has(key) ? warned.findIndex((r) => fingerprint(r.tool, r.arguments) === key) : -1;
+    if (twice >= 0) {
+      if ('instructions' in found && !warned[twice]!.instructions) warned[twice] = read;
+      return;
+    }
+    seen.add(key);
+    warned.push(read);
   };
   for (const message of conversation.messages) {
     if (message.role === 'user') {
@@ -101,6 +153,13 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
     } else if (message.role === 'tool') {
       out.push({ id: message.id, role: 'tool', toolCallId: message.toolCallId, content: message.content });
       if (message.chart) charts.push({ toolCallId: message.toolCallId, chart: message.chart, instance: message.chart.instance });
+      const check = message.check;
+      // Only reads checked as the turn went warn on the answer. Reads past the
+      // turn's limit are named on a card, not under an answer, where a turn
+      // that read many clean files would otherwise carry a notice.
+      if (message.notRun || !check?.answer) continue;
+      if ('instructions' in check && check.instructions) warn(message.toolCallId, { instructions: true, ...(check.quote ? { quote: check.quote } : {}) });
+      else if ('failed' in check && !check.failed.startsWith(CHECK_SKIPPED_PREFIX)) warn(message.toolCallId, { unchecked: true });
     } else if (message.role === 'assistant') {
       answer = {
         id: message.id,

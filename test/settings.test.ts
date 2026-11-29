@@ -16,6 +16,24 @@ test('minimal settings fill in defaults', () => {
   assert.equal(loaded.settings.approvals.expire_minutes, 30);
 });
 
+test('the injection check has modes, cards by default, and an endpoint of its own needs its model named', () => {
+  const mode = (value: unknown) => {
+    const loaded = interpret({ ...minimal, approvals: value === undefined ? {} : { injection_check: value } });
+    return loaded.ok ? loaded.settings.approvals.injection_check : loaded.reason;
+  };
+  assert.deepEqual([mode(undefined), mode('cards'), mode('all'), mode('off')], ['cards', 'cards', 'all', 'off']);
+  for (const wrong of ['yes', true, false]) assert.match(String(mode(wrong)), /injection_check must be cards, all or off/);
+  const own = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1', injection_model: 'small', injection_api_key_file: '~/.check-key' } });
+  assert.ok(own.ok);
+  assert.equal(own.settings.approvals.injection_base_url, 'http://127.0.0.1:8/v1');
+  const unnamed = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1' } });
+  assert.ok(!unnamed.ok && /injection_model must name the check model/.test(unnamed.reason));
+  const bad = interpret({ ...minimal, approvals: { injection_base_url: 'ftp://x', injection_model: 'small' } });
+  assert.ok(!bad.ok && /^approvals.injection_base_url must be http or https/.test(bad.reason), 'the error names the setting');
+  const stray = interpret({ ...minimal, approvals: { injection_api_key_file: '~/.check-key' } });
+  assert.ok(!stray.ok && /only for approvals.injection_base_url/.test(stray.reason), 'a check key with nowhere to go is refused');
+});
+
 test('the app is off unless enabled is true', () => {
   assert.deepEqual(interpret({ model: minimal.model }), { ok: false, reason: 'enabled is not set' });
   assert.deepEqual(interpret({ ...minimal, enabled: 'yes' }), { ok: false, reason: 'enabled is not true' });

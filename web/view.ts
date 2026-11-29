@@ -1,6 +1,6 @@
 // How stored and streamed messages become what the thread shows.
 import { DIMENSION_LABELS, formatDay, isChartWorthy, parsePayload, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
-import type { CallView, Message } from './api.js';
+import type { CallView, Message, ReadWarning } from './api.js';
 
 /** A chart to draw: the payload, and the XDMoD instance the site's settings name for its server. */
 export interface ChartShown {
@@ -33,7 +33,7 @@ export interface ToolView {
 
 export type Item =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length' };
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; readWarning?: ReadWarning };
 
 /** A tool line's status from its result and, for a write, its call record. */
 export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {
@@ -58,7 +58,8 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
         if (tool && chart) tool.chart = chart;
       }
       const incomplete = message.metadata?.incomplete;
-      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}) });
+      const readWarning = message.metadata?.readWarning;
+      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}), ...(readWarning?.reads.length ? { readWarning } : {}) });
     } else {
       const tool = tools.get(message.toolCallId);
       if (tool) tool.result = message.content;

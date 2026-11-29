@@ -62,15 +62,26 @@ export interface Settings {
   context: ContextSettings;
   approvals: {
     expire_minutes: number;
-    /** Whether reads that came before a proposed change are checked for instructions addressed to the assistant. */
-    injection_check: boolean;
-    /** The model that checks them, on the same endpoint; the chat model when unset. */
+    /**
+     * Which reads are checked for instructions addressed to the assistant:
+     * cards, those before a proposed change, warned of on its card; all,
+     * every read as the turn goes, warned of on the card and on the answer;
+     * off, none.
+     */
+    injection_check: InjectionMode;
+    /** The model that checks them; the chat model when unset. Needed with injection_base_url. */
     injection_model?: string;
+    /** An endpoint of its own for the check, so it does not share the chat endpoint's capacity. */
+    injection_base_url?: string;
+    /** The key for injection_base_url. The chat model's key is never sent there. */
+    injection_api_key_file?: string;
   };
   ui: { name: string; welcome: string; starters: string[]; theme: Theme; disclaimer: string; support_url?: string; privacy_url?: string };
   prompt: { file?: string };
   storage: { host_name?: string };
 }
+
+export type InjectionMode = 'cards' | 'all' | 'off';
 
 export type Loaded = { ok: true; settings: Settings } | { ok: false; reason: string };
 
@@ -102,7 +113,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
-  approvals: ['expire_minutes', 'injection_check', 'injection_model'],
+  approvals: ['expire_minutes', 'injection_check', 'injection_model', 'injection_base_url', 'injection_api_key_file'],
   ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
   storage: ['host_name'],
@@ -150,6 +161,12 @@ function flag(value: unknown, name: string, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== 'boolean') fail(`${name} must be true or false`);
   return value;
+}
+
+function injectionMode(value: unknown): InjectionMode {
+  if (value === undefined) return 'cards';
+  if (value === 'cards' || value === 'all' || value === 'off') return value;
+  return fail('approvals.injection_check must be cards, all or off');
 }
 
 function strings(value: unknown, name: string): string[] {
@@ -280,16 +297,16 @@ function hostName(value: unknown): string | undefined {
   return value;
 }
 
-function url(value: unknown): string {
-  const raw = text(value, 'model.base_url');
+function url(value: unknown, name = 'model.base_url'): string {
+  const raw = text(value, name);
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    fail('model.base_url must be a URL');
+    fail(`${name} must be a URL`);
   }
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    fail('model.base_url must be http or https');
+    fail(`${name} must be http or https`);
   }
   return raw.replace(/\/+$/, '');
 }
@@ -331,8 +348,10 @@ export function interpret(raw: unknown): Loaded {
       context: contextSettings(context),
       approvals: {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
-        injection_check: flag(approvals.injection_check, 'approvals.injection_check', true),
+        injection_check: injectionMode(approvals.injection_check),
         ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
+        ...(approvals.injection_base_url === undefined ? {} : { injection_base_url: url(approvals.injection_base_url, 'approvals.injection_base_url') }),
+        ...(approvals.injection_api_key_file === undefined ? {} : { injection_api_key_file: text(approvals.injection_api_key_file, 'approvals.injection_api_key_file') }),
       },
       ui: {
         name: text(ui.name, 'ui.name', 'Assistant'),
@@ -347,6 +366,12 @@ export function interpret(raw: unknown): Loaded {
       prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
       storage: host === undefined ? {} : { host_name: host },
     };
+    if (settings.approvals.injection_base_url !== undefined && settings.approvals.injection_model === undefined) {
+      fail('approvals.injection_model must name the check model when approvals.injection_base_url is set');
+    }
+    if (settings.approvals.injection_api_key_file !== undefined && settings.approvals.injection_base_url === undefined) {
+      fail('approvals.injection_api_key_file is only for approvals.injection_base_url');
+    }
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     for (const entry of settings.tools.writes) {
       if (entry.includes('__') && !Object.keys(settings.servers).some((name) => entry.startsWith(`${name}__`))) {
@@ -411,7 +436,15 @@ export function expandHome(path: string, home = homedir()): string {
  * anyone else. Returns undefined when no key file is configured.
  */
 export function readModelKey(settings: Settings, home = homedir()): string | undefined {
-  const configured = settings.model.api_key_file;
+  return readKeyFile(settings.model.api_key_file, home);
+}
+
+/** The key for the check's own endpoint, under the same rules. */
+export function readCheckKey(settings: Settings, home = homedir()): string | undefined {
+  return readKeyFile(settings.approvals.injection_api_key_file, home);
+}
+
+function readKeyFile(configured: string | undefined, home: string): string | undefined {
   if (configured === undefined) return undefined;
   const path = resolve(expandHome(configured, home));
   const inside = relative(home, path);
