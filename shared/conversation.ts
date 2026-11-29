@@ -43,7 +43,13 @@ export interface AssistantMessage {
  * short quote of them taken word for word from the read; or why the check
  * could not run.
  */
-export type ReadCheck = { instructions: boolean; quote?: string } | { failed: string };
+export type ReadCheck = ({ instructions: boolean; quote?: string } | { failed: string }) & {
+  /** Checked as the turn went, with injection_check all, so the answer warns as well as any card. */
+  answer?: true;
+};
+
+/** How a read past the turn's limit on checks is marked, so it is told apart from a check that failed. */
+export const CHECK_SKIPPED_PREFIX = 'not checked: only the first';
 
 export interface ToolMessage {
   id: string;

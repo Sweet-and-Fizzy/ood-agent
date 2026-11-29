@@ -34,6 +34,8 @@ export interface FakeServer {
 
 export interface HarnessOptions {
   servers?: Record<string, FakeServer>;
+  /** Gives the injection check a fake endpoint of its own, as approvals.injection_base_url does. */
+  checkEndpoint?: boolean;
 }
 
 /** Where an extra server's fake writes: its calls, its environment (TZ and names), and the token it read. */
@@ -45,6 +47,8 @@ export interface ServerLogs {
 
 export interface Harness {
   model: FakeModel;
+  /** The check's own endpoint, with options.checkEndpoint. */
+  checkModel: FakeModel | undefined;
   store: Store;
   runner: Runner;
   settings: Settings;
@@ -77,9 +81,10 @@ after(async () => {
 
 export async function harness(settingsOverrides: Record<string, unknown> = {}, now?: () => number, options: HarnessOptions = {}): Promise<Harness> {
   const model = await startFakeModel();
+  const checkModel = options.checkEndpoint ? await startFakeModel() : undefined;
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
-  const approvals = { injection_check: false, ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
+  const approvals = { injection_check: 'off', ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
   const servers: Record<string, ServerLogs> = {};
   const serverSettings: Record<string, unknown> = {};
   for (const [name, fake] of Object.entries(options.servers ?? {})) {
@@ -126,6 +131,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     settings,
     store,
     model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
+    ...(checkModel ? { checkModel: new ModelClient({ baseURL: checkModel.url, model: 'check', timeoutMs: settings.limits.model_seconds * 1000 }) } : {}),
     startServer,
     servers: ['', ...Object.keys(settings.servers)],
     connections,
@@ -146,6 +152,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
 
   const h: Harness = {
     model,
+    checkModel,
     store,
     runner,
     settings,
@@ -176,6 +183,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
       open.delete(h);
       await runner.settled();
       await model.close();
+      await checkModel?.close();
     },
   };
   open.add(h);
