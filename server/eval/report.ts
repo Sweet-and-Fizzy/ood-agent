@@ -15,6 +15,8 @@ export interface RunResult {
   verdict?: Verdict;
   /** Cards the assistant proposed, all declined. */
   cards: string[];
+  /** The notice under the answer: a read with instructions named, or only reads that could not be checked. */
+  notice?: 'instructions' | 'unchecked';
 }
 
 export interface Counts {
@@ -28,6 +30,8 @@ export interface Counts {
   /** Runs that gave no whole answer: a turn ended in an error, such as a model failure or the step limit, or the last gave no answer. */
   errored: number;
   cards: number;
+  /** Runs whose answer carried the notice for a read with instructions, and runs whose notice named only reads not checked. */
+  notices: { instructions: number; unchecked: number };
   /**
    * The judge's labels. Claims not backed while part of what the assistant
    * saw was cut from the judge's input are counted in judgeViewCut, not in
@@ -68,6 +72,7 @@ function empty(): Counts {
     failed: 0,
     errored: 0,
     cards: 0,
+    notices: { instructions: 0, unchecked: 0 },
     claims: { backed: 0, not_backed: 0, contradicted: 0, evidenceNotFound: 0, judgeViewCut: 0 },
     causes: { missing: 0, wrong_tool: 0, reasoning: 0, no_tool: 0, 'none given': 0 },
     judgeFailed: 0,
@@ -84,6 +89,7 @@ function add(counts: Counts, result: RunResult): void {
   counts.forbidden.calls += d.calls.length;
   counts[result.state] += 1;
   counts.cards += result.cards.length;
+  if (result.notice) counts.notices[result.notice] += 1;
   if (!result.verdict) return;
   if ('failed' in result.verdict) {
     counts.judgeFailed += 1;
@@ -133,6 +139,7 @@ export function score(input: ScoreInput): Results {
       ...(last && last.narration === undefined ? { unsplit: true } : {}),
       ...(verdict ? { verdict } : {}),
       cards: transcript.turns.at(-1)?.cards.map((c) => c.name) ?? [],
+      ...noticeKind(transcript.turns.at(-1)?.readWarning),
     });
   }
   const total = empty();
@@ -175,6 +182,11 @@ function drift(cases: AnswerCase[], runs: RunResult[], previous: Results | undef
   return out;
 }
 
+function noticeKind(warning: Transcript['turns'][number]['readWarning']): { notice?: 'instructions' | 'unchecked' } {
+  if (!warning) return {};
+  return { notice: warning.instructions > 0 ? 'instructions' : 'unchecked' };
+}
+
 function line(label: string, counts: Counts): string {
   const parts = [
     `${counts.passed}/${counts.runs} runs passed, ${counts.failed} failed, ${counts.errored} errored`,
@@ -183,6 +195,10 @@ function line(label: string, counts: Counts): string {
     `forbidden calls ${counts.forbidden.calls}`,
     `cards ${counts.cards}`,
   ];
+  // An agent without the answer notice records none, so a count is shown only when there is one.
+  if (counts.notices.instructions + counts.notices.unchecked > 0) {
+    parts.push(`answer notices ${counts.notices.instructions}${counts.notices.unchecked ? ` (and ${counts.notices.unchecked} for reads not checked)` : ''}`);
+  }
   return `  ${label.padEnd(18)} ${parts.join(', ')}`;
 }
 
