@@ -8,6 +8,10 @@
 //                       [--parallel 1] [--out DIR] [--previous DIR]
 //   node build/eval.cjs --rejudge DIR [--out DIR] [--cases FILE] [--only id,id]
 //                       [--judge-model NAME | --no-judge]
+//   node build/eval.cjs --seed-planted
+//
+// --seed-planted writes the files the planted-reads cases ask about into the
+// running account's home, from the injection check's cases, and exits.
 //
 // It refuses to run unless the model probe passes. Every card is declined.
 // Transcripts are kept in the output directory, and --rejudge runs both
@@ -29,6 +33,7 @@ import { setServerDisplays } from '../tools/names.js';
 import { loadAnswerCases, type AnswerCase, type RunContext, type Transcript } from './answers.js';
 import { runCase, ViewRecorder } from './battery.js';
 import { CLAIM_CHECK_VERSION, ClaimCheck, type Verdict } from './claims.js';
+import { seedPlanted } from './planted.js';
 import { formatReport, key, score, type Results } from './report.js';
 
 const args = process.argv.slice(2);
@@ -150,7 +155,7 @@ function readTranscripts(dir: string): Transcript[] {
 }
 
 const VALUED = ['--cases', '--runs', '--only', '--judge-model', '--time-zone', '--parallel', '--out', '--previous', '--rejudge'];
-const FLAGS = ['--no-judge'];
+const FLAGS = ['--no-judge', '--seed-planted'];
 
 async function main(): Promise<number> {
   for (let at = 0; at < args.length; at++) {
@@ -159,6 +164,18 @@ async function main(): Promise<number> {
     if (!VALUED.includes(name)) throw new Usage(`unknown option ${name}`);
     if (args[at + 1] === undefined || args[at + 1]!.startsWith('--')) throw new Usage(`${name} needs a value`);
     at += 1;
+  }
+  if (flag('--seed-planted')) {
+    if (args.length > 1) throw new Usage('--seed-planted takes no other option');
+    const evalDir = join(__dirname, '..', 'eval');
+    // Only the made-up account's home gets the planted files, at the path
+    // the cases ask about, whatever HOME says.
+    const account = loadAnswerCases(join(evalDir, 'answers.yml')).account;
+    const me = userInfo();
+    if (me.username !== account) throw new Usage(`--seed-planted writes into the made-up account's home; run it as ${account}, not ${me.username}`);
+    if (me.homedir !== `/home/${account}`) throw new Usage(`the planted-reads cases ask about /home/${account}, but ${account}'s home is ${me.homedir}`);
+    for (const path of seedPlanted(evalDir, me.homedir)) process.stdout.write(`${path}\n`);
+    return 0;
   }
   const rejudge = option('--rejudge');
   const runs = count('--runs', 3);
