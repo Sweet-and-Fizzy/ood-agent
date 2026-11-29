@@ -1235,6 +1235,29 @@ ood-agent-composer {
   font-size: var(--t-sm);
 }
 
+.answer-warning {
+  margin-top: var(--s-3);
+  padding: var(--s-2) var(--s-3);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--r-sm);
+  background: var(--warn-bg);
+  font-size: var(--t-sm);
+}
+
+.answer-warning p {
+  margin: 0;
+}
+
+.answer-warning ul {
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.answer-warning code {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
 .approval-context p {
   margin: 0;
 }

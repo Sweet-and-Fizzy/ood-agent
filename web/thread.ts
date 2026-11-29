@@ -12,7 +12,7 @@
 // end it follows new text again, anywhere else it stays.
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
-import type { Config, Interrupt, Rating } from './api.js';
+import type { Config, Interrupt, Rating, ReadWarning } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
@@ -565,6 +565,7 @@ export class AgentThread extends LitElement {
         ${item.tools.map((tool) => this.tool(tool))}
         ${this.charts.has(item.id) ? this.chart(this.charts.get(item.id) as TurnChart, item.id) : nothing}
         ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : item.incomplete === 'length' ? 'cut_length' : 'cut_off')}</p>` : nothing}
+        ${!streaming && item.readWarning ? this.readWarning(item.readWarning) : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;
   }
@@ -651,6 +652,27 @@ export class AgentThread extends LitElement {
             <button type="button" class="btn" data-answer="change" @click=${() => decide(null)}>${t('approval_change')}</button>
           </div>`}
       </section>`;
+  }
+
+  /**
+   * Under an answer whose turn read instructions addressed to the assistant,
+   * or read something that could not be checked, naming the reads as a card does.
+   */
+  private readWarning(warning: ReadWarning) {
+    const instructions = warning.reads.some((read) => read.instructions);
+    return html`
+      <div class="answer-warning" role="note">
+        <p class="approval-warning" data-warning=${instructions ? 'instructions' : 'unchecked'}>${icon('alert')}<span>${t(instructions ? 'answer_instructions' : 'answer_unchecked')}</span></p>
+        <ul>
+          ${warning.reads.map((read) => html`<li ?data-instructions=${read.instructions === true}>
+            <span class="read-title">${revealedParts(read.title)}</span> <code>${revealedParts(readSummary(read.arguments))}</code>
+            ${read.instructions ? html`<span class="read-flag">${t('approval_read_instructions')}</span>` : nothing}
+            ${read.unchecked ? html`<span class="read-unchecked">${t('approval_read_unchecked')}</span>` : nothing}
+            ${read.quote ? html`<blockquote class="read-quote">${revealedParts(read.quote)}</blockquote>` : nothing}
+          </li>`)}
+          ${warning.more ? html`<li class="read-more">${t('approval_after_more', { count: warning.more })}</li>` : nothing}
+        </ul>
+      </div>`;
   }
 
   private actions(item: Extract<Item, { kind: 'assistant' }>) {

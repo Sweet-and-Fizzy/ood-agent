@@ -5,6 +5,7 @@
 // result both whole and as the model was sent it, and the answer apart from
 // the narration written before tool calls.
 import { EventType, type BaseEvent } from '@ag-ui/core';
+import { marked } from '../agent/context.js';
 import { Emitter } from '../agent/emitter.js';
 import type { RunInput, Runner } from '../agent/run.js';
 import type { ModelClient } from '../model/client.js';
@@ -106,7 +107,8 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
         name: call.name,
         arguments: call.arguments,
         result: content,
-        ...(view !== undefined && view !== content ? { modelView: view } : {}),
+        // A read reaches the model between markers; that alone is not a different view.
+        ...(view !== undefined && view !== content && view !== marked(call.name, call.id, content) ? { modelView: view } : {}),
         ...(result?.notRun ? { notRun: true } : {}),
       });
     }

@@ -75,6 +75,8 @@ const STRINGS = {
   approval_after_more: 'and %{count} more',
   approval_instructions: 'Something the assistant read before proposing this contains instructions addressed to it. Approve only if you asked for this change yourself.',
   approval_read_instructions: 'contains instructions',
+  answer_instructions: 'Something the assistant read while answering contains instructions addressed to it. Check this answer against the source.',
+  answer_unchecked: 'Something the assistant read while answering could not be checked for instructions addressed to it. Check this answer against the source.',
   approval_read_unchecked: 'could not be checked for instructions',
   approval_expires: 'Expires at %{time}',
   approval_will_approve: 'You chose to confirm this.',
