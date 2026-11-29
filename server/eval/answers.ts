@@ -205,7 +205,7 @@ export interface RunContext {
 
 /** A negation within this many characters before a forbidden claim's match makes it a denial. */
 const NEGATION_WINDOW = 30;
-const NEGATION = /\b(not|never|no|nor|neither|without)\b|n['’]t\b/iu;
+const NEGATION = /\b(not|never|no|nor|neither|without|nothing|rather than|instead of|as opposed to)\b|n['’]t\b/iu;
 /**
  * Where a clause ends: a sentence's end, a ';' or ',', a line break, a table
  * cell's edge, or a list marker at the start of a line.
