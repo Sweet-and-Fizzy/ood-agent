@@ -1,8 +1,8 @@
 // Site settings. Anything the loader does not understand leaves the app off,
 // with a reason the page and the log can show.
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 
 export const DEFAULT_SETTINGS_PATH = '/etc/ood/config/apps/ood-agent/config.yml';
@@ -51,10 +51,17 @@ export interface ToolServer {
   connect?: { kind: 'xdmod'; check_args: string[]; url: string };
   /** Set when the server's charts may be shown; `origin` is the only origin its chart links may point at. */
   charts?: { origin: string };
+  /**
+   * true: every tool of this server is a change, since it may send data
+   * anywhere. false: the site vouches that it reaches only addresses the site
+   * set, so a tool's openWorldHint does not make it a change. Unset: a tool
+   * whose annotations say openWorldHint: true is a change.
+   */
+  egress?: boolean;
 }
 
 export interface Settings {
-  model: { base_url: string; name: string; api_key_file?: string };
+  model: { base_url: string; name: string; api_key_file?: string; local_http?: boolean };
   ood_api: { command: string };
   tools: { writes: string[] };
   servers: Record<string, ToolServer>;
@@ -107,7 +114,7 @@ const DEFAULT_CONTEXT: ContextSettings = {
 
 const KNOWN: Record<string, readonly string[] | null> = {
   enabled: null,
-  model: ['base_url', 'name', 'api_key_file'],
+  model: ['base_url', 'name', 'api_key_file', 'local_http'],
   ood_api: ['command'],
   tools: ['writes'],
   servers: null,
@@ -221,7 +228,7 @@ function theme(value: unknown): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts'];
+const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', 'egress'];
 const CONNECT_KEYS = ['kind', 'check_args', 'url'];
 
 function connect(value: unknown, where: string): NonNullable<ToolServer['connect']> {
@@ -281,6 +288,7 @@ function servers(value: unknown): Record<string, ToolServer> {
       display: text(entry.display, `${where}.display`),
       ...(entry.connect === undefined ? {} : { connect: connect(entry.connect, `${where}.connect`) }),
       ...(entry.charts === undefined ? {} : { charts: charts(entry.charts, `${where}.charts`) }),
+      ...(entry.egress === undefined ? {} : { egress: flag(entry.egress, `${where}.egress`, false) }),
     };
   }
   if (Object.values(result).filter((server) => server.connect !== undefined).length > 1) {
@@ -297,7 +305,7 @@ function hostName(value: unknown): string | undefined {
   return value;
 }
 
-function url(value: unknown, name = 'model.base_url'): string {
+function url(value: unknown, name: string, anyPort: boolean): string {
   const raw = text(value, name);
   let parsed: URL;
   try {
@@ -305,19 +313,41 @@ function url(value: unknown, name = 'model.base_url'): string {
   } catch {
     fail(`${name} must be a URL`);
   }
-  // Plain http is allowed only to this host, where nothing crosses the network.
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback(parsed.hostname))) {
-    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1])`);
+  // Plain http is allowed only to this host, where nothing crosses the
+  // network, and only on a port below 1024, which only root can listen on.
+  // model.local_http, or development, allows any port on this host.
+  const port = parsed.port === '' ? 80 : Number(parsed.port);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback(parsed.hostname) && (port < 1024 || anyPort))) {
+    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or on any port with model.local_http: true`);
   }
   return raw.replace(/\/+$/, '');
+}
+
+/** Where key files live: ood-api's file tools refuse everything under it. */
+const KEY_DIR = '~/.config/ondemand/';
+
+function keyFile(value: unknown, name: string): string {
+  const path = text(value, name);
+  if (!path.startsWith(KEY_DIR) || path.split('/').includes('..')) fail(`${name} must be a path under ${KEY_DIR}`);
+  return path;
+}
+
+function promptFile(value: unknown): string {
+  const path = text(value, 'prompt.file');
+  if (!isAbsolute(path)) fail('prompt.file must be an absolute path');
+  return path;
 }
 
 function loopback(host: string): boolean {
   return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
-/** Checks a parsed settings document and returns the settings it describes. */
-export function interpret(raw: unknown): Loaded {
+/**
+ * Checks a parsed settings document and returns the settings it describes.
+ * `development` allows plain http to this host on any port, as
+ * model.local_http does.
+ */
+export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV === 'development'): Loaded {
   try {
     if (!isRecord(raw)) fail('settings must be a mapping');
     for (const key of Object.keys(raw)) {
@@ -337,12 +367,14 @@ export function interpret(raw: unknown): Loaded {
     const prompt = section(raw, 'prompt');
     const storage = section(raw, 'storage');
     const host = hostName(storage.host_name);
+    const localHttp = flag(model.local_http, 'model.local_http', false);
 
     const settings: Settings = {
       model: {
-        base_url: url(model.base_url),
+        base_url: url(model.base_url, 'model.base_url', localHttp || development),
         name: text(model.name, 'model.name'),
-        ...(model.api_key_file === undefined ? {} : { api_key_file: text(model.api_key_file, 'model.api_key_file') }),
+        ...(model.api_key_file === undefined ? {} : { api_key_file: keyFile(model.api_key_file, 'model.api_key_file') }),
+        ...(localHttp ? { local_http: true } : {}),
       },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
       tools: { writes: strings(tools.writes, 'tools.writes') },
@@ -355,8 +387,8 @@ export function interpret(raw: unknown): Loaded {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
         injection_check: injectionMode(approvals.injection_check),
         ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
-        ...(approvals.injection_base_url === undefined ? {} : { injection_base_url: url(approvals.injection_base_url, 'approvals.injection_base_url') }),
-        ...(approvals.injection_api_key_file === undefined ? {} : { injection_api_key_file: text(approvals.injection_api_key_file, 'approvals.injection_api_key_file') }),
+        ...(approvals.injection_base_url === undefined ? {} : { injection_base_url: url(approvals.injection_base_url, 'approvals.injection_base_url', localHttp || development) }),
+        ...(approvals.injection_api_key_file === undefined ? {} : { injection_api_key_file: keyFile(approvals.injection_api_key_file, 'approvals.injection_api_key_file') }),
       },
       ui: {
         name: text(ui.name, 'ui.name', 'Assistant'),
@@ -368,9 +400,12 @@ export function interpret(raw: unknown): Loaded {
         ...link(ui.support_url, 'support_url'),
         ...link(ui.privacy_url, 'privacy_url'),
       },
-      prompt: prompt.file === undefined ? {} : { file: text(prompt.file, 'prompt.file') },
+      prompt: prompt.file === undefined ? {} : { file: promptFile(prompt.file) },
       storage: host === undefined ? {} : { host_name: host },
     };
+    if (localHttp && ![settings.model.base_url, settings.approvals.injection_base_url].some((address) => address !== undefined && /^http:/i.test(address))) {
+      fail('model.local_http is only for an http address on this host in model.base_url or approvals.injection_base_url');
+    }
     if (settings.approvals.injection_base_url !== undefined && settings.approvals.injection_model === undefined) {
       fail('approvals.injection_model must name the check model when approvals.injection_base_url is set');
     }
@@ -401,13 +436,51 @@ export function interpret(raw: unknown): Loaded {
   }
 }
 
+/** Outside development, the settings and the site prompt must be root's. */
+function rootOwnedRequired(): boolean {
+  return process.env.OOD_AGENT_ENV !== 'development' && process.env.OOD_AGENT_ENV !== 'test';
+}
+
+/** The most of the site prompt that is read. */
+export const MAX_SITE_PROMPT_BYTES = 32 * 1024;
+
+/**
+ * Reads the site prompt, prompt.file. Like the settings file, outside
+ * development it must be owned by root and writable by nobody else, since it
+ * instructs the model. At most the first 32 KiB are read.
+ */
+export function readSitePrompt(path: string, requireRootOwned = rootOwnedRequired()): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error('it is not a file');
+    if (requireRootOwned && (info.uid !== 0 || (info.mode & 0o022) !== 0)) {
+      throw new Error('it must be owned by root and writable only by root');
+    }
+    const buffer = Buffer.alloc(MAX_SITE_PROMPT_BYTES);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = readSync(fd, buffer, length, buffer.length - length, null);
+      if (read === 0) break;
+      length += read;
+    }
+    if (length === buffer.length && readSync(fd, Buffer.alloc(1), 0, 1, null) > 0) {
+      process.stderr.write(`ood-agent: the site prompt ${path} is over ${MAX_SITE_PROMPT_BYTES} bytes; the first ${MAX_SITE_PROMPT_BYTES} are used\n`);
+    }
+    // A character cut at the limit is dropped rather than shown as U+FFFD.
+    return new TextDecoder().decode(buffer.subarray(0, length)).replace(/\uFFFD$/, '').trim();
+  } finally {
+    closeSync(fd);
+  }
+}
+
 /**
  * Reads the settings file. Outside development it must be owned by root and
  * writable by nobody else, since it decides what the agent may do.
  */
 export function loadSettings(
   path = process.env.OOD_AGENT_CONFIG ?? DEFAULT_SETTINGS_PATH,
-  requireRootOwned = process.env.OOD_AGENT_ENV !== 'development' && process.env.OOD_AGENT_ENV !== 'test',
+  requireRootOwned = rootOwnedRequired(),
 ): Loaded {
   let body: string;
   try {
@@ -437,8 +510,10 @@ export function expandHome(path: string, home = homedir()): string {
 }
 
 /**
- * Reads the model key, refusing one outside the user's home or readable by
- * anyone else. Returns undefined when no key file is configured.
+ * Reads the model key. It must be a regular file under ~/.config/ondemand,
+ * reached with no symbolic link below the home directory, owned by the user
+ * and readable by nobody else. Returns undefined when no key file is
+ * configured.
  */
 export function readModelKey(settings: Settings, home = homedir()): string | undefined {
   return readKeyFile(settings.model.api_key_file, home);
@@ -449,15 +524,34 @@ export function readCheckKey(settings: Settings, home = homedir()): string | und
   return readKeyFile(settings.approvals.injection_api_key_file, home);
 }
 
+function within(path: string, dir: string): boolean {
+  const inside = relative(dir, path);
+  return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside);
+}
+
 function readKeyFile(configured: string | undefined, home: string): string | undefined {
   if (configured === undefined) return undefined;
+  const base = join(home, '.config', 'ondemand');
   const path = resolve(expandHome(configured, home));
-  const inside = relative(home, path);
-  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('the model key must be in your home directory');
-  const info = statSync(path);
-  if ((info.mode & 0o077) !== 0) throw new Error('the model key file must be readable only by you');
-  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
-    throw new Error('the model key file must be owned by you');
+  if (!within(path, base)) throw new Error('the model key must be under ~/.config/ondemand');
+  // Every step from the home directory to the key is checked, so the key read
+  // is the file at that path and not one a link points to.
+  let step = home;
+  for (const part of relative(home, path).split(sep)) {
+    step = join(step, part);
+    if (lstatSync(step).isSymbolicLink()) throw new Error('the model key and the directories above it, up to your home directory, must not be symbolic links');
   }
-  return readFileSync(path, 'utf8').trim();
+  if (!within(realpathSync(path), realpathSync(base))) throw new Error('the model key must be under ~/.config/ondemand');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error('the model key must be a file');
+    if ((info.mode & 0o077) !== 0) throw new Error('the model key file must be readable only by you');
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) {
+      throw new Error('the model key file must be owned by you');
+    }
+    return readFileSync(fd, 'utf8').trim();
+  } finally {
+    closeSync(fd);
+  }
 }

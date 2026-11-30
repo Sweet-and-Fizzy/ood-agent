@@ -62,6 +62,20 @@ function detailOf(message: string): string {
 /** How endpoints word a refusal of the usage request. */
 const USAGE_REFUSED = /stream_options|include_usage/i;
 
+/**
+ * The most tool calls one reply may carry, numbered 0 to MAX_CALLS - 1. A
+ * reply that numbers a call outside that range is refused as malformed.
+ */
+export const MAX_CALLS = 64;
+/**
+ * The most a reply may hold, counting its text (reasoning in think tags
+ * included) and every tool call's name and arguments, in UTF-8 bytes. A long
+ * answer or a large file written in one call is well under 200 KB, so 1 MiB
+ * leaves plenty of room while keeping what one reply can add to memory and to
+ * the saved conversation bounded.
+ */
+export const MAX_REPLY_BYTES = 1024 * 1024;
+
 export interface ModelOptions {
   baseURL: string;
   model: string;
@@ -82,6 +96,9 @@ export class ModelClient {
       apiKey: options.apiKey ?? 'none',
       maxRetries: 0,
       timeout: options.timeoutMs,
+      // The endpoint is the one the site configured; an answer that points
+      // elsewhere is a failure, not somewhere to send the conversation.
+      fetchOptions: { redirect: 'error' },
       ...(options.apiKey === undefined ? { defaultHeaders: { authorization: null } } : {}),
     });
   }
@@ -100,6 +117,7 @@ export class ModelClient {
     const limit = AbortSignal.timeout(this.options.timeoutMs);
     const both = AbortSignal.any([signal, limit]);
     const failure = (error: unknown): ModelError => {
+      if (error instanceof ModelError) return error;
       if (signal.aborted) return new ModelError('stopped', 'stopped');
       if (limit.aborted) return new ModelError('timeout', `the model did not finish within ${this.options.timeoutMs / 1000} s`);
       if (error instanceof APIError && error.status !== undefined) {
@@ -110,7 +128,12 @@ export class ModelClient {
     };
 
     const filter = new ThinkFilter();
-    const calls: { name: string; arguments: string }[] = [];
+    const calls = new Map<number, ModelToolCall>();
+    let bytes = 0;
+    const count = (piece: string): void => {
+      bytes += Buffer.byteLength(piece, 'utf8');
+      if (bytes > MAX_REPLY_BYTES) throw new ModelError('failed', `the model's reply was longer than ${MAX_REPLY_BYTES / (1024 * 1024)} MiB`);
+    };
     let text = '';
     let finish: string | null | undefined;
     let promptTokens: number | undefined;
@@ -155,16 +178,31 @@ export class ModelClient {
         if (!choice) continue;
         if (choice.finish_reason) finish = choice.finish_reason;
         const delta = choice.delta;
-        if (typeof delta?.content === 'string') emit(filter.push(delta.content));
+        if (typeof delta?.content === 'string') {
+          count(delta.content);
+          emit(filter.push(delta.content));
+        }
         for (const part of delta?.tool_calls ?? []) {
           // Calls are paired by index within one response. A server that
           // sends no index starts a new call whenever a part carries an id.
           let index = part.index;
           if (typeof index !== 'number') index = part.id || lastIndex < 0 ? lastIndex + 1 : lastIndex;
+          if (!Number.isInteger(index) || index < 0 || index >= MAX_CALLS) {
+            throw new ModelError('failed', `the model sent a malformed reply (a tool call numbered outside 0 to ${MAX_CALLS - 1})`);
+          }
           lastIndex = Math.max(lastIndex, index);
-          const call = (calls[index] ??= { name: '', arguments: '' });
-          if (part.function?.name) call.name += part.function.name;
-          if (part.function?.arguments) call.arguments += part.function.arguments;
+          let call = calls.get(index);
+          if (!call) calls.set(index, (call = { name: '', arguments: '' }));
+          const name = part.function?.name;
+          const args = part.function?.arguments;
+          if (typeof name === 'string' && name !== '') {
+            count(name);
+            call.name += name;
+          }
+          if (typeof args === 'string' && args !== '') {
+            count(args);
+            call.arguments += args;
+          }
         }
       }
     } catch (error) {
@@ -176,7 +214,7 @@ export class ModelClient {
     emit(filter.end());
     return {
       text,
-      toolCalls: calls.filter((call): call is ModelToolCall => call !== undefined),
+      toolCalls: [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => call),
       cutOff: finish === 'length',
       ...(promptTokens !== undefined ? { promptTokens } : {}),
     };

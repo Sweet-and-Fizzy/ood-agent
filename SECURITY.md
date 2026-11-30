@@ -18,7 +18,7 @@ The assistant runs in each user's own per-user server, as that user. Its tools c
 
 ## Approvals
 
-A tool counts as a change unless it declares itself read-only, no word in its name is a write verb, and the site has not listed it under `tools.writes`. When in doubt, it is a change.
+A tool counts as a change unless it declares itself read-only, no word in its name is a write verb, it does not reach the network beyond what the site allows, and the site has not listed it under `tools.writes`. A tool that can send data to an address it is given must be gated: give its server `egress: true`, which makes every tool of that server a change. Any other tool of an extra server is a change unless its annotations say `openWorldHint: false` or the site gives its server `egress: false`, saying the server reaches only addresses the site set. When in doubt, it is a change.
 
 Every change is shown on a card with its full arguments, such as the whole job script, and runs only after the user clicks Confirm. A change whose card would be longer than `limits.preview_chars` is refused rather than shown in part. An approved change runs at most once, a card expires after `approvals.expire_minutes`, and a change the user declined is not proposed again in the same turn.
 
@@ -26,13 +26,13 @@ Every change is shown on a card with its full arguments, such as the whole job s
 
 ## The injection check
 
-Text the assistant reads can carry instructions: a note in a log, an HTML comment, a cell in a CSV. Before a change is shown for approval, the reads that led to it are checked by a model for instructions addressed to the assistant, and the card warns when it finds one. With `approvals.injection_check: all`, every read is checked as the turn goes, and an answer shaped by such a read says so too.
+Text the assistant reads can carry instructions: a note in a log, an HTML comment, a cell in a CSV. Before a change is shown for approval, what the assistant read in the conversation, including the text an earlier change returned, is checked by a model for instructions addressed to the assistant, and the card warns when it finds one or when something could not be checked. An answer that links outside the portal has its turn's reads checked the same way. With `approvals.injection_check: all`, every read is checked as the turn goes, and an answer shaped by such a read says so too.
 
 The check only adds warnings. It never approves or blocks anything, and like any model it can miss. [Models](docs/models.md#checking-the-approval-checks-with-your-model) has a set of planted reads to measure it with your model.
 
 ## The model endpoint
 
-Each request carries the conversation, including the text of files and job output the assistant read. Use an endpoint you trust with that. The model and injection-check endpoints must be `https`, or `http` only to `localhost`, `127.x.x.x` or `[::1]` on the portal host itself.
+Each request carries the conversation, including the text of files and job output the assistant read. Use an endpoint you trust with that. The model and injection-check endpoints must be `https`, or `http` only to `localhost`, `127.x.x.x` or `[::1]` on the portal host itself, on a port below 1024. `model.local_http: true` allows `http` to the portal host on any port; https in front of the model, or a port below 1024, is preferred, and the setting is for a host where no other user can take that port.
 
 ## Links in answers
 
@@ -40,7 +40,7 @@ Answers are rendered as Markdown with no images, no styles and no script. Links 
 
 ## Keys and tokens
 
-The assistant runs as the user, so any key it can read, the user can read too. A model key is read from a file in the user's home that must be owned by them and readable only by them. Keep it under `~/.config/ondemand/ood-agent/`, as the installation guide does: ood-api's file tools refuse everything under `~/.config/ondemand`, so the model cannot read it through them. A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host.
+The assistant runs as the user, so any key it can read, the user can read too. A model key is read only from a file under `~/.config/ondemand/`, such as `~/.config/ondemand/ood-agent/key`, which must be a regular file owned by the user and readable only by them. Neither the file nor any directory between the home directory and it may be a symbolic link, and its real path must be under the real path of `~/.config/ondemand`. ood-api's file tools refuse everything under `~/.config/ondemand`, so the model cannot read the key through them. The same rules hold for the injection check's key. A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host.
 
 An XDMoD token pasted into Connect XDMoD is kept only in the memory of the user's per-user server. It is never written to disk, a conversation, the log or a response, the model never sees it, and it reaches xdmod-mcp on an inherited pipe rather than its arguments or environment. It is gone when the per-user server stops.
 

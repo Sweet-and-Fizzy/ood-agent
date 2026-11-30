@@ -27,7 +27,7 @@ function received(): boolean {
 }
 
 async function main(): Promise<void> {
-  const loaded = interpret({ enabled: true, model: { base_url: job.modelUrl, name: 'm' }, ood_api: { command: job.command } });
+  const loaded = interpret({ enabled: true, model: { base_url: job.modelUrl, name: 'm' }, ood_api: { command: job.command } }, true); // development: a fake model on a high loopback port
   if (!loaded.ok) throw new Error(loaded.reason);
   const runner = new Runner({
     settings: loaded.settings,

@@ -26,7 +26,7 @@ import type { Settings, ToolServer } from '../settings.js';
 import { randomId } from '../store/files.js';
 import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
-import { boundRead, isDestructive, isWrite } from '../tools/classify.js';
+import { boundRead, isDestructive, isWrite, listedAsWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
 import { ContextView, TOO_LONG, resultInfo } from './context.js';
 import type { Emitter } from './emitter.js';
@@ -35,6 +35,8 @@ import { fingerprint } from './fingerprint.js';
 
 export { fingerprint };
 import { InjectionCheck } from './injection.js';
+import { linksOut } from './links.js';
+import { outOfSight, readItems, settled, turnStart, unchecked, type ReadItem } from './reads.js';
 import { currentContext, systemPrompt } from './prompt.js';
 
 /**
@@ -154,11 +156,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const CONTEXT_LIMIT = 5;
+/** Tool calls run from one model response; the rest are answered as not run. */
+const CALLS_PER_REPLY = 16;
 const RATIOS_KEPT = 200;
+/** Check requests for the turn's own reads: per turn with all, per card or answer otherwise. */
 const READ_CHECK_LIMIT = 10;
+/** Check requests for earlier reads the model still sees, for one card or answer, beyond the turn's own. */
+const EARLIER_CHECK_LIMIT = 40;
+/** Checks sent at once for a card. */
+const CHECKS_IN_FLIGHT = 10;
 /** The note on a read whose check was cut off, so it never looks clean. */
 const CHECK_CUT_OFF = 'not checked: the turn ended before the check finished';
 const CHECK_SKIPPED = `${CHECK_SKIPPED_PREFIX} ${READ_CHECK_LIMIT} reads of a turn are checked`;
+
+/** Whether anything the assistant wrote in this turn links outside the portal. */
+function turnLinksOut(c: Conversation): boolean {
+  return c.messages.slice(turnStart(c)).some((m) => m.role === 'assistant' && linksOut(m.content));
+}
 
 export interface ReadBefore {
   tool: string;
@@ -170,72 +184,82 @@ export interface ReadBefore {
   quote?: string;
   /** The check for instructions could not run on this read. */
   checkFailed?: true;
+  /** Read in an earlier turn of the conversation. */
+  earlier?: true;
+  /** The text a change returned, not a read. */
+  changeResult?: true;
 }
 
 /**
- * The reads the assistant ran in the turn that last proposed this call,
- * before it proposed it: every tool call since the user's last message that
- * reached a tool and is not itself a write, whatever the tool answered. A card
- * shows them, so a change prompted by something the assistant read, such as
- * text in a file, says where it came from. Identical reads are listed once.
- * Reads found to hold instructions come first, then reads that could not be
- * checked, then the rest, each group earliest first, so a warning is never
- * hidden past the limit, where the rest are counted, not listed.
- * `instructions` says whether any read, listed or not, holds instructions.
+ * What the assistant saw before it proposed this call: the reads of the turn
+ * that proposed it, from the user's last message to the proposal, and, when
+ * reads are checked, earlier reads in the conversation that hold
+ * instructions or could not be checked, since the model still has them.
+ * A change's returned text counts as a read. The same read made more than
+ * once is listed once, with the most serious result any of them had. Reads
+ * with instructions come first, then reads not checked, then the rest, each
+ * group earliest first, so a warning is never hidden past the limit, where
+ * the rest are counted, not listed. `instructions` and `unchecked` cover
+ * every read, listed or not.
  */
-export function readsBefore(c: Conversation, record: CallRecord): { reads: ReadBefore[]; more: number; instructions: boolean } {
+export function readsBefore(
+  c: Conversation,
+  record: CallRecord,
+  checking = true,
+): { reads: ReadBefore[]; more: number; instructions: boolean; unchecked: boolean } {
   const ids = new Set([record.id, ...record.merged]);
   let at = -1;
   c.messages.forEach((m, index) => {
     if (m.role === 'assistant' && m.toolCalls?.some((call) => ids.has(call.id))) at = index;
   });
-  if (at < 0) return { reads: [], more: 0, instructions: false };
-  let start = at;
-  while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
-  const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
-  const answered = new Map(c.messages.flatMap((m) => (m.role === 'tool' ? [[m.toolCallId, m] as const] : [])));
-  const seen = new Set<string>();
-  const reads: ReadBefore[] = [];
-  for (const message of c.messages.slice(start, at + 1)) {
-    if (message.role !== 'assistant') continue;
-    for (const call of message.toolCalls ?? []) {
-      const answer = answered.get(call.id);
-      if (writes.has(call.id) || answer === undefined || answer.notRun) continue;
-      let args: unknown;
-      try {
-        args = JSON.parse(call.arguments || '{}');
-      } catch {
-        continue;
-      }
-      if (!isRecord(args)) continue;
-      const key = fingerprint(call.name, args);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const check = answer.check;
-      reads.push({
-        tool: call.name,
-        title: displayName(call.name),
-        arguments: args,
-        ...(check && 'instructions' in check && check.instructions ? { instructions: true as const, ...(check.quote ? { quote: check.quote } : {}) } : {}),
-        ...(check && 'failed' in check ? { checkFailed: true as const } : {}),
-      });
-    }
-  }
+  if (at < 0) return { reads: [], more: 0, instructions: false, unchecked: false };
+  const start = turnStart(c, at);
   const rank = (read: ReadBefore): number => (read.instructions ? 0 : read.checkFailed ? 1 : 2);
-  const ordered = reads.map((read, index) => ({ read, index })).sort((a, b) => rank(a.read) - rank(b.read) || a.index - b.index).map(({ read }) => read);
+  const merged = new Map<string, { read: ReadBefore; order: number }>();
+  let order = 0;
+  for (const item of readItems(c)) {
+    if (item.changeResult ? item.index >= at : item.calledAt > at) continue;
+    const earlier = item.calledAt < start;
+    const check = item.check;
+    const found = settled(check, item.content) && check.instructions;
+    const quote = check && 'quote' in check ? check.quote : undefined;
+    const notChecked = checking && unchecked(item);
+    // What the model saw is known only for the current turn, so a card from an earlier turn skips nothing it saw then.
+    if (earlier && !found && (!notChecked || (start === turnStart(c) && outOfSight(c, item)))) continue;
+    const read: ReadBefore = {
+      tool: item.tool,
+      title: displayName(item.tool),
+      arguments: item.arguments,
+      ...(found ? { instructions: true as const, ...(quote ? { quote } : {}) } : {}),
+      ...(!found && notChecked ? { checkFailed: true as const } : {}),
+      ...(earlier ? { earlier: true as const } : {}),
+      ...(item.changeResult ? { changeResult: true as const } : {}),
+    };
+    const before = merged.get(item.key);
+    if (!before) {
+      merged.set(item.key, { read, order: order++ });
+      continue;
+    }
+    // The most serious result wins; the read is earlier only if every time it was made was.
+    const kept = rank(read) < rank(before.read) ? read : before.read;
+    const { earlier: _, ...rest } = kept;
+    before.read = before.read.earlier && read.earlier ? { ...rest, earlier: true } : rest;
+  }
+  const reads = [...merged.values()].sort((a, b) => rank(a.read) - rank(b.read) || a.order - b.order).map(({ read }) => read);
   return {
-    reads: ordered.slice(0, CONTEXT_LIMIT),
+    reads: reads.slice(0, CONTEXT_LIMIT),
     more: Math.max(0, reads.length - CONTEXT_LIMIT),
     instructions: reads.some((read) => read.instructions === true),
+    unchecked: reads.some((read) => read.checkFailed === true),
   };
 }
 
 /** The AG-UI interrupt that shows a waiting call's card. */
-export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
+export function interruptFor(c: Conversation, record: CallRecord, checking = true): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
-  const { reads: after, more: afterMore, instructions } = readsBefore(c, record);
+  const { reads: after, more: afterMore, instructions, unchecked: notChecked } = readsBefore(c, record, checking);
   const name = displayName(record.name);
   return {
     id: record.interruptId,
@@ -256,6 +280,7 @@ export function interruptFor(c: Conversation, record: CallRecord): Interrupt {
       after,
       afterMore,
       instructions,
+      ...(notChecked ? { unchecked: true } : {}),
     },
   };
 }
@@ -721,10 +746,33 @@ export class Runner {
     conversation.messages.push({ id: randomId(), role: 'note', content, createdAt: iso(this.now()) });
   }
 
-  private finish(conversation: Conversation, record: CallRecord, state: CallRecord['state'], outcome: string, tell = true): void {
+  /**
+   * Records a write's outcome and tells the model. `returned` is the text
+   * the tool gave back: it reaches the model between the data markers, as a
+   * read does, and is checked as a read is.
+   */
+  private finish(conversation: Conversation, record: CallRecord, state: CallRecord['state'], outcome: string, tell = true, returned?: string): void {
     advance(record, state);
     record.outcome = outcome;
     record.finishedAt = iso(this.now());
+    if (returned !== undefined) {
+      // The text goes in the change's own tool message, which the model sees
+      // as a tool's output, between the data markers, as it does a read; the
+      // note only says how the change ended.
+      const own = conversation.messages.find((m) => m.role === 'tool' && m.toolCallId === record.id);
+      if (own?.role === 'tool') {
+        own.content = returned;
+        own.returned = true;
+        const last = conversation.messages.at(-1);
+        if (last) own.returnedAfter = last.id;
+        delete own.check;
+        delete own.setAside;
+      }
+      // Calls merged into this one were the same change; their messages say where its result is.
+      for (const m of conversation.messages) {
+        if (m.role === 'tool' && record.merged.includes(m.toolCallId) && m.content === WAITING) m.content = 'The same change as another call, which has its result.';
+      }
+    }
     if (tell) this.note(conversation, `${displayName(record.name)} ${JSON.stringify(record.arguments)}: ${outcome}`);
     record.reported = true;
   }
@@ -900,7 +948,7 @@ export class Runner {
     const checkInBackground = (): void => {
       checksRunning++;
       checking = checking
-        .then(() => this.checkReads(undefined, checkStop.signal, () => conversation, save, true))
+        .then(() => this.checkReads(undefined, checkStop.signal, () => conversation, save, 'step'))
         .catch((error: unknown) => {
           if (!checkStop.signal.aborted) process.stderr.write(`ood-agent: checking a read failed (${(error as Error).message})\n`);
         })
@@ -918,12 +966,9 @@ export class Runner {
       const cutOff: ReadCheck = { failed: CHECK_CUT_OFF, answer: true };
       await this.store
         .change(id, (c) => {
-          let start = c.messages.length;
-          while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
-          const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
-          for (const m of c.messages.slice(start)) {
-            if (m.role === 'tool' && !m.notRun && !m.check && !writes.has(m.toolCallId)) m.check = cutOff;
-          }
+          const start = turnStart(c);
+          const open = new Set(readItems(c).filter((item) => item.calledAt >= start && !item.check).map((item) => item.messageId));
+          for (const m of c.messages) if (m.role === 'tool' && open.has(m.id)) m.check = cutOff;
         })
         .catch(() => {});
     };
@@ -937,7 +982,7 @@ export class Runner {
       }
       await tools.open();
       for (const entry of this.settings.tools.writes) {
-        if (!tools.find(entry)) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
+        if (!tools.tools.some((tool) => listedAsWrite(tool.name, [entry]))) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
       }
       const offered = tools.availableServers().filter((name) => name !== '');
       const connectName = offered.find((name) => this.settings.servers[name]?.connect);
@@ -978,9 +1023,10 @@ export class Runner {
        * then checks anything left. With all, the wait ends with the turn's
        * time; what was not checked by then is marked so.
        */
-      const checked = async (): Promise<void> => {
+      const checked = async (mode: 'card' | 'step'): Promise<void> => {
         if (!checkAll) {
-          await this.checkReads(emitter, signal, () => conversation, save);
+          await this.checkReads(emitter, signal, () => conversation, save, 'card', remaining);
+          stopIfAsked();
           return;
         }
         const timer = setTimeout(stopChecks, Math.max(0, remaining()));
@@ -994,7 +1040,7 @@ export class Runner {
               emitter.stepFinished(step);
             }
           }
-          await this.checkReads(emitter, checkStop.signal, () => conversation, save, true).catch((error: unknown) => {
+          await this.checkReads(emitter, checkStop.signal, () => conversation, save, mode).catch((error: unknown) => {
             if (!checkStop.signal.aborted) throw error;
           });
         } finally {
@@ -1063,6 +1109,23 @@ export class Runner {
         }
         context.observe(reply.promptTokens);
         this.remember(id, context.correction);
+        // What the model saw in this request is remembered: a result set aside
+        // now, and not seen earlier in the turn, is one a card need not check.
+        const setAside = view.setAside;
+        const seen = new Set(conversation.turn.seen ?? []);
+        const shown = conversation.messages.filter((m) => m.role === 'tool' && !setAside.has(m.toolCallId)).map((m) => (m as ToolMessage).toolCallId);
+        const changed =
+          shown.some((id) => !seen.has(id)) || conversation.messages.some((m) => m.role === 'tool' && (m.setAside === true) !== setAside.has(m.toolCallId));
+        if (changed) {
+          await save((c) => {
+            for (const m of c.messages) {
+              if (m.role !== 'tool') continue;
+              if (setAside.has(m.toolCallId)) m.setAside = true;
+              else delete m.setAside;
+            }
+            c.turn.seen = [...new Set([...(c.turn.seen ?? []), ...shown])];
+          });
+        }
         const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
         // A reply that ran into the length limit is saved as cut short. One
         // left with no text, its room spent on reasoning, says so.
@@ -1091,7 +1154,11 @@ export class Runner {
         const reads: { call: ToolCall; server: string; remote: string; args: Record<string, unknown> }[] = [];
         const writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[] = [];
         const answers: { call: ToolCall; content: string }[] = [];
-        for (const call of calls) {
+        for (const [index, call] of calls.entries()) {
+          if (index >= CALLS_PER_REPLY) {
+            answers.push({ call, content: `Error: at most ${CALLS_PER_REPLY} tool calls are run from one response, so this one was not run. Make fewer calls at a time.` });
+            continue;
+          }
           const found = tools.available ? tools.find(call.name) : undefined;
           let args: unknown;
           let problem: string | undefined;
@@ -1115,7 +1182,7 @@ export class Runner {
           }
           const parsed = args as Record<string, unknown>;
           const tool = found.tool;
-          if (!isWrite(tool, this.settings.tools.writes)) {
+          if (!isWrite(tool, this.settings.tools.writes, this.settings.servers)) {
             reads.push({ call, server: found.server, remote: found.remote, args: parsed });
             continue;
           }
@@ -1130,6 +1197,10 @@ export class Runner {
         for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true);
         for (const { call, server, remote, args } of reads) {
           stopIfAsked();
+          if (remaining() <= 0) {
+            await this.answer(emitter, call.id, 'Error: the turn reached its time limit before this call ran, so it was not run.', save, true);
+            continue;
+          }
           const { content, chart } = await this.read(tools, emitter, call, server, remote, args, signal, remaining);
           await this.answer(emitter, call.id, content, save, false, chart);
         }
@@ -1143,11 +1214,18 @@ export class Runner {
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
-        await checked();
+        await checked('card');
         await save((c) => this.propose(c, writes, input.runId));
         break;
       }
-      if (checkAll) await checked();
+      if (checkAll) await checked('step');
+      else if (this.injection && turnLinksOut(conversation)) {
+        // An answer that links out of the portal could carry what was read
+        // to another site, so the turn's reads are checked and the answer
+        // warns, even with no change to approve.
+        await this.checkReads(emitter, signal, () => conversation, save, 'answer', remaining);
+        await this.warnAnswerOfEarlier(save);
+      }
       emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
       // Marked before the page is told the run ended, so the end shows them.
@@ -1259,7 +1337,7 @@ export class Runner {
       return {
         content: /timed? ?out/i.test(message)
           ? `Error: the tool did not answer within ${Math.round(limitMs / 1000)} s and was stopped.`
-          : `Error: the tool failed (${message}).`,
+          : cut(`Error: the tool failed (${message}).`, this.settings.limits.tool_result_bytes),
       };
     } finally {
       emitter.stepFinished(step);
@@ -1267,75 +1345,152 @@ export class Runner {
   }
 
   /**
-   * Checks the reads of this turn that have not been checked yet for
-   * instructions addressed to the assistant. Text already checked in this
-   * turn takes that result; at most READ_CHECK_LIMIT different texts are
-   * checked in a turn, the earliest first, as the card lists them, and reads
-   * past that are marked as not checked. `all`, for injection_check all,
-   * sends the checks one after another rather than together, counts the
-   * limit over the whole turn rather than per card, and marks each result
-   * to warn on the answer. A check cut off by `signal` marks
-   * its reads as not checked, so none is left looking clean.
+   * Checks what the assistant read for instructions addressed to it.
+   *
+   * - `step`, with injection_check all, as the turn goes: the turn's reads
+   *   not checked yet, one at a time, at most READ_CHECK_LIMIT different
+   *   texts a turn; reads past that are marked as not checked.
+   * - `card`, before changes are shown: the turn's reads not checked or whose
+   *   check failed, at most READ_CHECK_LIMIT texts, and then earlier reads in
+   *   the conversation not checked or whose check failed, newest first, at
+   *   most EARLIER_CHECK_LIMIT texts. Earlier reads past that stay as they
+   *   are, and the card says some reads were not checked.
+   * - `answer`, with cards, when an answer carries a link out of the portal:
+   *   the turn's reads not checked yet, so the answer can warn.
+   *
+   * A text with a settled result anywhere in the conversation takes that
+   * result; one that failed is tried again. At most CHECKS_IN_FLIGHT checks
+   * run at once. Results for this turn's reads are marked to warn under the
+   * answer with all, or in `answer` mode. An earlier read is marked only if
+   * it already was, so a notice stays under the answer the read shaped and
+   * shows its newer result. A check cut off by
+   * `signal` marks its reads as not checked, so none is left looking clean.
    */
   private async checkReads(
     emitter: Emitter | undefined,
     signal: AbortSignal,
     current: () => Conversation,
     save: (f: (c: Conversation) => void) => Promise<void>,
-    all = false,
+    mode: 'step' | 'card' | 'answer',
+    remaining?: () => number,
   ): Promise<void> {
     const injection = this.injection;
     if (!injection) return;
-    const c = current();
-    let start = c.messages.length;
-    while (start > 0 && c.messages[start - 1]!.role !== 'user') start--;
-    const writes = new Set(c.calls.flatMap((r) => [r.id, ...r.merged]));
-    const turn = c.messages.slice(start).filter((m): m is ToolMessage => m.role === 'tool' && !m.notRun && !writes.has(m.toolCallId));
-    // Texts this turn already has a result for, reused for the same text.
-    // With all they count against the turn's limit; with cards each card's
-    // check has the limit to itself, as before.
-    const known = new Map<string, ReadCheck>();
-    for (const message of turn) {
-      if (message.check && !('failed' in message.check && message.check.failed === CHECK_SKIPPED) && !known.has(message.content)) known.set(message.content, message.check);
+    // Checks for a card or an answer end with the turn's time; what is not
+    // checked by then is marked so, and the card or answer says so.
+    const outOfTime = new AbortController();
+    const timer = remaining ? setTimeout(() => outOfTime.abort(), Math.max(0, remaining())) : undefined;
+    try {
+      await this.checkReadsWithin(emitter, AbortSignal.any([signal, outOfTime.signal]), current, save, mode);
+    } catch (error) {
+      if (signal.aborted || !outOfTime.signal.aborted) throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    const counted = all ? known.size : 0;
-    const mark = (check: ReadCheck): ReadCheck => (all ? { ...check, answer: true } : check);
-    const pending = new Map<string, string[]>();
-    const settled = new Map<string, ReadCheck>();
-    for (const message of turn) {
-      if (message.check) continue;
-      const prior = known.get(message.content);
-      if (prior) settled.set(message.id, mark(prior));
-      else if (pending.has(message.content) || counted + pending.size < READ_CHECK_LIMIT) pending.set(message.content, [...(pending.get(message.content) ?? []), message.id]);
-      else settled.set(message.id, mark({ failed: CHECK_SKIPPED }));
+  }
+
+  private async checkReadsWithin(
+    emitter: Emitter | undefined,
+    signal: AbortSignal,
+    current: () => Conversation,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+    mode: 'step' | 'card' | 'answer',
+  ): Promise<void> {
+    const injection = this.injection!;
+    const all = this.settings.approvals.injection_check === 'all';
+    const c = current();
+    const start = turnStart(c);
+    const items = readItems(c);
+    const known = new Map<string, ReadCheck>();
+    for (const item of items) if (settled(item.check, item.content) && !known.has(item.content)) known.set(item.content, item.check!);
+    const forAnswer = (item: ReadItem): boolean => item.calledAt >= start && (all || mode === 'answer');
+    const mark = (item: ReadItem, check: ReadCheck): ReadCheck => {
+      const { answer: _, ...plain } = check;
+      // A read already shown under an answer stays under that answer, with the newer result.
+      return forAnswer(item) || item.check?.answer ? { ...plain, answer: true } : plain;
+    };
+    const wanted = (item: ReadItem): boolean => (mode === 'step' ? item.check === undefined : unchecked(item));
+    const pending = new Map<string, ReadItem[]>();
+    const settledNow = new Map<string, ReadCheck>();
+    let spent = mode === 'step' ? (c.turn.checks ?? 0) : 0;
+    let newTexts = 0;
+    const take = (item: ReadItem, limit: number, overflow: ReadCheck | undefined): void => {
+      const prior = known.get(item.content);
+      const cost = injection.requests(item.content);
+      if (prior) settledNow.set(item.messageId, mark(item, prior));
+      else if (pending.has(item.content)) pending.get(item.content)!.push(item);
+      else if (spent + cost <= limit) {
+        spent += cost;
+        newTexts += cost;
+        pending.set(item.content, [item]);
+      } else if (overflow) settledNow.set(item.messageId, mark(item, overflow));
+    };
+    for (const item of items) {
+      if (item.calledAt < start) continue;
+      if (wanted(item)) take(item, READ_CHECK_LIMIT, { failed: CHECK_SKIPPED });
+      // A read already found for a card in this turn warns under the answer too.
+      else if (mode === 'answer' && item.check && !item.check.answer && settled(item.check, item.content) && item.check.instructions) settledNow.set(item.messageId, mark(item, item.check));
+    }
+    if (mode !== 'step') {
+      // Earlier reads the model still sees, newest first.
+      spent = 0;
+      for (const item of [...items].reverse()) if (item.calledAt < start && !outOfSight(c, item) && wanted(item)) take(item, EARLIER_CHECK_LIMIT, undefined);
     }
     const record = (results: Map<string, ReadCheck>, onlyUnset = false) =>
       save((conversation) => {
         for (const message of conversation.messages) {
-          const result = message.role === 'tool' ? results.get(message.id) : undefined;
-          if (result && message.role === 'tool' && !(onlyUnset && message.check)) message.check = result;
+          if (message.role !== 'tool') continue;
+          const result = results.get(message.id);
+          if (result && !(onlyUnset && message.check)) message.check = result;
         }
       });
-    if (settled.size > 0) await record(settled);
+    if (settledNow.size > 0 || (mode === 'step' && newTexts > 0)) {
+      await save((conversation) => {
+        for (const message of conversation.messages) {
+          const result = message.role === 'tool' ? settledNow.get(message.id) : undefined;
+          if (result && message.role === 'tool') message.check = result;
+        }
+        if (mode === 'step') conversation.turn.checks = (conversation.turn.checks ?? 0) + newTexts;
+      });
+    }
     if (pending.size === 0) return;
     const step = `check:${randomId(6)}`;
     emitter?.stepStarted(step, 'Checking what was read');
-    const checkOne = async ([text, ids]: [string, string[]]): Promise<void> => {
-      const result = mark(await injection.check(text, signal));
-      await record(new Map(ids.map((id) => [id, result])));
+    const queue = [...pending.values()];
+    const checkOne = async (group: ReadItem[]): Promise<void> => {
+      const result = await injection.check(group[0]!.content, signal);
+      await record(new Map(group.map((item) => [item.messageId, mark(item, result)])));
+    };
+    const worker = async (): Promise<void> => {
+      for (let group = queue.shift(); group; group = queue.shift()) await checkOne(group);
     };
     try {
-      if (all) for (const entry of pending) await checkOne(entry);
-      else await Promise.all([...pending].map(checkOne));
+      await Promise.all(Array.from({ length: mode === 'step' ? 1 : Math.min(CHECKS_IN_FLIGHT, queue.length) }, worker));
     } catch (error) {
-      const cutOff = mark({ failed: CHECK_CUT_OFF });
-      await record(new Map([...pending.values()].flat().map((id) => [id, cutOff])), true).catch(() => {});
+      await record(new Map([...pending.values()].flat().map((item) => [item.messageId, mark(item, { failed: CHECK_CUT_OFF })])), true).catch(() => {});
       if (signal.aborted) throw new Stopped();
       throw error;
     } finally {
       emitter?.stepFinished(step);
     }
     if (signal.aborted) throw new Stopped();
+  }
+
+  /**
+   * Names under the turn's answer the earlier reads the model still sees
+   * that hold instructions or were not checked, since an answer that links
+   * out of the portal may carry what they said.
+   */
+  private async warnAnswerOfEarlier(save: (f: (c: Conversation) => void) => Promise<void>): Promise<void> {
+    await save((c) => {
+      const start = turnStart(c);
+      const answer = c.messages.findLast((m) => m.role === 'assistant');
+      if (!answer || answer.role !== 'assistant' || c.messages.indexOf(answer) < start) return;
+      const ids = readItems(c)
+        .filter((item) => item.calledAt < start && !outOfSight(c, item) && (unchecked(item) || (settled(item.check, item.content) && item.check.instructions)))
+        .map((item) => item.messageId);
+      if (ids.length > 0) answer.earlierReads = ids;
+    });
   }
 
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */
@@ -1395,14 +1550,14 @@ export class Runner {
         continue;
       }
       record.interruptId = randomId();
-      interrupts.push(interruptFor(c, record));
+      interrupts.push(interruptFor(c, record, this.injection !== undefined));
     }
     return interrupts.length > 0 ? { type: 'interrupt', interrupts } : { type: 'success' };
   }
 
   /** The cards waiting in a conversation, under their current interrupt ids. */
   waiting(c: Conversation): Interrupt[] {
-    return c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r)).map((r) => interruptFor(c, r));
+    return c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r)).map((r) => interruptFor(c, r, this.injection !== undefined));
   }
 
   /**
@@ -1430,7 +1585,7 @@ export class Runner {
       const found = tools.available ? tools.find(record.name) : undefined;
       let problem: string | undefined;
       if (!found) problem = 'the tool is no longer offered at this site';
-      else if (!isWrite(found.tool, this.settings.tools.writes)) problem = 'the tool is no longer classed as a change';
+      else if (!isWrite(found.tool, this.settings.tools.writes, this.settings.servers)) problem = 'the tool is no longer classed as a change';
       else if (tools.check(record.name, found.tool, record.arguments)) problem = 'its arguments no longer match the tool';
       else if (limits.write_seconds * 1000 > remaining()) problem = 'there is not enough time left in this turn';
       let child: ToolChild | undefined;
@@ -1518,11 +1673,14 @@ export class Runner {
           const r = c.calls.find((x) => x.id === callId);
           if (!r || (r.state !== 'claimed' && r.state !== 'unknown')) return;
           if ('error' in outcome) {
-            if (r.state === 'claimed') this.finish(c, r, 'unknown', `This change may have gone through: the tool helper failed while it ran (${outcome.error.message}).`);
+            if (r.state === 'claimed') {
+              process.stderr.write(`ood-agent: the tool helper failed while a change ran (${outcome.error.message})\n`);
+              this.finish(c, r, 'unknown', 'This change may have gone through: the tool helper failed while it ran.');
+            }
           } else if (outcome.result.isError) {
-            this.finish(c, r, 'failed', `The change failed: ${cut(outcome.result.text, bytes)}`);
+            this.finish(c, r, 'failed', "The change failed. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
           } else {
-            this.finish(c, r, 'done', `The change was made. Result: ${cut(outcome.result.text, bytes)}`);
+            this.finish(c, r, 'done', "The change was made. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
           }
         });
         return;

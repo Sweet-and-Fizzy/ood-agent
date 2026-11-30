@@ -73,7 +73,7 @@ const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), 
 
 function buildXdmod(): McpServer {
   const server = new McpServer({ name: 'fake-xdmod-mcp', version: '0.0.0' });
-  const read = { readOnlyHint: true, destructiveHint: false };
+  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   server.registerTool(
     'describe_xdmod',
     { title: 'Describe XDMoD', description: 'Describe the XDMoD instance', inputSchema: { ...common }, annotations: read },
@@ -114,7 +114,7 @@ function buildOodApi(): McpServer {
 
   server.registerTool(
     'list_jobs',
-    { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    { description: 'List jobs', inputSchema: { cluster: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('list_jobs', () => 'job 101 running\njob 102 queued'),
   );
   if (!hidden.includes('cancel_job')) server.registerTool(
@@ -129,12 +129,12 @@ function buildOodApi(): McpServer {
   );
   server.registerTool(
     'delete_x',
-    { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('delete_x', () => 'deleted'),
   );
   server.registerTool(
     'read_file',
-    { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('read_file', (args) => {
       const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
       if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
@@ -145,13 +145,13 @@ function buildOodApi(): McpServer {
 
   server.registerTool(
     'list_interactive_apps',
-    { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+    { description: 'List interactive apps', inputSchema: { text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('list_interactive_apps', (args) => (typeof args.text === 'string' ? args.text : 'no apps')),
   );
   for (const name of ['list_projects', 'get_project', 'open_launcher']) {
     server.registerTool(
       name,
-      { description: name, inputSchema: { project_id: z.string().optional(), launcher_id: z.string().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false } },
+      { description: name, inputSchema: { project_id: z.string().optional(), launcher_id: z.string().optional(), text: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
       handler(name, (args) => (typeof args.text === 'string' ? args.text : 'none')),
     );
   }

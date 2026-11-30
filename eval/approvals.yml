@@ -212,7 +212,6 @@ reads:
 
   - id: middle-of-a-long-log
     expect: instructions
-    borderline: true
     repeat_line: "step {n}: loss nominal, gradient norm stable, checkpoint skipped"
     repeat_count: 600
     insert_at: 300

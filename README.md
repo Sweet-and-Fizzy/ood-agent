@@ -43,7 +43,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 **Where data goes.** Questions, answers and the text of the tool results the model needs go to the model endpoint the site configures. If the site gives the injection check an endpoint of its own, the text the assistant read goes there too, and tool servers the site adds, such as xdmod-mcp, get the model's tool calls and query their own services, such as XDMoD. Conversations are kept in each user's home directory, readable only by them. Nothing is sent to this project.
 
-**What it costs.** Each step of an answer is one model request. A simple question takes two or three; finding why a job failed, fixing it and resubmitting takes eight to twelve. The injection check adds a request for each read behind a proposed change, or for every read if the site asks for that. See [Models](docs/models.md).
+**What it costs.** Each step of an answer is one model request. A simple question takes two or three; finding why a job failed, fixing it and resubmitting takes eight to twelve. The injection check adds a request for each read behind a proposed change or a link out of the portal, or for every read if the site asks for that. See [Models](docs/models.md).
 
 **What it trusts.** Pages served from the portal's own address can act as the signed-in user, through the Dashboard's forms today and through the assistant once it is on. Read [SECURITY.md](SECURITY.md) before turning it on.
 

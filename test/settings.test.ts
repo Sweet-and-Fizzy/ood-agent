@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { interpret, loadSettings, readModelKey } from '../server/settings.js';
+import { MAX_SITE_PROMPT_BYTES, interpret, loadSettings, readCheckKey, readModelKey, readSitePrompt } from '../server/settings.js';
 import { defaultRoot } from '../server/store/conversations.js';
 
 const minimal = { enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', name: 'm' } };
@@ -23,14 +23,14 @@ test('the injection check has modes, cards by default, and an endpoint of its ow
   };
   assert.deepEqual([mode(undefined), mode('cards'), mode('all'), mode('off')], ['cards', 'cards', 'all', 'off']);
   for (const wrong of ['yes', true, false]) assert.match(String(mode(wrong)), /injection_check must be cards, all or off/);
-  const own = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1', injection_model: 'small', injection_api_key_file: '~/.check-key' } });
+  const own = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1', injection_model: 'small', injection_api_key_file: '~/.config/ondemand/ood-agent/check-key' } });
   assert.ok(own.ok);
   assert.equal(own.settings.approvals.injection_base_url, 'http://127.0.0.1:8/v1');
   const unnamed = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1' } });
   assert.ok(!unnamed.ok && /injection_model must name the check model/.test(unnamed.reason));
   const bad = interpret({ ...minimal, approvals: { injection_base_url: 'ftp://x', injection_model: 'small' } });
   assert.ok(!bad.ok && /^approvals.injection_base_url must be an https address/.test(bad.reason), 'the error names the setting');
-  const stray = interpret({ ...minimal, approvals: { injection_api_key_file: '~/.check-key' } });
+  const stray = interpret({ ...minimal, approvals: { injection_api_key_file: '~/.config/ondemand/ood-agent/check-key' } });
   assert.ok(!stray.ok && /only for approvals.injection_base_url/.test(stray.reason), 'a check key with nowhere to go is refused');
 });
 
@@ -122,17 +122,50 @@ test('theme colours are accepted', () => {
   assert.equal(loaded.settings.ui.theme.accent, '#1f6feb');
 });
 
-test('model endpoints need https unless they are on this host', () => {
-  const chat = (base_url: string) => interpret({ enabled: true, model: { base_url, name: 'm' } });
-  for (const ok of ['https://llm.example.edu/v1', 'http://localhost:8000/v1', 'http://127.0.0.1:9/v1', 'http://127.1.2.3/v1', 'http://[::1]:8000/v1']) {
+test('model endpoints need https unless they are on this host, on a port below 1024', () => {
+  const chat = (base_url: string, development = false) => interpret({ enabled: true, model: { base_url, name: 'm' } }, development);
+  for (const ok of ['https://llm.example.edu/v1', 'https://llm.example.edu:8443/v1', 'http://localhost/v1', 'http://localhost:80/v1', 'http://127.0.0.1:9/v1', 'http://127.1.2.3/v1', 'http://[::1]:1023/v1']) {
     assert.ok(chat(ok).ok, ok);
   }
-  for (const bad of ['http://llm.example.edu/v1', 'http://10.0.0.5:8000/v1', 'http://localhost.example.com/v1', 'http://127.0.0.1.example.com/v1']) {
+  for (const bad of ['http://llm.example.edu/v1', 'http://10.0.0.5:8000/v1', 'http://localhost.example.com/v1', 'http://127.0.0.1.example.com/v1', 'http://localhost:8000/v1', 'http://127.0.0.1:1024/v1', 'http://[::1]:8000/v1']) {
     const r = chat(bad);
-    assert.ok(!r.ok && /^model.base_url must be an https address, or http to this host/.test(r.reason), bad);
+    assert.ok(!r.ok && /^model.base_url must be an https address, or http to this host \(localhost, 127.x.x.x or \[::1\]\) on a port below 1024, or on any port with model.local_http: true$/.test(r.reason), bad);
   }
   const check = interpret({ ...minimal, approvals: { injection_base_url: 'http://checks.example.edu/v1', injection_model: 'small' } });
   assert.ok(!check.ok && /^approvals.injection_base_url must be an https address/.test(check.reason));
+  const highCheck = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8001/v1', injection_model: 'small' } }, false);
+  assert.ok(!highCheck.ok && /^approvals.injection_base_url .* on a port below 1024/.test(highCheck.reason), 'the check endpoint has the same rule');
+});
+
+test('model.local_http allows plain http to this host on any port, for both endpoints, and nowhere else', () => {
+  const chat = (base_url: string, extra: Record<string, unknown> = {}) => interpret({ enabled: true, model: { base_url, name: 'm', local_http: true }, ...extra }, false);
+  for (const ok of ['http://localhost:8000/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:8000/v1']) {
+    const r = chat(ok);
+    assert.ok(r.ok && r.settings.model.local_http === true, ok);
+  }
+  const check = chat('https://llm.example.edu/v1', { approvals: { injection_base_url: 'http://127.0.0.1:8001/v1', injection_model: 'small' } });
+  assert.ok(check.ok, 'it covers the check endpoint');
+  const far = chat('http://llm.example.edu:8000/v1');
+  assert.ok(!far.ok && /^model.base_url must be an https address/.test(far.reason), 'not to another host');
+  const farCheck = chat('http://127.0.0.1:8000/v1', { approvals: { injection_base_url: 'http://10.0.0.5:8001/v1', injection_model: 'small' } });
+  assert.ok(!farCheck.ok && /^approvals.injection_base_url must be an https address/.test(farCheck.reason));
+  const unused = chat('https://llm.example.edu/v1');
+  assert.ok(!unused.ok && /^model.local_http is only for an http address on this host/.test(unused.reason), 'refused with no http address on this host');
+  const notFlag = interpret({ enabled: true, model: { base_url: 'http://127.0.0.1:8000/v1', name: 'm', local_http: 'yes' } }, false);
+  assert.ok(!notFlag.ok && notFlag.reason === 'model.local_http must be true or false');
+  const off = interpret({ enabled: true, model: { base_url: 'http://127.0.0.1:8000/v1', name: 'm', local_http: false } }, false);
+  assert.ok(!off.ok, 'false keeps the rule');
+  const plain = interpret({ enabled: true, model: { base_url: 'https://llm.example.edu/v1', name: 'm' } }, false);
+  assert.ok(plain.ok && plain.settings.model.local_http === undefined);
+});
+
+test('in development, plain http to this host may use any port, and only to this host', () => {
+  for (const ok of ['http://localhost:8000/v1', 'http://127.0.0.1:41234/v1', 'http://[::1]:8000/v1']) {
+    assert.ok(interpret({ enabled: true, model: { base_url: ok, name: 'm' } }, true).ok, ok);
+  }
+  assert.equal(interpret({ enabled: true, model: { base_url: 'http://llm.example.edu:8000/v1', name: 'm' } }, true).ok, false);
+  const check = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8001/v1', injection_model: 'small' } }, true);
+  assert.ok(check.ok);
 });
 
 test('a settings file not owned by root is refused outside development', () => {
@@ -145,19 +178,81 @@ test('a settings file not owned by root is refused outside development', () => {
   assert.deepEqual(loadSettings(join(dir, 'missing.yml'), false), { ok: false, reason: `${join(dir, 'missing.yml')} does not exist` });
 });
 
-test('a model key must be private and inside the home directory', () => {
+/** A home directory with ~/.config/ondemand/ood-agent made, as the installation guide makes it. */
+function keyHome(): { home: string; dir: string } {
   const home = mkdtempSync(join(tmpdir(), 'ood-agent-home-'));
-  const key = join(home, 'key');
+  const dir = join(home, '.config', 'ondemand', 'ood-agent');
+  mkdirSync(dir, { recursive: true });
+  return { home, dir };
+}
+
+const KEY_PATH = '~/.config/ondemand/ood-agent/key';
+const keySettings = (api_key_file: string) => interpret({ ...minimal, model: { ...minimal.model, api_key_file } });
+
+test('a model key must be private and under ~/.config/ondemand', () => {
+  const { home, dir } = keyHome();
+  const key = join(dir, 'key');
   writeFileSync(key, 'secret\n');
-  const loaded = interpret({ ...minimal, model: { ...minimal.model, api_key_file: '~/key' } });
+  const loaded = keySettings(KEY_PATH);
   assert.ok(loaded.ok);
   chmodSync(key, 0o644);
   assert.throws(() => readModelKey(loaded.settings, home), /readable only by you/);
   chmodSync(key, 0o600);
   assert.equal(readModelKey(loaded.settings, home), 'secret');
-  const outside = interpret({ ...minimal, model: { ...minimal.model, api_key_file: '/etc/hostname' } });
-  assert.ok(outside.ok);
-  assert.throws(() => readModelKey(outside.settings, home), /home directory/);
+  assert.throws(() => readModelKey(loaded.settings, mkdtempSync(join(tmpdir(), 'ood-agent-home-'))), /ENOENT/, 'a missing key is refused');
+});
+
+test('a key file setting outside ~/.config/ondemand turns the app off', () => {
+  for (const path of ['/etc/hostname', '~/key', '~/.llm_key', '~/.config/ondemand/../key', '~/.config/ondemandx/key', 'key']) {
+    const model = keySettings(path);
+    assert.ok(!model.ok && model.reason === 'model.api_key_file must be a path under ~/.config/ondemand/', path);
+    const check = interpret({ ...minimal, approvals: { injection_base_url: 'https://c/v1', injection_model: 'small', injection_api_key_file: path } });
+    assert.ok(!check.ok && check.reason === 'approvals.injection_api_key_file must be a path under ~/.config/ondemand/', path);
+  }
+});
+
+test('a model key reached through a symbolic link is refused, for the chat key and the check key', () => {
+  const { home, dir } = keyHome();
+  const elsewhere = join(home, 'keys');
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, 'key'), 'secret\n', { mode: 0o600 });
+  symlinkSync(join(elsewhere, 'key'), join(dir, 'key'));
+  const loaded = keySettings(KEY_PATH);
+  assert.ok(loaded.ok);
+  assert.throws(() => readModelKey(loaded.settings, home), /must not be symbolic links/, 'the key itself a link');
+
+  const second = keyHome();
+  writeFileSync(join(elsewhere, 'check-key'), 'secret\n', { mode: 0o600 });
+  symlinkSync(elsewhere, join(second.dir, 'linked'));
+  const check = interpret({ ...minimal, approvals: { injection_base_url: 'https://c/v1', injection_model: 'small', injection_api_key_file: '~/.config/ondemand/ood-agent/linked/check-key' } });
+  assert.ok(check.ok);
+  assert.throws(() => readCheckKey(check.settings, second.home), /must not be symbolic links/, 'a directory above the key a link');
+
+  const third = mkdtempSync(join(tmpdir(), 'ood-agent-home-'));
+  mkdirSync(join(third, '.config'));
+  const real = mkdtempSync(join(tmpdir(), 'ood-agent-real-'));
+  mkdirSync(join(real, 'ood-agent'));
+  writeFileSync(join(real, 'ood-agent', 'key'), 'secret\n', { mode: 0o600 });
+  symlinkSync(real, join(third, '.config', 'ondemand'));
+  assert.throws(() => readModelKey(loaded.settings, third), /must not be symbolic links/, '~/.config/ondemand itself a link');
+});
+
+test('a home directory reached through a link still reads a key below it', () => {
+  const { home, dir } = keyHome();
+  writeFileSync(join(dir, 'key'), 'secret\n', { mode: 0o600 });
+  const alias = join(mkdtempSync(join(tmpdir(), 'ood-agent-alias-')), 'home');
+  symlinkSync(home, alias);
+  const loaded = keySettings(KEY_PATH);
+  assert.ok(loaded.ok);
+  assert.equal(readModelKey(loaded.settings, alias), 'secret');
+});
+
+test('a model key that is not a file is refused', () => {
+  const { home, dir } = keyHome();
+  mkdirSync(join(dir, 'key'), { mode: 0o700 });
+  const loaded = keySettings(KEY_PATH);
+  assert.ok(loaded.ok);
+  assert.throws(() => readModelKey(loaded.settings, home), /must be a file/);
 });
 
 test('storage.host_name names the store directory', () => {
@@ -214,6 +309,51 @@ test('a bad server name or an unknown prefix in tools.writes turns the app off',
   assert.ok(!interpret({ ...base, servers: { ood: { command: '/x', display: 'X' } } }).ok);
   const r = interpret({ ...base, tools: { writes: ['other__thing'] } });
   assert.ok(!r.ok); assert.match(r.reason, /other__thing/);
+});
+
+test('egress on a server is true or false, and unset by default', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const withEgress = (egress: unknown) => interpret({ ...base, servers: { web: { command: '/x', display: 'Web', ...(egress === undefined ? {} : { egress }) } } });
+  const on = withEgress(true);
+  assert.ok(on.ok && on.settings.servers.web?.egress === true);
+  const off = withEgress(false);
+  assert.ok(off.ok && off.settings.servers.web?.egress === false);
+  const unset = withEgress(undefined);
+  assert.ok(unset.ok && unset.settings.servers.web?.egress === undefined);
+  for (const bad of ['yes', 1, null]) {
+    const r = withEgress(bad);
+    assert.ok(!r.ok && r.reason === 'servers.web.egress must be true or false', String(bad));
+  }
+});
+
+test('prompt.file must be an absolute path', () => {
+  for (const path of ['prompt.md', './prompt.md', '~/prompt.md']) {
+    const r = interpret({ ...minimal, prompt: { file: path } });
+    assert.ok(!r.ok && r.reason === 'prompt.file must be an absolute path', path);
+  }
+  const ok = interpret({ ...minimal, prompt: { file: '/etc/ood/config/apps/ood-agent/prompt.md' } });
+  assert.ok(ok.ok && ok.settings.prompt.file === '/etc/ood/config/apps/ood-agent/prompt.md');
+});
+
+test('the site prompt is refused outside development unless root owns it and only root can write it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ood-agent-prompt-'));
+  const path = join(dir, 'prompt.md');
+  writeFileSync(path, '  Mention the help desk.\n', { mode: 0o644 });
+  if (process.getuid?.() !== 0) assert.throws(() => readSitePrompt(path, true), /owned by root and writable only by root/);
+  assert.equal(readSitePrompt(path, false), 'Mention the help desk.');
+  assert.throws(() => readSitePrompt(dir, false), /not a file/);
+  assert.throws(() => readSitePrompt(join(dir, 'missing.md'), false), /ENOENT/);
+});
+
+test('at most the first 32 KiB of the site prompt is read, without a cut character', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ood-agent-prompt-'));
+  const path = join(dir, 'prompt.md');
+  // A two-byte character straddles the limit.
+  writeFileSync(path, 'a'.repeat(MAX_SITE_PROMPT_BYTES - 1) + 'é' + 'b'.repeat(100));
+  const read = readSitePrompt(path, false);
+  assert.equal(read, 'a'.repeat(MAX_SITE_PROMPT_BYTES - 1));
+  writeFileSync(path, 'c'.repeat(MAX_SITE_PROMPT_BYTES));
+  assert.equal(readSitePrompt(path, false).length, MAX_SITE_PROMPT_BYTES);
 });
 
 test('charts.origin must be an https URL', () => {

@@ -17,6 +17,8 @@ export interface UserMessage {
 }
 
 export interface AssistantMessage {
+  /** Earlier reads named under this answer, because it links out of the portal and they hold instructions or were not checked. */
+  earlierReads?: string[];
   id: string;
   role: 'assistant';
   content: string;
@@ -46,6 +48,8 @@ export interface AssistantMessage {
 export type ReadCheck = ({ instructions: boolean; quote?: string } | { failed: string }) & {
   /** Checked as the turn went, with injection_check all, so the answer warns as well as any card. */
   answer?: true;
+  /** The version of the check that made the result; one without it may have read only part of a long text. */
+  v?: number;
 };
 
 /** How a read past the turn's limit on checks is marked, so it is told apart from a check that failed. */
@@ -58,6 +62,12 @@ export interface ToolMessage {
   content: string;
   /** The call never reached a tool: unknown, malformed, cut off, or refused by the agent. */
   notRun?: true;
+  /** A change's own message, holding the text the tool returned once it ran, which is checked as a read is. */
+  returned?: true;
+  /** The last message when the change's text came back, which places it in its turn. */
+  returnedAfter?: string;
+  /** Set aside from the model's view to fit its context, so it is no longer checked for a card. */
+  setAside?: true;
   /** The result of checking this read for instructions addressed to the assistant. */
   check?: ReadCheck;
   /**
@@ -198,6 +208,10 @@ export interface Turn {
   elapsedMs: number;
   /** Fingerprints of writes the user declined in this turn. */
   declined: string[];
+  /** Check requests made so far in this turn as it went, with injection_check all. */
+  checks?: number;
+  /** Tool calls whose results the model saw whole or in part in some request of this turn. */
+  seen?: string[];
 }
 
 export function newTurn(): Turn {

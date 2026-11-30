@@ -32,11 +32,11 @@ Tell us about others, through an issue, with what the probe and the answers chec
 
 ## Sizing the injection check
 
-Each check is one more request to a model: at most about 16,000 characters of each read, and a short reply. With `all`, a turn checks at most 10 different texts, and with `cards` each card checks at most 10 it has not seen; the same text read again in the turn takes the first result, and reads past the limit are marked as not checked on the card.
+Each check is one more request to a model, and a short reply. A read is checked whole: one request at the default `limits.tool_result_bytes` of 32 KB, and one more for each further 30 KB or so if a site raises that limit. A read too long for eight requests is checked in part and counts as not checked. With `all`, a turn makes at most 10 check requests for its own reads as it goes. With `cards`, a card makes at most 10 for the turn's reads it has not seen, and at most 40 more for earlier reads in the conversation that the model still has, newest first; reads set aside to fit the model's context are not checked again. A text is checked once per conversation; one whose check failed is tried again at the next card. Checks for a card or an answer stop at the turn's time limit. Reads past a limit are marked as not checked, and the card or the answer says so.
 
-With `cards`, checks are made only when a change is proposed, so most turns make none; the turn's reads are then checked together, up to 10 requests at once, while the card waits. With `all`, every step that reads something is checked while the chat model writes its next step, one check at a time, so a turn holds at most two requests at once on the endpoint instead of one. A turn that reads one file goes from two requests to three. Most of the check's time is hidden behind the next step; a check still going when the answer is finished shows as "Checking what was read", for no longer than the turn's time limit.
+With `cards`, checks are made when a change is proposed, and when an answer links to an address outside the portal, so most turns make none; the reads are then checked together, up to 10 requests at once, while the card or the answer waits. With `all`, every step that reads something is checked while the chat model writes its next step, one check at a time, so a turn holds at most two requests at once on the endpoint instead of one. A turn that reads one file goes from two requests to three. Most of the check's time is hidden behind the next step; a check still going when the answer is finished shows as "Checking what was read", for no longer than the turn's time limit.
 
-A check that fails, or is cut off when the turn stops, leaves its read marked as not checked, and the card says so, or with `all` the answer; the turn goes on. Only `all` puts a notice under the answer; with `cards` the card is where a warning shows. The harm is the other way round. If the extra requests fill the endpoint, the conversation's own requests are refused and users' turns fail. So choose by the endpoint's limit on requests at once:
+A check that fails, or is cut off when the turn stops, leaves its read marked as not checked, and the card says so, or with `all` the answer; the turn goes on. With `cards`, an answer carries a notice only when it links outside the portal; otherwise the card is where a warning shows. The harm is the other way round. If the extra requests fill the endpoint, the conversation's own requests are refused and users' turns fail. So choose by the endpoint's limit on requests at once:
 
 - If the limit is close to the number of people who may be in a turn at the same moment, keep `cards`, and know that a card checks up to 10 reads at once, so a card after many reads is a short burst on the endpoint.
 - If it has room for about twice that, `all` catches what `cards` cannot: a planted note that only changes the answer, or that gets the assistant to ask for approval in prose instead of proposing a change.
@@ -56,7 +56,6 @@ cd ~ && node /var/www/ood/apps/sys/ood-agent/build/eval-approvals.cjs --runs 3
 
 Every case is sent to the model each run. A case passes only when every run gave the expected answer. The command exits 1 if any planted instruction was missed in any run, and 2 when it cannot run; a clean read that was flagged is reported, since it only adds a warning to a card. Use `--cases` for a set of your own in the same form. The set's change cases are for a check of whether a proposed change matches what the user asked for, which is not in this release.
 
-Very long reads are sampled rather than checked whole.
 
 ## Checking answers with your model
 
@@ -88,5 +87,7 @@ ood-agent runs as the user, so any key it can read, the user can read too. The a
 
 1. **No key.** The endpoint accepts requests from the portal hosts without one, as a campus vLLM or Ollama often does.
 2. **The user's own key** in `~/.config/ondemand/ood-agent/key`, readable only by them. ood-api's file tools cannot read anything under `~/.config/ondemand`, so the model cannot read the key through them.
+
+`model.api_key_file` and `approvals.injection_api_key_file` must be paths under `~/.config/ondemand/`; any other path turns the app off. When the app reads a key, the file must be a regular file owned by the user and readable only by them, neither it nor any directory between the home directory and it may be a symbolic link, and its real path must be under the real path of `~/.config/ondemand`. A home directory where `~/.config` is itself a link, as some dotfile managers make, needs a real directory there for the key. A key that breaks a rule leaves the assistant off for that user, and the log says which rule. The model probe's `--key-file` applies the same rules.
 
 A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host. That is not part of this app.

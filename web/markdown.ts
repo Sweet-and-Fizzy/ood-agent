@@ -17,6 +17,10 @@ const SANITIZE_CONFIG: Config & { RETURN_DOM_FRAGMENT: true } = {
     'table', 'thead', 'tbody', 'tr', 'th', 'td',
   ],
   ALLOWED_ATTR: ['href', 'title', 'align', 'start'],
+  // The renderer writes no data-* or aria-* attribute; the ones the thread
+  // uses are added after sanitizing, by the code below.
+  ALLOW_DATA_ATTR: false,
+  ALLOW_ARIA_ATTR: false,
   // A path on this site is let through here and checked by portalHref.
   ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto):|\/(?!\/))/i,
   RETURN_DOM_FRAGMENT: true,
@@ -89,6 +93,9 @@ function onPortal(href: string, origin: string): URL | null {
   // An encoded slash, backslash or dot would be decoded by the web server
   // into a different path from the one checked here.
   if (url.origin !== origin || /%(?:2f|5c|2e)|\\/i.test(url.pathname)) return null;
+  // The web server treats a run of slashes as one, so the path is checked
+  // and written in that form.
+  url.pathname = url.pathname.replace(/\/{2,}/g, '/');
   return url;
 }
 
@@ -181,24 +188,76 @@ export function portalHref(href: string, origin: string = window.location.origin
   return `${url.pathname}${url.search}${url.hash}`;
 }
 
-/** The text shown after a link: its host, or the address of a mailto link. */
+/**
+ * A link whose path, query and fragment come to more than this many
+ * characters shows them, shortened, after its host. Most links to
+ * documentation fit, so they show the host alone.
+ */
+export const LINK_PATH_LIMIT = 40;
+/** How much of a long path, query and fragment is shown. */
+const LINK_PATH_SHOWN = 24;
+
+/**
+ * The text shown after a link: its host and a short path, or the address of
+ * a mailto link. A link with a query, a name or password, or a long path
+ * shows the start of its path and says it carries data, so a reader can see
+ * what the link sends before following it.
+ */
 export function linkTarget(href: string): string {
+  let url: URL;
   try {
-    const url = new URL(href);
-    return url.protocol === 'mailto:' ? decodeURIComponent(url.pathname) : url.host;
+    url = new URL(href);
   } catch {
     return '';
   }
+  if (url.protocol === 'mailto:') {
+    let address = url.pathname;
+    try {
+      address = decodeURIComponent(address);
+    } catch {
+      // Shown as written.
+    }
+    return url.search === '' ? address : `${address}, ${t('link_carries_data')}`;
+  }
+  const rest = `${url.pathname === '/' ? '' : url.pathname}${url.search}${url.hash}`;
+  const credentials = url.username !== '' || url.password !== '';
+  if (rest === '' && !credentials) return url.host;
+  // A short path with no query is shown whole, so a reader sees where it goes.
+  if (url.search === '' && !credentials && rest.length <= LINK_PATH_LIMIT) return `${url.host}${rest}`;
+  const chars = [...rest];
+  const shown = chars.length > LINK_PATH_SHOWN ? `${chars.slice(0, LINK_PATH_SHOWN).join('')}…` : rest;
+  return `${url.host}${shown}, ${t('link_carries_data')}`;
+}
+
+/** HTML from the renderer, reduced to the allow list above. */
+export function sanitize(markup: string): DocumentFragment {
+  return purify.sanitize(markup, SANITIZE_CONFIG) as DocumentFragment;
 }
 
 function toFragment(tokens: Token[], links: TokensList['links'], complete: boolean): DocumentFragment {
   const list = Object.assign([...tokens], { links }) as TokensList;
-  const fragment = purify.sanitize(marked.parser(list), SANITIZE_CONFIG) as DocumentFragment;
+  const fragment = sanitize(marked.parser(list));
 
   fragment.querySelectorAll('a').forEach((link) => {
     let href = link.getAttribute('href');
+    // An address that resolves to this portal, however it is written (such as
+    // https:/path), is held to the same rules as a path.
+    let resolved: URL | undefined;
+    try {
+      resolved = href === null ? undefined : new URL(href, location.href);
+    } catch {
+      resolved = undefined;
+    }
+    // The portal's host by any scheme or port, or with a trailing dot, is still the portal.
+    const host = (name: string): string => name.toLowerCase().replace(/\.$/, '');
+    const samePortal = resolved !== undefined && /^https?:$/.test(resolved.protocol) && host(resolved.hostname) === host(location.hostname) && !href!.startsWith('/');
+    if (samePortal) href = `${resolved!.pathname}${resolved!.search}${resolved!.hash}`;
     if (href?.startsWith('/')) {
       href = portalHref(href);
+      if (href === null && samePortal) {
+        link.replaceWith(...Array.from(link.childNodes));
+        return;
+      }
       if (href !== null) {
         link.setAttribute('href', href);
         link.after(el('span', { class: 'link-host' }, [document.createTextNode(`(${t('this_portal')})`)]));

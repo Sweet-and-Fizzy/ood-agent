@@ -110,7 +110,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     ...(options.servers ? { servers: serverSettings } : {}),
     ...settingsOverrides,
     approvals,
-  });
+  }, true); // development: the fake models listen on high loopback ports
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));

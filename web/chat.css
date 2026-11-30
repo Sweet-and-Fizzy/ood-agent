@@ -1278,12 +1278,14 @@ ood-agent-composer {
 }
 
 .read-flag::before,
-.read-unchecked::before {
+.read-unchecked::before,
+.read-when::before {
   content: ' — ';
   font-weight: normal;
 }
 
-.read-unchecked {
+.read-unchecked,
+.read-when {
   color: var(--muted);
 }
 
