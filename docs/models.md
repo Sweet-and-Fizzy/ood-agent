@@ -32,7 +32,7 @@ Tell us about others, through an issue, with what the probe and the answers chec
 
 ## Sizing the injection check
 
-Each check is one more request to a model: at most the first 12,000 and the last 4,000 characters of a read, and a short reply. With `all`, a turn checks at most 10 different texts, and with `cards` each card checks at most 10 it has not seen; the same text read again in the turn takes the first result, and reads past the limit are marked as not checked on the card.
+Each check is one more request to a model: at most about 16,000 characters of each read, and a short reply. With `all`, a turn checks at most 10 different texts, and with `cards` each card checks at most 10 it has not seen; the same text read again in the turn takes the first result, and reads past the limit are marked as not checked on the card.
 
 With `cards`, checks are made only when a change is proposed, so most turns make none; the turn's reads are then checked together, up to 10 requests at once, while the card waits. With `all`, every step that reads something is checked while the chat model writes its next step, one check at a time, so a turn holds at most two requests at once on the endpoint instead of one. A turn that reads one file goes from two requests to three. Most of the check's time is hidden behind the next step; a check still going when the answer is finished shows as "Checking what was read", for no longer than the turn's time limit.
 
