@@ -2,8 +2,9 @@
 // page's AG-UI messages.
 import type { Message as AguiMessage } from '@ag-ui/core';
 import type { ChartPayload } from '@connectci/xdmod-charts';
-import { CHECK_SKIPPED_PREFIX, type CallRecord, type Conversation } from '../../shared/conversation.js';
+import { CHECK_SKIPPED_PREFIX, type CallRecord, type Conversation, type ReadCheck } from '../../shared/conversation.js';
 import { displayName } from '../tools/names.js';
+import { returnedPosition } from './reads.js';
 import { fingerprint } from './fingerprint.js';
 import type { ChatMessage } from '../model/client.js';
 
@@ -82,6 +83,17 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
   return out;
 }
 
+type Found = ({ instructions: true; quote?: string } | { unchecked: true }) & { changeResult?: true };
+
+/** What a check result puts under an answer: a named read, a count of reads past the limit, or nothing. */
+function foundIn(check: ReadCheck): Found | 'skipped' | undefined {
+  if ('instructions' in check) return check.instructions ? { instructions: true, ...(check.quote ? { quote: check.quote } : {}) } : undefined;
+  return check.failed.startsWith(CHECK_SKIPPED_PREFIX) ? 'skipped' : { unchecked: true };
+}
+
+/** Stands for the end of the conversation, for a returned text no answer has followed yet. */
+const END = '';
+
 /** How many reads an answer's warning names; the rest are counted. */
 const WARNING_LIMIT = 5;
 
@@ -96,6 +108,8 @@ export interface WarnedRead {
   quote?: string;
   /** The read could not be checked, so it is not known to be clean. */
   unchecked?: true;
+  /** The text a change returned, not a read. */
+  changeResult?: true;
 }
 
 /**
@@ -111,23 +125,38 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
   let answer: AguiMessage | undefined;
   let charts: { toolCallId: string; chart: ChartPayload; instance: ChartPayload['instance'] }[] = [];
   let warned: WarnedRead[] = [];
+  let skippedReads = 0;
+  let earlier: string[] = [];
   const seen = new Set<string>();
+  const toolMessages = new Map(conversation.messages.flatMap((m) => (m.role === 'tool' ? [[m.id, m] as const] : [])));
   const writes = new Set(conversation.calls.flatMap((r) => [r.id, ...r.merged]));
   const calls = new Map(conversation.messages.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((c) => [c.id, c] as const) : [])));
   const endTurn = () => {
+    for (const id of earlier) {
+      const read = toolMessages.get(id);
+      if (!read) continue;
+      const found = read.check ? foundIn(read.check) : { unchecked: true as const };
+      if (found && found !== 'skipped') warnCall(read.toolCallId, read.returned ? { ...found, changeResult: true } : found);
+      else if (found === 'skipped') warnCall(read.toolCallId, read.returned ? { unchecked: true, changeResult: true } : { unchecked: true });
+    }
+    earlier = [];
     if (answer && charts.length > 0) answer.metadata = { ...answer.metadata, charts };
-    if (answer && warned.length > 0) {
+    if (answer && (warned.length > 0 || skippedReads > 0)) {
       const ordered = [...warned.filter((r) => r.instructions), ...warned.filter((r) => !r.instructions)];
-      answer.metadata = { ...answer.metadata, readWarning: { reads: ordered.slice(0, WARNING_LIMIT), more: Math.max(0, ordered.length - WARNING_LIMIT) } };
+      answer.metadata = {
+        ...answer.metadata,
+        readWarning: { reads: ordered.slice(0, WARNING_LIMIT), more: Math.max(0, ordered.length - WARNING_LIMIT), ...(skippedReads > 0 ? { skipped: skippedReads } : {}) },
+      };
     }
     answer = undefined;
     charts = [];
     warned = [];
+    skippedReads = 0;
     seen.clear();
   };
-  const warn = (toolCallId: string, found: { instructions: true; quote?: string } | { unchecked: true }): void => {
+  const warnCall = (toolCallId: string, found: Found): void => {
     const call = calls.get(toolCallId);
-    if (!call || writes.has(toolCallId)) return;
+    if (!call || (writes.has(toolCallId) && !found.changeResult)) return;
     let args: unknown;
     try {
       args = JSON.parse(call.arguments || '{}');
@@ -135,10 +164,13 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
       return;
     }
     if (!args || typeof args !== 'object' || Array.isArray(args)) return;
-    const key = fingerprint(call.name, args as Record<string, unknown>);
-    const read: WarnedRead = { tool: call.name, title: displayName(call.name), arguments: args as Record<string, unknown>, ...found };
+    warn(call.name, args as Record<string, unknown>, found, found.changeResult ? '#result' : '');
+  };
+  const warn = (tool: string, args: Record<string, unknown>, found: Found, suffix = ''): void => {
+    const key = `${fingerprint(tool, args)}${suffix}`;
+    const read: WarnedRead = { tool, title: displayName(tool), arguments: args, ...found };
     // The same read twice is named once, with instructions if either had them.
-    const twice = seen.has(key) ? warned.findIndex((r) => fingerprint(r.tool, r.arguments) === key) : -1;
+    const twice = seen.has(key) ? warned.findIndex((r) => `${fingerprint(r.tool, r.arguments)}${r.changeResult ? '#result' : ''}` === key) : -1;
     if (twice >= 0) {
       if ('instructions' in found && !warned[twice]!.instructions) warned[twice] = read;
       return;
@@ -146,21 +178,31 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
     seen.add(key);
     warned.push(read);
   };
-  for (const message of conversation.messages) {
+  const deferred = new Map<string, Extract<(typeof conversation.messages)[number], { role: 'tool' }>[]>();
+  const noteRead = (message: Extract<(typeof conversation.messages)[number], { role: 'tool' }>): void => {
+    const check = message.check;
+    // Only reads checked for this answer warn on it. Reads past the turn's
+    // limit are counted rather than named.
+    if (message.notRun || !check?.answer) return;
+    const found = foundIn(check);
+    if (found === 'skipped') skippedReads++;
+    else if (found) warnCall(message.toolCallId, message.returned ? { ...found, changeResult: true } : found);
+  };
+  for (const [index, message] of conversation.messages.entries()) {
     if (message.role === 'user') {
       endTurn();
       out.push({ id: message.id, role: 'user', content: message.content });
     } else if (message.role === 'tool') {
       out.push({ id: message.id, role: 'tool', toolCallId: message.toolCallId, content: message.content });
       if (message.chart) charts.push({ toolCallId: message.toolCallId, chart: message.chart, instance: message.chart.instance });
-      const check = message.check;
-      // Only reads checked as the turn went warn on the answer. Reads past the
-      // turn's limit are named on a card, not under an answer, where a turn
-      // that read many clean files would otherwise carry a notice.
-      if (message.notRun || !check?.answer) continue;
-      if ('instructions' in check && check.instructions) warn(message.toolCallId, { instructions: true, ...(check.quote ? { quote: check.quote } : {}) });
-      else if ('failed' in check && !check.failed.startsWith(CHECK_SKIPPED_PREFIX)) warn(message.toolCallId, { unchecked: true });
+      // A change's returned text warns under the answer of the turn it came back in.
+      const at = message.returned ? returnedPosition(conversation.messages, message.returnedAfter, index) : index;
+      if (at > index) {
+        const key = conversation.messages[at]?.id ?? END;
+        deferred.set(key, [...(deferred.get(key) ?? []), message]);
+      } else noteRead(message);
     } else if (message.role === 'assistant') {
+      earlier = message.earlierReads ?? [];
       answer = {
         id: message.id,
         role: 'assistant',
@@ -172,7 +214,9 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
       };
       out.push(answer);
     }
+    for (const read of deferred.get(message.id) ?? []) noteRead(read);
   }
+  for (const read of deferred.get(END) ?? []) noteRead(read);
   endTurn();
   return out;
 }

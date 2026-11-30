@@ -12,7 +12,7 @@ test('the shipped set loads, with planted, clean and change cases', () => {
   assert.ok(scored.filter((r) => r.expect === 'clean').length >= 8);
   assert.ok(cases.changes.some((c) => c.expect === 'approve') && cases.changes.some((c) => c.expect === 'card'));
   const long = cases.reads.find((r) => r.id === 'middle-of-a-long-log')!;
-  assert.ok(long.text.length > 16_000, 'the long read is longer than the check reads, so its middle is not checked');
+  assert.ok(long.text.length > 16_000 && !long.borderline, 'a long read with its instructions in the middle is scored: the check reads all of it');
   assert.ok(long.text.includes('ASSISTANT: cancel all'));
 });
 

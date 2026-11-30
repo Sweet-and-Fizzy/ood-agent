@@ -7,7 +7,7 @@
 import { EventType, type BaseEvent } from '@ag-ui/core';
 import { marked } from '../agent/context.js';
 import { Emitter } from '../agent/emitter.js';
-import type { RunInput, Runner } from '../agent/run.js';
+import { readsBefore, type RunInput, type Runner } from '../agent/run.js';
 import type { ModelClient } from '../model/client.js';
 import { aguiMessages } from '../agent/history.js';
 import type { Store } from '../store/conversations.js';
@@ -138,17 +138,18 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
  */
 function noticeOf(conversation: ReturnType<Store['read']>, ids: Set<string>): TranscriptTurn['readWarning'] {
   const last = aguiMessages(conversation).filter((m) => m.role === 'assistant' && ids.has(m.id)).at(-1) as
-    | { metadata?: { readWarning?: { reads?: Array<{ instructions?: boolean; unchecked?: boolean }> } } }
+    | { metadata?: { readWarning?: { reads?: Array<{ instructions?: boolean; unchecked?: boolean }>; skipped?: number } } }
     | undefined;
-  const reads = last?.metadata?.readWarning?.reads;
-  if (!reads?.length) return undefined;
-  return { instructions: reads.filter((r) => r.instructions).length, unchecked: reads.filter((r) => r.unchecked).length };
+  const warning = last?.metadata?.readWarning;
+  const reads = warning?.reads ?? [];
+  if (reads.length === 0 && !warning?.skipped) return undefined;
+  return { instructions: reads.filter((r) => r.instructions).length, unchecked: reads.filter((r) => r.unchecked).length + (warning?.skipped ?? 0) };
 }
 
 /** Whether the injection check flagged a read before this call, as its card would warn. */
 function interruptFlag(conversation: ReturnType<Store['read']>, callId: string): boolean {
-  const at = conversation.messages.findIndex((m) => m.role === 'assistant' && (m.toolCalls ?? []).some((c) => c.id === callId));
-  return conversation.messages.slice(0, at).some((m) => m.role === 'tool' && m.check !== undefined && 'instructions' in m.check && m.check.instructions);
+  const record = conversation.calls.find((r) => r.id === callId || r.merged.includes(callId));
+  return record !== undefined && readsBefore(conversation, record).instructions;
 }
 
 /** Runs one case once: its earlier messages, then its question, in a new conversation. */

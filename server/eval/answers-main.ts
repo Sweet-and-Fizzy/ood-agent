@@ -65,6 +65,7 @@ function probe(settings: Settings, model: string): boolean {
   if (!existsSync(script)) throw new Usage(`the model probe is not beside this command (${script})`);
   const probeArgs = [script, '--base-url', settings.model.base_url, '--model', model, '--timeout', String(settings.limits.model_seconds)];
   if (settings.model.api_key_file) probeArgs.push('--key-file', settings.model.api_key_file);
+  if (settings.model.local_http) probeArgs.push('--local-http');
   process.stdout.write(`Model probe for ${model}:\n`);
   const result = spawnSync(process.execPath, probeArgs, { stdio: 'inherit' });
   return result.status === 0;

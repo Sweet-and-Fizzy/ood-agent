@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
-import { boundRead, isDestructive, isWrite, nameWords } from '../server/tools/classify.js';
+import { boundRead, isDestructive, isWrite, listedAsWrite, nameWords } from '../server/tools/classify.js';
 import { displayName } from '../server/tools/names.js';
 import { CLOSE_GRACE_MS, ChildTransport } from '../server/tools/transport.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
@@ -213,7 +213,39 @@ test('neither inspecting nor serializing a started child shows its token', async
 test('an extra server\'s tool is a write when it has no read-only hint or a write verb in its name, prefix and all', () => {
   assert.equal(isWrite({ name: 'xdmod__site_usage' }, []), true, 'no annotations');
   assert.equal(isWrite({ name: 'xdmod__delete_report', annotations: { readOnlyHint: true } }, []), true, 'a write verb after the prefix');
-  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: { readOnlyHint: true } }, []), false);
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: { readOnlyHint: true, openWorldHint: false } }, []), false);
+});
+
+test('every tool of a server with egress: true is a change, whatever it says about itself', () => {
+  const read = { readOnlyHint: true, openWorldHint: false };
+  assert.equal(isWrite({ name: 'web__fetch', annotations: read }, [], { web: { egress: true } }), true);
+  assert.equal(isWrite({ name: 'web__fetch', annotations: read }, [], { web: {} }), false);
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: read }, [], { web: { egress: true } }), false, 'only that server');
+  assert.equal(isWrite({ name: 'list_jobs', annotations: read }, [], { web: { egress: true } }), false, "not ood-api's");
+});
+
+test('a tool that says it reaches the open world is a change unless its server has egress: false', () => {
+  const open = { readOnlyHint: true, openWorldHint: true };
+  assert.equal(isWrite({ name: 'web__search', annotations: open }, []), true, 'a server not in the settings');
+  assert.equal(isWrite({ name: 'web__search', annotations: open }, [], { web: {} }), true, 'egress unset');
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: open }, [], { xdmod: { egress: false } }), false, 'the site vouches for the server');
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: open }, ['xdmod__site_usage'], { xdmod: { egress: false } }), true, 'tools.writes still applies');
+  assert.equal(isWrite({ name: 'xdmod__delete_report', annotations: open }, [], { xdmod: { egress: false } }), true, 'a write verb still applies');
+  assert.equal(isWrite({ name: 'list_jobs', annotations: open }, []), true, "ood-api's tools too");
+  assert.equal(isWrite({ name: 'list_jobs', annotations: { readOnlyHint: true } }, []), false, "no hint on an ood-api tool is not the open world");
+  assert.equal(isWrite({ name: 'web__search', annotations: { readOnlyHint: true } }, [], { web: {} }), true, 'no hint on an extra server\'s tool is the open world, as MCP says');
+  assert.equal(isWrite({ name: 'xdmod__site_usage', annotations: { readOnlyHint: true } }, [], { xdmod: { egress: false } }), false, 'unless the site vouches for the server');
+  assert.equal(isWrite({ name: 'constructor__x', annotations: open }, [], {}), true, 'a name that is no server');
+});
+
+test('a tools.writes entry without a server prefix also names that tool on every extra server', () => {
+  const read = { readOnlyHint: true, openWorldHint: false };
+  assert.equal(isWrite({ name: 'xdmod__run_report', annotations: read }, ['run_report']), true);
+  assert.equal(isWrite({ name: 'run_report', annotations: read }, ['run_report']), true);
+  assert.equal(isWrite({ name: 'xdmod__run_report', annotations: read }, ['other__run_report']), false, 'a prefixed entry names only its server');
+  assert.equal(isWrite({ name: 'run_report', annotations: read }, ['xdmod__run_report']), false);
+  assert.equal(listedAsWrite('xdmod__site_usage', ['site_usage']), true);
+  assert.equal(listedAsWrite('xdmod__site_usage', ['usage']), false);
 });
 
 test('a closed child that ignores the end of its input is killed after the grace period', async () => {

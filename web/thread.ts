@@ -622,7 +622,11 @@ export class AgentThread extends LitElement {
           ${meta.destructive !== false ? html`<p class="approval-warning" data-warning="destructive">${icon('alert')}<span>${t('approval_destructive')}</span></p>` : nothing}
           ${meta.mayHaveRun ? html`<p class="approval-warning" data-warning="may-have-run">${icon('alert')}<span>${t('approval_may_have_run')}</span></p>` : nothing}
           ${meta.declinedBefore ? html`<p class="approval-warning" data-warning="declined-before">${icon('alert')}<span>${t('approval_declined_before')}</span></p>` : nothing}
-          ${meta.instructions || meta.after?.some((read) => read.instructions) ? html`<p class="approval-warning" data-warning="instructions">${icon('alert')}<span>${t('approval_instructions')}</span></p>` : nothing}
+          ${meta.instructions || meta.after?.some((read) => read.instructions)
+            ? html`<p class="approval-warning" data-warning="instructions">${icon('alert')}<span>${t('approval_instructions')}</span></p>`
+            : meta.unchecked || meta.after?.some((read) => read.checkFailed)
+              ? html`<p class="approval-warning" data-warning="unchecked">${icon('alert')}<span>${t('approval_unchecked')}</span></p>`
+              : nothing}
           ${meta.after?.length ? html`
             <div class="approval-context">
               <p>${t('approval_after')}</p>
@@ -632,6 +636,8 @@ export class AgentThread extends LitElement {
                   ${read.instructions ? html`<span class="read-flag">${t('approval_read_instructions')}</span>` : nothing}
                   ${read.instructions && read.quote ? html`<blockquote class="read-quote">${revealedParts(read.quote)}</blockquote>` : nothing}
                   ${read.checkFailed ? html`<span class="read-unchecked">${t('approval_read_unchecked')}</span>` : nothing}
+                  ${read.changeResult ? html`<span class="read-when">${t('approval_read_result')}</span>` : nothing}
+                  ${read.earlier ? html`<span class="read-when">${t('approval_read_earlier')}</span>` : nothing}
                 </li>`)}
                 ${meta.afterMore ? html`<li class="read-more">${t('approval_after_more', { count: meta.afterMore })}</li>` : nothing}
               </ul>
@@ -639,7 +645,7 @@ export class AgentThread extends LitElement {
         </div>
         <dl class="fields">
           <dt>${t('approval_tool')}</dt><dd><code>${meta.tool ?? ''}</code></dd>
-          ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${key}</dt><dd>${revealed(value)}</dd>`)}
+          ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${revealedParts(key)}</dt><dd>${revealed(value)}</dd>`)}
         </dl>
         <p class="approval-hint">${t('approval_nothing_yet')}${expires ? html` ${t('approval_expires', { time: expires })}.` : nothing}</p>
         ${decided === undefined ? html`
@@ -660,18 +666,22 @@ export class AgentThread extends LitElement {
    */
   private readWarning(warning: ReadWarning) {
     const instructions = warning.reads.some((read) => read.instructions);
+    const kind = instructions ? 'instructions' : warning.reads.length > 0 ? 'unchecked' : 'skipped';
+    const text = { instructions: 'answer_instructions', unchecked: 'answer_unchecked', skipped: 'answer_skipped' } as const;
     return html`
       <div class="answer-warning" role="note">
-        <p class="approval-warning" data-warning=${instructions ? 'instructions' : 'unchecked'}>${icon('alert')}<span>${t(instructions ? 'answer_instructions' : 'answer_unchecked')}</span></p>
-        <ul>
+        <p class="approval-warning" data-warning=${kind}>${icon('alert')}<span>${t(text[kind])}</span></p>
+        ${warning.reads.length === 0 ? nothing : html`<ul>
           ${warning.reads.map((read) => html`<li ?data-instructions=${read.instructions === true}>
             <span class="read-title">${revealedParts(read.title)}</span> <code>${revealedParts(readSummary(read.arguments))}</code>
             ${read.instructions ? html`<span class="read-flag">${t('approval_read_instructions')}</span>` : nothing}
             ${read.unchecked ? html`<span class="read-unchecked">${t('approval_read_unchecked')}</span>` : nothing}
             ${read.quote ? html`<blockquote class="read-quote">${revealedParts(read.quote)}</blockquote>` : nothing}
+            ${read.changeResult ? html`<span class="read-when">${t('approval_read_result')}</span>` : nothing}
           </li>`)}
           ${warning.more ? html`<li class="read-more">${t('approval_after_more', { count: warning.more })}</li>` : nothing}
-        </ul>
+          ${warning.skipped ? html`<li class="read-more">${t('answer_skipped_more', { count: warning.skipped })}</li>` : nothing}
+        </ul>`}
       </div>`;
   }
 

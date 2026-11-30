@@ -4,13 +4,13 @@
 // that uses a tool's result, how reasoning text arrives, and a response cut
 // off at its length limit.
 //
-//   node scripts/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b [--key-file ~/key]
+//   node scripts/probe-model.mjs --base-url https://llm.example.edu/v1 --model qwen3-32b [--key-file ~/.config/ondemand/ood-agent/key] [--local-http]
 //
 // Exits 0 when every check passes and 1 when any fails.
 import OpenAI from 'openai';
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, relative, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const { values } = parseArgs({
@@ -18,14 +18,17 @@ const { values } = parseArgs({
     'base-url': { type: 'string' },
     model: { type: 'string' },
     'key-file': { type: 'string' },
+    'local-http': { type: 'boolean', default: false },
     timeout: { type: 'string', default: '120' },
   },
 });
 if (!values['base-url'] || !values.model) {
-  console.error('usage: probe-model.mjs --base-url URL --model NAME [--key-file PATH] [--timeout SECONDS]');
+  console.error('usage: probe-model.mjs --base-url URL --model NAME [--key-file PATH] [--local-http] [--timeout SECONDS]');
   process.exit(2);
 }
-// The same rule as the app's settings: https, or plain http only to this host.
+// The same rule as the app's settings: https, or plain http only to this
+// host on a port below 1024, or on any port with --local-http (the settings'
+// model.local_http) or OOD_AGENT_ENV=development.
 let endpoint;
 try {
   endpoint = new URL(values['base-url']);
@@ -34,8 +37,10 @@ try {
   process.exit(2);
 }
 const local = endpoint.hostname === 'localhost' || endpoint.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(endpoint.hostname);
-if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local)) {
-  console.error('--base-url must be an https address, or http to this host (localhost, 127.x.x.x or [::1]), as the app requires');
+const port = endpoint.port === '' ? 80 : Number(endpoint.port);
+const lowPort = port < 1024 || values['local-http'] || process.env.OOD_AGENT_ENV === 'development';
+if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local && lowPort)) {
+  console.error('--base-url must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or on any port with --local-http, as the app requires');
   process.exit(2);
 }
 const timeoutSeconds = Number(values.timeout);
@@ -44,16 +49,36 @@ if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
   process.exit(2);
 }
 
-/** Reads the key as the app does, refusing the files the app refuses. */
+/**
+ * Reads the key as the app does, refusing the files the app refuses: one
+ * outside ~/.config/ondemand, one reached through a symbolic link below the
+ * home directory, and one that is not a private file of the user's.
+ */
 function readKey(given) {
   const home = homedir();
+  const base = join(home, '.config', 'ondemand');
   const path = resolve(given.replace(/^~(?=\/)/, home));
-  const inside = relative(home, path);
-  if (inside.startsWith('..') || isAbsolute(inside)) throw new Error('the key must be in your home directory, as the app requires');
-  const info = statSync(path);
-  if ((info.mode & 0o077) !== 0) throw new Error(`the app would refuse the key: run chmod 600 ${path}`);
-  if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('the app would refuse the key: it must be owned by you');
-  return readFileSync(path, 'utf8').trim();
+  const within = (file, dir) => {
+    const inside = relative(dir, file);
+    return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside);
+  };
+  if (!within(path, base)) throw new Error('the key must be under ~/.config/ondemand, as the app requires');
+  let step = home;
+  for (const part of relative(home, path).split(sep)) {
+    step = join(step, part);
+    if (lstatSync(step).isSymbolicLink()) throw new Error('the app would refuse the key: it and the directories above it, up to your home directory, must not be symbolic links');
+  }
+  if (!within(realpathSync(path), realpathSync(base))) throw new Error('the key must be under ~/.config/ondemand, as the app requires');
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile()) throw new Error('the app would refuse the key: it must be a file');
+    if ((info.mode & 0o077) !== 0) throw new Error(`the app would refuse the key: run chmod 600 ${path}`);
+    if (typeof process.getuid === 'function' && info.uid !== process.getuid()) throw new Error('the app would refuse the key: it must be owned by you');
+    return readFileSync(fd, 'utf8').trim();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 let apiKey;

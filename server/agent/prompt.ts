@@ -1,7 +1,6 @@
 // The system prompt: the agent's own, then the site's, if it has one.
-import { readFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
-import type { Settings } from '../settings.js';
+import { readSitePrompt, type Settings } from '../settings.js';
 
 const AGENT_PROMPT = `You are an assistant inside Open OnDemand, the web portal for a research computing site. You help one signed-in user with their jobs and files on this site, using the tools you are given.
 
@@ -93,9 +92,10 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   }
   if (settings.prompt.file) {
     try {
-      parts.push(readFileSync(settings.prompt.file, 'utf8').trim());
+      parts.push(readSitePrompt(settings.prompt.file));
     } catch (error) {
-      process.stderr.write(`ood-agent: the site prompt ${settings.prompt.file} cannot be read (${(error as NodeJS.ErrnoException).code})\n`);
+      const failure = error as NodeJS.ErrnoException;
+      process.stderr.write(`ood-agent: the site prompt ${settings.prompt.file} cannot be read (${failure.code ?? failure.message})\n`);
     }
   }
   return parts.join('\n\n');

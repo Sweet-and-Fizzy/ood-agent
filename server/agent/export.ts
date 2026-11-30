@@ -1,6 +1,7 @@
 // A conversation as a Markdown file the user can keep: what was asked, what
 // was answered, and each tool the assistant used, with its arguments and
 // result, and for a change, what became of it.
+import { WAITING } from './history.js';
 import type { CallRecord, Conversation } from '../../shared/conversation.js';
 import { displayName } from '../tools/names.js';
 
@@ -78,7 +79,9 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
       out.push('', `### Tool: ${displayName(call.name)} (\`${call.name}\`)`);
       if (record) out.push('', `Change, ${OUTCOMES[record.state]}.`);
       out.push('', 'Arguments:', '', fenced(pretty(call.arguments), 'json'));
-      const result = results.get(call.id) ?? record?.outcome;
+      // A change's own message says it is waiting until it runs; the outcome is what to show for one that never returned text.
+      const stored = results.get(call.id);
+      const result = stored !== undefined && !(record && stored === WAITING) ? stored : (record?.outcome ?? stored);
       if (result !== undefined) out.push('', 'Result:', '', fenced(result));
     }
   }
