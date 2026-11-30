@@ -1,0 +1,43 @@
+version: 2
+
+updates:
+  - package-ecosystem: npm
+    directory: "/"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    # Grouped so a week's updates arrive as one or two PRs rather than one per
+    # package. Majors are left out of the groups and come as their own PRs, so
+    # one breaking release does not hold back the rest. Security fixes come
+    # through on their own so they are never buried in a routine batch.
+    groups:
+      security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      dev-dependencies:
+        applies-to: version-updates
+        dependency-type: development
+        patterns:
+          - "*"
+        update-types: [minor, patch]
+      runtime-dependencies:
+        applies-to: version-updates
+        dependency-type: production
+        patterns:
+          - "*"
+        update-types: [minor, patch]
+    # The types follow the oldest Node the app supports (engines: >=22), so a
+    # newer major would type APIs that Node 22 does not have.
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns:
+          - "*"
