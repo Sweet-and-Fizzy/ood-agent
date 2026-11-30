@@ -1,0 +1,21 @@
+title: "Open OnDemand Assistant"
+description: >-
+  A chat assistant inside Open OnDemand that answers questions about a
+  user's jobs and files through ood-api's tools, running as
+  the signed-in user against a model endpoint the site chooses. Any change
+  it proposes, such as cancelling a job or writing a file, runs only after
+  the user approves it.
+
+software: "Open OnDemand Assistant"
+app_type: "companion_app"
+
+implementation_tags:
+  - "Passenger"
+  - "MCP"
+
+maintainer:
+  name: "Sweet & Fizzy Digital"
+  support_url: "https://github.com/Sweet-and-Fizzy/ood-agent/issues"
+
+website: "https://github.com/Sweet-and-Fizzy/ood-agent"
+docs: "https://github.com/Sweet-and-Fizzy/ood-agent/blob/main/README.md"

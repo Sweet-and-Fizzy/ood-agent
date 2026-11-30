@@ -1,5 +1,6 @@
 ---
 name: Assistant
+role: passenger_app
 category: Jobs
 description: |-
   Ask about your jobs and files. Any change it proposes, such as cancelling

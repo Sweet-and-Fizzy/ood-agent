@@ -7,7 +7,7 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can als
 ## Requirements
 
 - Open OnDemand with Node 22 in the per-user server.
-- An ood-api release that includes `bin/mcp-stdio`, installed as a system app.
+- ood-api v0.6.0 or later, installed as a system app. Its `bin/mcp-stdio` helper is how the assistant reaches it.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway.
 - For XDMoD, optionally, xdmod-mcp 0.1 or later; see [More tool servers](#more-tool-servers).
 
@@ -20,7 +20,7 @@ The app appears at `/pun/sys/ood-agent/` as a full-page chat, and a site can als
    git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
    ```
 
-   Each release also has an archive of the same files on its GitHub release page. To upgrade, run `git fetch --tags && git checkout v0.2.0` in that directory. A branch such as `main` holds no built files and will not run.
+   Each release also has an archive of the same files on its GitHub release page. To upgrade to a later release, such as v0.1.1, run `git fetch --tags && git checkout v0.1.1` in that directory. A branch such as `main` holds no built files and will not run.
 3. Write `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. See [Settings](#settings).
 4. Make the decision in [Before turning it on](#before-turning-it-on), then set `enabled: true`.
 
