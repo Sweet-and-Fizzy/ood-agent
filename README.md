@@ -62,7 +62,7 @@ model:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | off | Must be `true` for the app to run |
-| `model.base_url` | | The chat completions endpoint, ending before `/chat/completions` |
+| `model.base_url` | | The chat completions endpoint, ending before `/chat/completions`. It must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on the portal host |
 | `model.name` | | The model name sent with each request |
 | `model.api_key_file` | none | A key file in the user's home, such as `~/.config/ondemand/ood-agent/key`; see [The model key](#the-model-key) |
 | `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
@@ -91,7 +91,7 @@ model:
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `approvals.injection_check` | `cards` | Which reads are checked for instructions addressed to the assistant. `cards`: before a change is shown for approval, the turn's reads are checked and the card warns. `all`: every read is checked as the turn goes, and an answer shaped by such a read also says so, including one that asks for approval in prose. `off`: none. See [Sizing the injection check](#sizing-the-injection-check) |
 | `approvals.injection_model` | the chat model | The model that does the check. Required with `injection_base_url` |
-| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity |
+| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity. https, or http to the portal host, as for `model.base_url` |
 | `approvals.injection_api_key_file` | none | The key for `injection_base_url`, under the same rules as `model.api_key_file`. The chat model's key is never sent to the check's endpoint |
 | `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
 | `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box, as in the ACCESS assistant; `""` for none |
