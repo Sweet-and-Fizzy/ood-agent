@@ -2,7 +2,7 @@
 
 An assistant for Open OnDemand. People ask it about their jobs, files, software, storage and projects in plain language, from a panel on every Dashboard page or a full-page chat. It looks the answer up with the same tools the portal already gives them, and it changes nothing until they approve the change on a card.
 
-https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
+https://github.com/user-attachments/assets/ce95d900-0d18-4fa2-81f9-53af0aaffac9
 
 It is for anyone who uses the portal: a researcher who wants to know why last night's job failed without reading scheduler output, someone new to the cluster who does not know which partition to use, and an experienced user who would rather ask than dig through `sacct`. The site chooses the model, runs it where it likes, and decides which changes the assistant may offer.
 
@@ -31,7 +31,7 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 
 **XDMoD in the assistant (1:34).** Site-wide usage without signing in, then, after connecting an XDMoD token, the user's own core-hours, a failed job's record and its performance data, with charts.
 
-https://github.com/user-attachments/assets/ce95d900-0d18-4fa2-81f9-53af0aaffac9
+https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
 ## How it works
 
