@@ -105,6 +105,8 @@ The assistant can also sit in the corner of each Dashboard page, as a button tha
      - ood-agent.js
    ```
 
+![The assistant's panel open on a Dashboard page](images/dashboard-panel.jpg)
+
 The button appears only when the assistant is on and its settings load. It takes the Dashboard's Bootstrap primary colour and font unless `ui.theme` sets its own. If you installed the app under another name than `ood-agent`, change the path in the copied file.
 
 ## 7. Check it works
