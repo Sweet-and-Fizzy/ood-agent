@@ -1,0 +1,21 @@
+title: "OOD Assistant"
+description: >-
+  An assistant for Open OnDemand. Users ask about their jobs, files,
+  software, storage and projects in plain language, from a panel on every
+  Dashboard page or a full-page chat, through a model the site chooses. It
+  uses ood-api's tools as the user and changes nothing until the user
+  approves the change on a card.
+
+software: "AI Assistant"
+app_type: "companion_app"
+
+implementation_tags:
+  - "Passenger"
+  - "MCP"
+
+maintainer:
+  name: "Sweet & Fizzy Digital"
+  support_url: "https://github.com/Sweet-and-Fizzy/ood-agent/issues"
+
+website: "https://github.com/Sweet-and-Fizzy/ood-agent"
+docs: "https://github.com/Sweet-and-Fizzy/ood-agent/blob/main/README.md"

@@ -83,7 +83,7 @@ test('the shipped battery loads: about 120 questions, split about in half, every
 test('no fixing script reads the holdout files: nothing in the repository names them but the case files, the docs and this test', () => {
   const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: ROOT, encoding: 'utf8' }).split('\n').filter(Boolean);
   // The case files themselves are data, and their headers explain the split.
-  const allowed = new Set(['README.md', 'CHANGELOG.md', 'test/battery.test.ts']);
+  const allowed = new Set(['README.md', 'docs/models.md', 'CHANGELOG.md', 'test/battery.test.ts']);
   // The seed names the injection check's second set once, to write its texts; nothing else there may.
   const seed = readFileSync(join(ROOT, 'server/eval/planted.ts'), 'utf8');
   assert.equal(seed.match(/holdout/gi)?.length, 1, 'the seed names the second set once');

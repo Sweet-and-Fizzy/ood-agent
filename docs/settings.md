@@ -1,0 +1,88 @@
+# Settings
+
+The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting the app does not understand turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. Users get a change the next time their per-user server starts, or after "Restart Web Server".
+
+```yaml
+enabled: true
+model:
+  base_url: https://llm.example.edu/v1
+  name: qwen3-32b
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | off | Must be `true` for the app to run |
+| `model.base_url` | | The chat completions endpoint, ending before `/chat/completions` |
+| `model.name` | | The model name sent with each request |
+| `model.api_key_file` | none | A key file in the user's home, such as `~/.config/ondemand/ood-agent/key`; see [The model key](models.md#the-model-key) |
+| `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
+| `tools.writes` | `[]` | Tool names to treat as changes, needing approval, whatever the tool says about itself |
+| `servers.<name>.command` | none | Adds a tool server, such as xdmod-mcp. The name is lowercase letters and digits, at most 16, and not `ood`; its tools are offered as `<name>__<tool>`. The command is an absolute path |
+| `servers.<name>.args` | `[]` | Arguments passed to the command |
+| `servers.<name>.env` | `[]` | Names of environment variables passed through to the server, each matching `^[A-Z_][A-Z0-9_]*$` and not starting with `OOD_API_` |
+| `servers.<name>.display` | | The name shown to users, such as `XDMoD` |
+| `servers.<name>.charts.origin` | none | The site's XDMoD address, as `https://`. Charts from a server without it are ignored; see [Charts](tool-servers.md#charts) |
+| `servers.<name>.connect.kind` | none | Lets users connect an account to this server; only `xdmod` is supported, and only one server may set `connect` |
+| `servers.<name>.connect.check_args` | | Arguments that check a token, as a non-empty list; required with `connect` |
+| `servers.<name>.connect.url` | | The site's XDMoD address, which the page links to for getting a token, as `https://`; required with `connect` |
+| `limits.model_seconds` | `120` | One model response |
+| `limits.read_seconds` | `60` | One read; a slower read is stopped |
+| `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |
+| `limits.turn_seconds` | `600` | One turn, from the user's message to the answer; time spent waiting on a card does not count |
+| `limits.steps_per_turn` | `12` | Model responses in one turn. It stops a model that goes round in circles; finding why a job failed, fixing it and resubmitting takes 8 to 12 |
+| `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; a question past that is refused, and the user is asked to send it again when one ends |
+| `limits.tool_result_bytes` | `32768` | A longer tool result is cut to this size, in what the model sees and in the stored conversation, the page, the export and the injection check |
+| `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
+| `context.window_tokens` | `131072` | The model's context size, in tokens |
+| `context.reply_tokens` | a quarter of `window_tokens`, at most `8192` | Room kept for the reply. When set, it is also sent as each request's `max_tokens`; left unset, the model endpoint's own limit applies |
+| `context.clear_after_tokens` | about 34% of `window_tokens` (`45000`) | Past this size, results of reads from earlier turns are set aside, oldest first |
+| `context.keep_results` | `4` | The most recent read results, which are not set aside when the conversation passes `clear_after_tokens`. They can still be cut when one step's reads exceed `step_tokens`, or when the request would not fit otherwise |
+| `context.step_tokens` | about 53% of `window_tokens` (`70000`) | Shared by the reads the model asks for at once; when they come to more, the longest are cut to their share |
+| `context.bytes_per_token` | `3` | UTF-8 bytes counted as one token when estimating a request's size; a number of at least 1, such as `2.5` |
+| `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
+| `approvals.injection_check` | `cards` | Which reads are checked for instructions addressed to the assistant. `cards`: before a change is shown for approval, the turn's reads are checked and the card warns. `all`: every read is checked as the turn goes, and an answer shaped by such a read also says so, including one that asks for approval in prose. `off`: none. See [Sizing the injection check](models.md#sizing-the-injection-check) |
+| `approvals.injection_model` | the chat model | The model that does the check. Required with `injection_base_url` |
+| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity |
+| `approvals.injection_api_key_file` | none | The key for `injection_base_url`, under the same rules as `model.api_key_file`. The chat model's key is never sent to the check's endpoint |
+| `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
+| `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box; `""` for none |
+| `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
+| `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
+| `prompt.file` | none | A file with the site's own instructions for the model, added after the app's and after the site's policies (see below). Use it for what only this assistant needs; policies every assistant should follow belong in `agents.d` |
+| `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
+
+`limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
+
+## Long conversations
+
+Long conversations are fitted to the model's context on every request. Set `context.window_tokens` to the context size of the model behind `model.base_url`, such as `32768` for a smaller self-hosted model; `reply_tokens`, `clear_after_tokens` and `step_tokens` scale with it unless they are set. Read results take most of the room, so they are what is made smaller: a set-aside result is replaced by a line naming the call and saying the assistant can run it again, a cut one keeps its start and end, and a result from an earlier turn that is kept is marked as possibly out of date. Nothing is summarised. This fitting changes only the model's view: the conversation the user sees and exports, and the check for instructions in what was read, keep every result as it was stored, at most `limits.tool_result_bytes` long. Sizes are estimated from UTF-8 bytes. When the endpoint reports the prompt size, that corrects later estimates for the conversation while the per-user server runs. A request the endpoint refuses as too long is built again once with a higher estimate, and the endpoint's message is written to the per-user server log. A conversation that cannot fit even then stops with a message saying so, and the user starts a new one. A message from the user that is too long by itself is answered as such. If the site's prompt and the tools alone cannot fit, the answer says so and the log records the size, since only the settings can fix that.
+
+A turn carries on when the page that started it is closed or left, and the next page that opens the conversation shows it finishing, with Stop available there too. Stop, these limits, or switching away from or deleting the conversation in the page that started the turn end it early.
+
+With no page open, Passenger stops the app a few minutes after the last request, and Restart Web Server stops it at once. A turn still running then is cut off: it keeps what it had written, marked as cut off, and a turn that had written nothing says so in place of its answer.
+
+Each running turn calls the model and holds one tool helper, about 50 MB, on the portal host. `limits.turns_running` bounds that for each user. Each user's app is a separate process, so a limit across all users, or a budget, belongs at the model endpoint, such as per-user rate limits on a gateway.
+
+## Conversations
+
+Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Free-text feedback on a not-helpful rating is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
+
+Conversations are kept in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
+
+## The tools' restrictions
+
+The tools' restrictions come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
+
+## The site's policies
+
+ood-api serves the Markdown files in `/etc/ood/config/agents.d` as its `ood://context` resource, for any assistant that connects to it. ood-agent reads it at the start of each turn and adds it to the model's instructions, so a site writes its rules once for every assistant. For example, `/etc/ood/config/agents.d/usage.md`:
+
+```markdown
+# Using the clusters
+
+- Don't run heavy work on the login nodes; submit it to the `batch` partition.
+- The `gpu` partition is for jobs that use GPUs.
+- Files in /fs/scratch not used for 30 days are removed.
+```
+
+The model is told to follow these and to say when an answer rests on one. They are guidance for the model, not limits: what the assistant can do is set by ood-api's settings and the approval cards. Up to 32 KiB is used; a longer text is cut and the cut is logged. ood-api serves these files only when `agents.d` and each file are owned by root and writable by neither group nor everyone, since every user's assistant reads them.

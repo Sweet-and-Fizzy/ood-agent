@@ -1,0 +1,57 @@
+# More tool servers
+
+ood-api's tools are always offered. A site can add other MCP servers that speak stdio under `servers`, and each run starts every server it lists. [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) is one, for questions about the site's Open XDMoD:
+
+```yaml
+servers:
+  xdmod:
+    command: /opt/xdmod-mcp/bin/xdmod-mcp
+    args: [serve, --config, /etc/xdmod-mcp/site.toml]
+    display: XDMoD
+    connect:
+      kind: xdmod
+      check_args: [check-token, --config, /etc/xdmod-mcp/site.toml]
+      url: https://xdmod.example.edu
+    charts:
+      origin: https://xdmod.example.edu
+```
+
+**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
+
+**Environment.** ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
+
+A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
+
+**What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+
+## Installing xdmod-mcp
+
+Install it on the OnDemand host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its README has the steps. Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
+
+xdmod-mcp checks XDMoD's certificate against Python's certifi bundle, not the system's store. A site whose XDMoD certificate is from an internal CA sets `SSL_CERT_FILE` to the system bundle with `pun_custom_env` in `/etc/ood/config/nginx_stage.yml`, and lists `SSL_CERT_FILE` in the server's `env`, as `env: [SSL_CERT_FILE]`:
+
+```yaml
+# /etc/ood/config/nginx_stage.yml
+pun_custom_env:
+  SSL_CERT_FILE: /etc/pki/tls/certs/ca-bundle.crt
+```
+
+## Charts
+
+A server whose settings include `charts.origin` may send a chart beside a tool's text, as xdmod-mcp does. The assistant draws it in the page's side pane, with its caption, a choice of chart or table, CSV and PNG downloads, and a link to XDMoD when the link is on `charts.origin`, which must be an `https` address. The answer keeps a button that opens the chart again. Charts go to the page only; the model gets the text alone. A chart over 256 KB is ignored and logged, and a server without `charts` has its charts ignored.
+
+![An XDMoD chart of weekly CPU hours on two clusters, in the side pane beside the answer](images/xdmod-chart.jpg)
+
+The page's Content Security Policy allows `blob:` images for the PNG download. On Dashboard pages the panel shows charts too, without the PNG download, since the Dashboard's own policy decides `blob:` images there.
+
+## Connect XDMoD
+
+![The Connect XDMoD dialog, asking for an XDMoD API token, with a link to get one](images/connect-xdmod.jpg)
+
+With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check_args` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
+
+The token is kept only in the memory of the user's per-user server. It is never written to disk, the conversation store, a conversation, the log or a response, and the model never sees it. Each run hands it to xdmod-mcp on an inherited pipe (`--token-fd 3`), never in its arguments or environment, since the user's other processes can read both from `/proc`. When the per-user server stops, the token is gone and the page asks for it again. Disconnecting drops it from memory and stops the xdmod-mcp of any answer already underway, which then tells the user to send their message again; connecting another token does the same. The token stays valid in XDMoD until the user revokes it there or it expires. A token still being checked when the user disconnects is not used.
+
+Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`. Such a page can call the assistant's routes as the signed-in user, so it could connect the user's assistant to another XDMoD account or read the assistant's answers. The same already holds for ood-api's tools, as [Before turning it on](../SECURITY.md#before-turning-it-on) describes. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
+
+XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. The page tells users to treat the token like a password, since anyone who has it can use XDMoD as them. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
