@@ -35,14 +35,21 @@ https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
 ## How it works
 
-```
-  browser ── the user's per-user server (PUN) on the portal host ───────────────┐
-             │                                                                   │
-             │  ood-agent ──── chat requests ────▶  the site's model endpoint    │
-             │     │                                (vLLM, Ollama, a gateway)    │
-             │     ├── tools ──▶ ood-api (bin/mcp-stdio) ──▶ scheduler, files    │
-             │     └── tools ──▶ xdmod-mcp, optional ──────▶ the site's XDMoD    │
-             └───────────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart LR
+  browser["Browser"] --> agent
+  subgraph host["Portal host"]
+    subgraph pun["The user's per-user server (PUN), as the user"]
+      agent["ood-agent"]
+      api["ood-api<br/>(bin/mcp-stdio)"]
+      xd["xdmod-mcp<br/>(optional)"]
+    end
+  end
+  agent -- "chat requests" --> model["The site's model endpoint<br/>(vLLM, Ollama, a gateway)"]
+  agent -- tools --> api
+  agent -- tools --> xd
+  api --> sched["Scheduler and files"]
+  xd --> xdmod["The site's XDMoD"]
 ```
 
 ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, and gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer. Every tool runs as the user and can do only what the user could already do; ood-api's settings decide which tools exist at all.

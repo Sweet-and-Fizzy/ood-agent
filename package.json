@@ -1,6 +1,6 @@
 {
   "name": "ood-agent",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "license": "MIT",
   "private": true,
   "description": "An assistant that runs inside Open OnDemand as the signed-in user and works through ood-api's tools",
