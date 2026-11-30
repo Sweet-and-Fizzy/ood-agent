@@ -1638,6 +1638,23 @@ async function charts(browser: Browser): Promise<void> {
       const group = page.locator('.pane [role="group"][aria-label="Show as"]');
       check('charts: Chart and Table are a "Show as" group of pressed buttons', JSON.stringify(await group.locator('button').allTextContents()) === JSON.stringify(['Chart', 'Table']) && (await group.locator('button[aria-pressed="true"]').textContent()) === 'Chart');
       check('charts: no Larger dialog, now the pane can widen', (await page.locator('[data-act="larger"], dialog.chart-dialog').count()) === 0);
+      // A chart named with all its facets, on a window the size of the demo recorder's.
+      const before = page.viewportSize();
+      await page.setViewportSize({ width: 1080, height: 810 });
+      const title = page.locator('.pane-bar h2');
+      const realTitle = (await title.textContent()) ?? '';
+      await title.evaluate((h) => { h.textContent = 'CPU Hours: Total · own jobs, hpc · Sep 28, 2026 to Dec 6, 2026 · by week, and then some more words'; });
+      await page.waitForTimeout(100);
+      const right = async (selector: string) => { const b = await page.locator(selector).first().boundingBox(); return b ? b.x + b.width : -1; };
+      const fit = { pane: await right('.pane'), page: 1080, bar: await right('.pane-bar'), body: await right('.pane-body'), chart: await right('.pane oa-chart') };
+      const redrawn = await page.locator('.pane oa-chart').evaluate((chart) => {
+        const svg = chart.querySelector('svg.oa-plot');
+        return { box: chart.getBoundingClientRect().width, plot: Number(svg?.getAttribute('width') ?? 0) };
+      });
+      await title.evaluate((h, text) => { h.textContent = text; }, realTitle);
+      if (before) await page.setViewportSize(before);
+      check('charts: a long chart name leaves the pane, its bar and the chart inside the page', fit.pane > 0 && fit.chart > 0 && fit.pane <= fit.page + 1 && Math.max(fit.bar, fit.body, fit.chart) <= fit.pane + 1, JSON.stringify(fit));
+      check('charts: beside a long chart name the chart is drawn at the pane\'s width, not wider', redrawn.plot > 0 && redrawn.plot <= redrawn.box + 1, JSON.stringify(redrawn));
       await shot(page, '1-wide-pane');
       await page.locator('.stop').click();
       await idle(page);
