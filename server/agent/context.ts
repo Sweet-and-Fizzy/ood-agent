@@ -12,6 +12,7 @@
 //
 // Sizes are UTF-8 bytes, which track tokens more closely than string length
 // across scripts: a CJK character is three bytes and usually about a token.
+import { returnedPosition } from './reads.js';
 import type { Conversation } from '../../shared/conversation.js';
 import type { ChatMessage, ModelTool } from '../model/client.js';
 import type { ContextSettings } from '../settings.js';
@@ -36,6 +37,8 @@ export interface ResultInfo {
   read: boolean;
   /** From the turn now running, since the user's last message. */
   current: boolean;
+  /** The text a change returned once it ran, not a read; running the change again would repeat it. */
+  returned?: boolean;
 }
 
 /** The smallest excerpt, in bytes, a result is cut to when the request must still shrink. */
@@ -65,10 +68,16 @@ export function resultInfo(conversation: Conversation): Map<string, ResultInfo> 
     if (m.role !== 'tool') continue;
     const call = calls.get(m.toolCallId);
     if (!call) continue;
-    // The agent's own answers, to a call it did not run or to a write, are
-    // short and stay whole. Whatever a tool answered, errors included, is
-    // treated alike.
-    info.set(m.toolCallId, { ...call, read: !m.notRun && !writes.has(m.toolCallId) });
+    // The agent's own answers, to a call it did not run or to a write still
+    // waiting, are short and stay whole. Whatever a tool answered, errors
+    // and a change's returned text included, is treated alike.
+    // A change's returned text belongs to the turn it came back in.
+    const own = messages.indexOf(m);
+    info.set(m.toolCallId, {
+      ...call,
+      read: !m.notRun && (!writes.has(m.toolCallId) || m.returned === true),
+      ...(m.returned ? { returned: true, current: returnedPosition(messages, m.returnedAfter, own) > lastUser } : {}),
+    });
   }
   return info;
 }
@@ -142,13 +151,18 @@ interface Result {
 
 function placeholder(r: Result): string {
   const args = shortArguments(r.info.arguments);
+  if (r.info.returned) return `[What ${r.info.name}${args ? ` ${args}` : ''} returned when the change ran (${size(r.bodyBytes)}) was removed to save space. The change ran; do not run it again to see this.]`;
   return `[Earlier result of ${r.info.name}${args ? ` ${args}` : ''} (${size(r.bodyBytes)}) removed to save space. Call the tool again if you need it.]`;
 }
 
 function excerpt(r: Result, kept: number): string {
   const head = headWithin(r.body, Math.ceil((kept * 2) / 3));
   const tail = tailWithin(r.body, kept - bytes(head));
-  const again = r.ranged ? `Call ${r.info.name} again with a narrower range to see that part.` : `Call ${r.info.name} again if you need that part.`;
+  const again = r.info.returned
+    ? 'The change ran; do not run it again to see that part.'
+    : r.ranged
+      ? `Call ${r.info.name} again with a narrower range to see that part.`
+      : `Call ${r.info.name} again if you need that part.`;
   const cut = r.bodyBytes - bytes(head) - bytes(tail);
   return `${head}\n[${size(cut)} of ${size(r.bodyBytes)} were cut from the middle to save space. ${again}]\n${tail}`;
 }
@@ -188,7 +202,7 @@ function contentBytes(message: ChatMessage): number {
 }
 
 export type View =
-  | { ok: true; messages: ChatMessage[]; tokens: number }
+  | { ok: true; messages: ChatMessage[]; tokens: number; /** Tool calls whose results were set aside, which the model no longer sees. */ setAside: Set<string> }
   /**
    * Why the request cannot fit: the site's prompt and tools alone, which
    * only the settings can fix; the user's latest message; or the history.
@@ -330,6 +344,6 @@ export class ContextView {
       const content = render(r);
       if (content !== r.body) out[r.at] = { ...(messages[r.at] as Extract<ChatMessage, { role: 'tool' }>), content };
     }
-    return { ok: true, messages: out, tokens: estimate() };
+    return { ok: true, messages: out, tokens: estimate(), setAside: new Set(results.filter((r) => r.state === 'cleared').map((r) => r.id)) };
   }
 }

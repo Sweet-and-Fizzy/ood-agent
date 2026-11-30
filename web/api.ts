@@ -68,12 +68,16 @@ export interface WarnedRead {
   quote?: string;
   /** The read could not be checked. */
   unchecked?: true;
+  /** The text a change returned. */
+  changeResult?: true;
 }
 
 /** The reads of a turn found to hold instructions or not checked, shown under its answer. */
 export interface ReadWarning {
   reads: WarnedRead[];
   more: number;
+  /** Reads past the turn's limit on checks, counted, not named. */
+  skipped?: number;
 }
 
 export type Message =
@@ -95,12 +99,25 @@ export interface Interrupt {
     mayHaveRun?: boolean;
     /** An identical change was declined earlier in this conversation. */
     declinedBefore?: boolean;
-    /** The reads the assistant ran in the same turn before it proposed this change. */
-    after?: { tool: string; title: string; arguments: Record<string, unknown>; instructions?: boolean; quote?: string; checkFailed?: boolean }[];
+    /** What the assistant read before it proposed this change: the turn's reads, and earlier ones that need attention. */
+    after?: {
+      tool: string;
+      title: string;
+      arguments: Record<string, unknown>;
+      instructions?: boolean;
+      quote?: string;
+      checkFailed?: boolean;
+      /** Read in an earlier turn of the conversation. */
+      earlier?: boolean;
+      /** The text a change returned. */
+      changeResult?: boolean;
+    }[];
     /** How many further reads came before it and are not listed. */
     afterMore?: number;
     /** Whether any read before the change, listed or not, holds instructions to the assistant. */
     instructions?: boolean;
+    /** Whether any read before the change, listed or not, was not checked for instructions. */
+    unchecked?: boolean;
   };
 }
 

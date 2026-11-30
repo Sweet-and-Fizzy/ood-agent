@@ -117,7 +117,7 @@ const fake = createHttpServer((request, response) => {
 });
 await new Promise((ready) => fake.listen(0, '127.0.0.1', ready));
 const asked = await new Promise((done) => {
-  execFile(process.execPath, ['build/probe-model.mjs', '--base-url', `http://127.0.0.1:${fake.address().port}/v1`, '--model', 'smoke', '--timeout', '10'], { cwd: tree, env: { PATH: process.env.PATH, HOME: work }, timeout: 60_000 }, (_error, stdout) => done(stdout));
+  execFile(process.execPath, ['build/probe-model.mjs', '--base-url', `http://127.0.0.1:${fake.address().port}/v1`, '--model', 'smoke', '--timeout', '10', '--local-http'], { cwd: tree, env: { PATH: process.env.PATH, HOME: work }, timeout: 60_000 }, (_error, stdout) => done(stdout));
 });
 fake.close();
 check(/FAIL {2}one tool call: 0 calls/.test(asked) && /of 6 passed/.test(asked), 'the model probe sends its requests and reads the streamed replies');

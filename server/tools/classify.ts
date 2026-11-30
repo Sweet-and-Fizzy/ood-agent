@@ -1,6 +1,7 @@
 // Which tools need the user's approval. A tool is read-only only when its
-// hint says so, no word of its name is a write verb, and the site has not
-// listed it as a write. Any one of the three can make it a write.
+// hint says so, no word of its name is a write verb, it does not reach the
+// network beyond what the site allows, and the site has not listed it as a
+// write. Any one of these can make it a write.
 import type { Tool } from '@modelcontextprotocol/client';
 
 export const WRITE_VERBS = [
@@ -18,10 +19,45 @@ export function nameWords(name: string): string[] {
     .map((word) => word.toLowerCase());
 }
 
-export function isWrite(tool: Pick<Tool, 'name' | 'annotations'>, siteWrites: readonly string[]): boolean {
+/** An offered name's server and the server's own name for the tool; ood-api's server is ''. */
+function parts(name: string): { server: string; remote: string } {
+  const at = name.indexOf('__');
+  return at > 0 ? { server: name.slice(0, at), remote: name.slice(at + 2) } : { server: '', remote: name };
+}
+
+/**
+ * Whether tools.writes lists this tool: by its offered name, or, for an extra
+ * server's `<server>__<tool>`, by the server's own name for it too, so an
+ * entry without the prefix gates the tool rather than matching nothing.
+ */
+export function listedAsWrite(name: string, siteWrites: readonly string[]): boolean {
+  if (siteWrites.includes(name)) return true;
+  const { server, remote } = parts(name);
+  return server !== '' && siteWrites.includes(remote);
+}
+
+/**
+ * `servers` gives each extra server's `egress` setting. A server with
+ * `egress: true` has every tool treated as a change. Otherwise a tool on an
+ * extra server is a change unless its annotations say `openWorldHint: false`
+ * or its server has `egress: false`, by which the site says the server
+ * reaches only addresses it set. An ood-api tool is a change when it says
+ * `openWorldHint: true`.
+ */
+export function isWrite(
+  tool: Pick<Tool, 'name' | 'annotations'>,
+  siteWrites: readonly string[],
+  servers: Readonly<Record<string, { egress?: boolean }>> = {},
+): boolean {
   if (tool.annotations?.readOnlyHint !== true) return true;
   if (nameWords(tool.name).some((word) => (WRITE_VERBS as readonly string[]).includes(word))) return true;
-  return siteWrites.includes(tool.name);
+  const { server } = parts(tool.name);
+  const egress = server !== '' && Object.hasOwn(servers, server) ? servers[server]?.egress : undefined;
+  if (egress === true) return true;
+  // MCP's default for a missing openWorldHint is an open world, so a tool on
+  // an extra server must say otherwise, or its site must, to run without a card.
+  if (egress !== false && (server === '' ? tool.annotations.openWorldHint === true : tool.annotations.openWorldHint !== false)) return true;
+  return listedAsWrite(tool.name, siteWrites);
 }
 
 /** Whether a card should warn: MCP's default for a missing hint is destructive. */

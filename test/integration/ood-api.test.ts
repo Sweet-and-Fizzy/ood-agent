@@ -51,7 +51,7 @@ async function site(apiSettings: string, env: Record<string, string> = {}): Prom
     ...env,
   };
   const model = await startFakeModel();
-  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command: join(API!, 'bin', 'mcp-stdio') } });
+  const loaded = interpret({ enabled: true, model: { base_url: model.url, name: 'm' }, ood_api: { command: join(API!, 'bin', 'mcp-stdio') } }, true); // development: a fake model on a high loopback port
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   const store = new Store(defaultRoot(undefined, {}, home));

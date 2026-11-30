@@ -289,7 +289,7 @@ test('past the threshold the oldest earlier results are placeholders, the most r
   await h.close();
 });
 
-test('earlier-turn reads are marked as possibly out of date, errors from tools included, and writes and notes are not', async () => {
+test('earlier-turn reads are marked as possibly out of date, errors and a change\'s returned text included, and notes are not', async () => {
   const h = await harness();
   h.model.push({
     toolCalls: [{ name: 'list_jobs', arguments: '{}' }, read('/err.txt', 50, { text: 'Error: this is a file\n' }), read('/fail', 1, { fail: true }), cancel('7')],
@@ -307,9 +307,9 @@ test('earlier-turn reads are marked as possibly out of date, errors from tools i
   assert.equal(tool.get('list_jobs'), `${OUT_OF_DATE}\njob 101 running\njob 102 queued`);
   assert.ok(tool.get('/err.txt')!.startsWith(`${OUT_OF_DATE}\nError: this is a file`), 'a file that starts with "Error:" is a read');
   assert.equal(tool.get('/fail'), `${OUT_OF_DATE}\nError: read_file failed`, 'a tool\'s error result is a read');
-  assert.equal(tool.get('job 7'), WAITING, 'the write\'s tool message is not marked');
-  const note = sent.find((m) => m.role === 'user' && String(m.content).includes('cancelled 7'));
-  assert.ok(note && !String(note.content).includes(OUT_OF_DATE), 'the write\'s outcome is not marked');
+  assert.equal(tool.get('job 7'), `${OUT_OF_DATE}\ncancelled 7`, 'the text the change returned is treated as a read');
+  const note = sent.find((m) => m.role === 'user' && String(m.content).includes('The change was made'));
+  assert.ok(note && !String(note.content).includes(OUT_OF_DATE), 'the host\'s note is not marked');
   await h.close();
 });
 
@@ -443,7 +443,8 @@ test('after an approval in a long conversation, the threshold still applies and 
   assert.equal(tool.get('/r/1'), placeholder('path=/r/1 size=6000', '6 KB'));
   assert.equal(tool.get('/r/2'), placeholder('path=/r/2 size=6000', '6 KB'));
   assert.equal(tool.get('/r/3'), sized('/r/3', 6000), 'this turn\'s read is whole and unmarked');
-  assert.ok(sent.some((m) => m.role === 'user' && String(m.content).includes('cancelled 7')), 'the outcome is there');
+  assert.ok(sent.some((m) => m.role === 'tool' && String(m.content).includes('cancelled 7')), 'the returned text is there');
+  assert.ok(sent.some((m) => m.role === 'user' && String(m.content).includes('The change was made')), 'the outcome is there');
   await h.close();
 });
 
@@ -498,4 +499,26 @@ test('120,000 CJK characters read in one step are cut to fit, and the model is s
   assert.ok(bytes(sent) <= 70000 * 3, 'within the step budget, counted in bytes');
   assert.equal(h.store.read(h.conversation()).messages.find((m) => m.role === 'tool')!.content, '漢'.repeat(120_000));
   await h.close();
+});
+
+test('a change\'s returned text, once set aside, tells the model not to run the change again', () => {
+  const view = new ContextView(settings({ window_tokens: 4000, reply_tokens: 500, clear_after_tokens: 100, keep_results: 1, step_tokens: 3000 }));
+  const messages = [
+    { role: 'system' as const, content: 'p' },
+    { role: 'user' as const, content: 'cancel' },
+    { role: 'assistant' as const, content: null, tool_calls: [{ id: 'w', type: 'function' as const, function: { name: 'cancel_job', arguments: '{"job_id":"7"}' } }] },
+    { role: 'tool' as const, tool_call_id: 'w', content: 'x'.repeat(3000) },
+    { role: 'user' as const, content: 'and now' },
+    { role: 'assistant' as const, content: null, tool_calls: [{ id: 'r', type: 'function' as const, function: { name: 'read_file', arguments: '{}' } }] },
+    { role: 'tool' as const, tool_call_id: 'r', content: 'y'.repeat(3000) },
+  ];
+  const info = new Map([
+    ['w', { name: 'cancel_job', arguments: '{"job_id":"7"}', read: true, current: false, returned: true }],
+    ['r', { name: 'read_file', arguments: '{}', read: true, current: true }],
+  ]);
+  const built = view.build(messages, info, []);
+  assert.ok(built.ok);
+  const shown = String(built.messages.find((m) => m.role === 'tool' && m.tool_call_id === 'w')!.content);
+  assert.match(shown, /do not run it again/);
+  assert.doesNotMatch(shown, /Call the tool again/);
 });

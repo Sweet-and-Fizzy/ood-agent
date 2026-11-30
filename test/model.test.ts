@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ModelClient, ModelError } from '../server/model/client.js';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { MAX_CALLS, MAX_REPLY_BYTES, ModelClient, ModelError } from '../server/model/client.js';
 import { ThinkFilter } from '../server/model/think.js';
 import { startFakeModel } from './helpers/fake-model.js';
 
@@ -177,5 +179,75 @@ test('only a refusal about the prompt or context length counts as too long, and 
   const long = await refusal(`first line\nsecond line ${'z'.repeat(1000)}`);
   assert.ok(long.detail!.startsWith('400 first line second line z'));
   assert.ok(!long.detail!.includes('\n') && long.detail!.length <= 301);
+  await model.close();
+});
+
+test('tool calls numbered out of order come back in order, and one numbered outside the allowed range is refused at once', async () => {
+  const model = await startFakeModel();
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  const ask = () => client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  model.push({
+    deltas: [
+      { tool_calls: [{ index: 5, id: 'b', type: 'function', function: { name: 'second', arguments: '{}' } }] },
+      { tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'first', arguments: '{"n":' } }] },
+      { tool_calls: [{ index: 0, function: { arguments: '1}' } }] },
+    ],
+  });
+  assert.deepEqual((await ask()).toolCalls, [
+    { name: 'first', arguments: '{"n":1}' },
+    { name: 'second', arguments: '{}' },
+  ]);
+
+  for (const index of [MAX_CALLS, 4294967294, -1, 1.5]) {
+    model.push({ deltas: [{ tool_calls: [{ index, id: 'a', type: 'function', function: { name: 'x', arguments: '{}' } }] }] });
+    const started = Date.now();
+    await assert.rejects(ask(), (e: ModelError) => e instanceof ModelError && e.kind === 'failed' && /malformed/.test(e.message), String(index));
+    assert.ok(Date.now() - started < 1000, `index ${index} is refused quickly`);
+  }
+  model.push({ deltas: [{ tool_calls: [{ index: MAX_CALLS - 1, id: 'a', type: 'function', function: { name: 'last', arguments: '{}' } }] }] });
+  assert.deepEqual((await ask()).toolCalls, [{ name: 'last', arguments: '{}' }]);
+  await model.close();
+});
+
+test('a reply longer than the limit ends as a failure, whether the excess is text or tool arguments', async () => {
+  const model = await startFakeModel();
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  const ask = () => client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {});
+  const third = 'a'.repeat(Math.ceil(MAX_REPLY_BYTES / 3) + 1);
+
+  model.push({ deltas: [{ content: third }, { content: third }, { content: third }, { content: 'never seen' }] });
+  await assert.rejects(ask(), (e: ModelError) => e instanceof ModelError && e.kind === 'failed' && /longer than/.test(e.message));
+
+  model.push({
+    text: 'some text',
+    deltas: [
+      { tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'write_file', arguments: third } }] },
+      { tool_calls: [{ index: 0, function: { arguments: third } }] },
+      { tool_calls: [{ index: 1, id: 'b', type: 'function', function: { name: 'write_file', arguments: third } }] },
+    ],
+  });
+  await assert.rejects(ask(), (e: ModelError) => e instanceof ModelError && e.kind === 'failed' && /longer than/.test(e.message));
+
+  const half = 'é'.repeat(Math.floor(MAX_REPLY_BYTES / 4) - 8);
+  model.push({ deltas: [{ content: half }, { tool_calls: [{ index: 0, id: 'a', type: 'function', function: { name: 'n', arguments: half } }] }] });
+  const ok = await ask();
+  assert.equal(ok.text.length, half.length, 'a reply just under the limit, counted in bytes, is kept whole');
+  await model.close();
+});
+
+test('a redirect from the model endpoint is a failure and is not followed', async () => {
+  const model = await startFakeModel();
+  model.push({ text: 'should not be reached' });
+  const redirector = createServer((request, response) => {
+    response.writeHead(307, { location: `${model.url}/chat/completions` });
+    response.end();
+  });
+  await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve));
+  const { port } = redirector.address() as AddressInfo;
+  const client = new ModelClient({ baseURL: `http://127.0.0.1:${port}/v1`, model: 'm', apiKey: 'k', timeoutMs: 5000 });
+  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => e instanceof ModelError && e.kind === 'failed');
+  assert.equal(model.received.length, 0, 'the other server got no request');
+  redirector.closeAllConnections();
+  await new Promise((resolve) => redirector.close(resolve));
   await model.close();
 });

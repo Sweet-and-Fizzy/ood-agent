@@ -44,6 +44,8 @@ ui:
   name: Research Computing Assistant
 ```
 
+The address must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on a port below 1024. vLLM (port 8000) and Ollama (port 11434) listen on higher ports by default. https in front of the model, or a port below 1024 on a host where only root can listen on such ports, as Linux allows by default, is preferred. On a host where no other user can take the model's port, `model.local_http: true` allows http to it on any port, and the model probe takes `--local-http` for the same.
+
 If your endpoint needs a key, each user keeps their own in `~/.config/ondemand/ood-agent/key`, and you set `model.api_key_file`; see [The model key](models.md#the-model-key). With `model.api_key_file` set, every user needs a key file there: for a user without one, the assistant is off. [Settings](settings.md) lists everything else.
 
 ## 4. Check the model
@@ -102,6 +104,8 @@ The assistant can also sit in the corner of each Dashboard page, as a button tha
    custom_javascript_files:
      - ood-agent.js
    ```
+
+![The assistant's panel open on a Dashboard page](images/dashboard-panel.jpg)
 
 The button appears only when the assistant is on and its settings load. It takes the Dashboard's Bootstrap primary colour and font unless `ui.theme` sets its own. If you installed the app under another name than `ood-agent`, change the path in the copied file.
 

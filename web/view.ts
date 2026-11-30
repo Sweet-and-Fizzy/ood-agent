@@ -171,8 +171,12 @@ export function argText(value: unknown): string {
 }
 
 // Control characters other than line breaks and tabs, and characters that
-// change text direction or hide themselves.
-const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f؜​-‏‪-‮⁠-⁩﻿]/;
+// draw nothing or change how the text around them reads: every default
+// ignorable code point (zero-width and direction marks, soft hyphen,
+// combining grapheme joiner, Hangul fillers, Mongolian vowel separator,
+// variation selectors and tag characters among them), and the interlinear
+// annotation marks U+FFF9 to U+FFFB.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\p{Default_Ignorable_Code_Point}\ufff9-\ufffb]/u;
 
 /** Splits text into plain runs and the hidden characters between them, named by code point. */
 export function revealHidden(text: string): Array<string | { code: string }> {

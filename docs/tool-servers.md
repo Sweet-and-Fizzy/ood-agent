@@ -14,9 +14,12 @@ servers:
       url: https://xdmod.example.edu
     charts:
       origin: https://xdmod.example.edu
+    egress: false
 ```
 
-**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
+**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. An entry without `__` names ood-api's tool of that name and the tool of that name on every other server, so `run_report` gates `xdmod__run_report` too. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
+
+**Tools that reach the network.** A tool that can send data to an address it is given, such as one that fetches a page, searches the web or drives a browser, must be gated. Give its server `egress: true`, which makes every tool of that server a change the user approves on a card, whatever the tool says about itself. Otherwise a tool is a change unless its annotations say `openWorldHint: false`, since MCP takes a missing hint to mean the tool can reach anywhere, or its server has `egress: false`. Set `egress: false` only for a server that reaches nothing but addresses the site set, as xdmod-mcp reaches only the site's XDMoD. A server's hints are its own description of itself, so `egress` is the site's word on what it trusts.
 
 **Environment.** ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
 

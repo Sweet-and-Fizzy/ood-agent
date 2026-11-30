@@ -29,6 +29,8 @@ export interface Step {
   hang?: boolean;
   /** Reports this prompt size in a usage chunk, when the request asked for usage. */
   promptTokens?: number;
+  /** Deltas sent as they are, after the text and tool calls, for replies the script can't otherwise shape. */
+  deltas?: Array<Record<string, unknown>>;
 }
 
 export interface FakeModelOptions {
@@ -159,6 +161,7 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
         send({ tool_calls: [{ index, id: call.id ?? 'call_0', type: 'function', function: { name: call.name, arguments: '' } }] });
         for (const piece of pieces(call.arguments, 5)) send({ tool_calls: [{ index, function: { arguments: piece } }] });
       });
+      for (const delta of step.deltas ?? []) send(delta);
       send({}, step.finish ?? (step.toolCalls?.length ? 'tool_calls' : 'stop'));
       if (step.promptTokens !== undefined && record.askedUsage) {
         const usage = { prompt_tokens: step.promptTokens, completion_tokens: 1, total_tokens: step.promptTokens + 1 };

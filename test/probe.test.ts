@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -13,7 +13,10 @@ interface Run {
   out: string;
 }
 
-function probe(model: FakeModel, extra: string[] = [], env: NodeJS.ProcessEnv = process.env): Promise<Run> {
+// The fake models listen on high loopback ports, which plain http reaches only in development.
+const DEV: NodeJS.ProcessEnv = { ...process.env, OOD_AGENT_ENV: 'development' };
+
+function probe(model: FakeModel, extra: string[] = [], env: NodeJS.ProcessEnv = DEV): Promise<Run> {
   return new Promise((done) => {
     execFile(process.execPath, [PROBE, '--base-url', model.url, '--model', 'fake', '--timeout', '5', ...extra], { env }, (error, stdout, stderr) => {
       done({ code: error ? Number(error.code) : 0, out: stdout + stderr });
@@ -145,8 +148,9 @@ test('an endpoint that refuses is a failure that names the status, and a key fil
   const model = await startFakeModel();
   model.push({ status: 401 }, ...WELL_BEHAVED.slice(1));
   const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
-  writeFileSync(join(home, 'key'), 'secret\n', { mode: 0o600 });
-  const run = await probe(model, ['--key-file', '~/key'], { ...process.env, HOME: home });
+  mkdirSync(join(home, '.config', 'ondemand'), { recursive: true });
+  writeFileSync(join(home, '.config', 'ondemand', 'key'), 'secret\n', { mode: 0o600 });
+  const run = await probe(model, ['--key-file', '~/.config/ondemand/key'], { ...DEV, HOME: home });
   await model.close();
 
   assert.equal(run.code, 1, run.out);
@@ -166,19 +170,44 @@ test('without an endpoint and a model name it explains how to run it', async () 
 test('a key file the app would refuse stops the probe before it sends anything', async () => {
   const model = await startFakeModel();
   const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
-  writeFileSync(join(home, 'key'), 'secret\n', { mode: 0o644 });
-  const env = { ...process.env, HOME: home };
-  const open = await probe(model, ['--key-file', '~/key'], env);
+  const dir = join(home, '.config', 'ondemand');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'key'), 'secret\n', { mode: 0o644 });
+  writeFileSync(join(home, 'loose-key'), 'secret\n', { mode: 0o600 });
+  symlinkSync(join(home, 'loose-key'), join(dir, 'link'));
+  const env = { ...DEV, HOME: home };
+  const open = await probe(model, ['--key-file', '~/.config/ondemand/key'], env);
   const elsewhere = await probe(model, ['--key-file', join(mkdtempSync(join(tmpdir(), 'probe-other-')), 'key')], env);
-  const missing = await probe(model, ['--key-file', '~/nothing'], env);
+  const inHome = await probe(model, ['--key-file', '~/loose-key'], env);
+  const linked = await probe(model, ['--key-file', '~/.config/ondemand/link'], env);
+  const missing = await probe(model, ['--key-file', '~/.config/ondemand/nothing'], env);
   await model.close();
 
   assert.equal(open.code, 2);
   assert.match(open.out, /chmod 600/);
   assert.equal(elsewhere.code, 2);
-  assert.match(elsewhere.out, /home directory/);
+  assert.match(elsewhere.out, /under ~\/\.config\/ondemand/);
+  assert.equal(inHome.code, 2);
+  assert.match(inHome.out, /under ~\/\.config\/ondemand/);
+  assert.equal(linked.code, 2);
+  assert.match(linked.out, /symbolic links/);
   assert.equal(missing.code, 2);
   assert.match(missing.out, /key file: not found/);
+  assert.equal(model.received.length, 0);
+});
+
+test('a key under a linked directory is refused, as the app refuses it', async () => {
+  const model = await startFakeModel();
+  const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
+  const real = mkdtempSync(join(tmpdir(), 'probe-real-'));
+  writeFileSync(join(real, 'key'), 'secret\n', { mode: 0o600 });
+  mkdirSync(join(home, '.config'));
+  symlinkSync(real, join(home, '.config', 'ondemand'));
+  const run = await probe(model, ['--key-file', '~/.config/ondemand/key'], { ...DEV, HOME: home });
+  await model.close();
+
+  assert.equal(run.code, 2);
+  assert.match(run.out, /symbolic links/);
   assert.equal(model.received.length, 0);
 });
 
@@ -207,6 +236,24 @@ test('an endpoint that refuses max_tokens skips the cut-off check instead of fai
   assert.match(run.out, /5 of 6 passed, 1 skipped/);
 });
 
+test('--local-http lets the probe use plain http to this host on any port, as model.local_http does', async () => {
+  const production = { ...process.env };
+  delete production.OOD_AGENT_ENV;
+  const model = await startFakeModel();
+  model.push(...WELL_BEHAVED);
+  const run = await probe(model, ['--local-http'], production);
+  await model.close();
+  assert.equal(run.code, 0, run.out);
+
+  const far = await new Promise<Run>((done) => {
+    execFile(process.execPath, [PROBE, '--base-url', 'http://llm.example.edu:8000/v1', '--model', 'm', '--local-http'], { env: production }, (error, _stdout, stderr) =>
+      done({ code: error ? Number(error.code) : 0, out: stderr }),
+    );
+  });
+  assert.equal(far.code, 2);
+  assert.match(far.out, /must be an https address, or http to this host/);
+});
+
 test('a timeout that is not a number of seconds is refused', async () => {
   const run = await new Promise<Run>((done) => {
     execFile(process.execPath, [PROBE, '--base-url', 'http://127.0.0.1:9/v1', '--model', 'm', '--timeout', 'soon'], (error, _stdout, stderr) =>
@@ -218,12 +265,16 @@ test('a timeout that is not a number of seconds is refused', async () => {
 });
 
 test('an endpoint the app would refuse is refused before any request', async () => {
-  for (const [url, reason] of [
-    ['http://llm.example.edu/v1', /must be an https address, or http to this host/],
-    ['not a url', /must be a URL/],
+  const production = { ...process.env };
+  delete production.OOD_AGENT_ENV;
+  for (const [url, reason, env] of [
+    ['http://llm.example.edu/v1', /must be an https address, or http to this host/, DEV],
+    ['not a url', /must be a URL/, DEV],
+    ['http://127.0.0.1:8000/v1', /on a port below 1024/, production],
+    ['http://localhost:1024/v1', /on a port below 1024/, production],
   ] as const) {
     const run = await new Promise<Run>((done) => {
-      execFile(process.execPath, [PROBE, '--base-url', url, '--model', 'm'], (error, _stdout, stderr) =>
+      execFile(process.execPath, [PROBE, '--base-url', url, '--model', 'm'], { env }, (error, _stdout, stderr) =>
         done({ code: error ? Number(error.code) : 0, out: stderr }),
       );
     });
