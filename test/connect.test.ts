@@ -26,7 +26,7 @@ test('an extra server starts with only its allowed environment and its token on 
   const tokenLog = join(dir, 'token.log');
   const loaded = interpret({
     enabled: true,
-    model: { base_url: 'http://m', name: 'm' },
+    model: { base_url: 'https://m', name: 'm' },
     servers: { xdmod: { command, args: ['serve'], env: ['FAKE_TOOLS_ENV_LOG', 'FAKE_TOOLS_TOKEN_LOG'], display: 'XDMoD', connect: { kind: 'xdmod', check_args: ['check'], url: 'https://x/' } } },
   });
   if (!loaded.ok) throw new Error(loaded.reason);

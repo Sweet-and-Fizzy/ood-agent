@@ -305,10 +305,15 @@ function url(value: unknown, name = 'model.base_url'): string {
   } catch {
     fail(`${name} must be a URL`);
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    fail(`${name} must be http or https`);
+  // Plain http is allowed only to this host, where nothing crosses the network.
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback(parsed.hostname))) {
+    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1])`);
   }
   return raw.replace(/\/+$/, '');
+}
+
+function loopback(host: string): boolean {
+  return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
 }
 
 /** Checks a parsed settings document and returns the settings it describes. */

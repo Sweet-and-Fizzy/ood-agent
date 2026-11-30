@@ -29,7 +29,7 @@ test('the injection check has modes, cards by default, and an endpoint of its ow
   const unnamed = interpret({ ...minimal, approvals: { injection_base_url: 'http://127.0.0.1:8/v1' } });
   assert.ok(!unnamed.ok && /injection_model must name the check model/.test(unnamed.reason));
   const bad = interpret({ ...minimal, approvals: { injection_base_url: 'ftp://x', injection_model: 'small' } });
-  assert.ok(!bad.ok && /^approvals.injection_base_url must be http or https/.test(bad.reason), 'the error names the setting');
+  assert.ok(!bad.ok && /^approvals.injection_base_url must be an https address/.test(bad.reason), 'the error names the setting');
   const stray = interpret({ ...minimal, approvals: { injection_api_key_file: '~/.check-key' } });
   assert.ok(!stray.ok && /only for approvals.injection_base_url/.test(stray.reason), 'a check key with nowhere to go is refused');
 });
@@ -122,10 +122,23 @@ test('theme colours are accepted', () => {
   assert.equal(loaded.settings.ui.theme.accent, '#1f6feb');
 });
 
+test('model endpoints need https unless they are on this host', () => {
+  const chat = (base_url: string) => interpret({ enabled: true, model: { base_url, name: 'm' } });
+  for (const ok of ['https://llm.example.edu/v1', 'http://localhost:8000/v1', 'http://127.0.0.1:9/v1', 'http://127.1.2.3/v1', 'http://[::1]:8000/v1']) {
+    assert.ok(chat(ok).ok, ok);
+  }
+  for (const bad of ['http://llm.example.edu/v1', 'http://10.0.0.5:8000/v1', 'http://localhost.example.com/v1', 'http://127.0.0.1.example.com/v1']) {
+    const r = chat(bad);
+    assert.ok(!r.ok && /^model.base_url must be an https address, or http to this host/.test(r.reason), bad);
+  }
+  const check = interpret({ ...minimal, approvals: { injection_base_url: 'http://checks.example.edu/v1', injection_model: 'small' } });
+  assert.ok(!check.ok && /^approvals.injection_base_url must be an https address/.test(check.reason));
+});
+
 test('a settings file not owned by root is refused outside development', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ood-agent-settings-'));
   const path = join(dir, 'config.yml');
-  writeFileSync(path, 'enabled: true\nmodel: {base_url: "http://x/v1", name: m}\n');
+  writeFileSync(path, 'enabled: true\nmodel: {base_url: "https://x/v1", name: m}\n');
   const strict = loadSettings(path, true);
   assert.equal(strict.ok, false);
   assert.ok(loadSettings(path, false).ok);
@@ -172,12 +185,12 @@ test('the disclaimer defaults to the ACCESS wording, can be turned off, and link
 });
 
 test('a site file without servers still loads, and servers default to none', () => {
-  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' } });
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' } });
   assert.ok(r.ok); assert.deepEqual(r.settings.servers, {});
 });
 
 test('an XDMoD server with connect loads', () => {
-  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: {
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: {
     command: '/opt/xdmod-mcp/bin/xdmod-mcp', args: ['serve', '--config', '/etc/xdmod-mcp/site.toml'],
     display: 'XDMoD', connect: { kind: 'xdmod', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
   assert.ok(r.ok); assert.equal(r.settings.servers.xdmod?.display, 'XDMoD');
@@ -190,13 +203,13 @@ for (const [label, server, reason] of [
   ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'xdmod', check_args: ['c'], url: 'http://x/' } }, /https/],
 ] as const) {
   test(`a server with ${label} turns the app off`, () => {
-    const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: server } });
+    const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: server } });
     assert.ok(!r.ok); assert.match(r.reason, reason);
   });
 }
 
 test('a bad server name or an unknown prefix in tools.writes turns the app off', () => {
-  const base = { enabled: true, model: { base_url: 'http://m', name: 'm' } };
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
   assert.ok(!interpret({ ...base, servers: { x_dmod: { command: '/x', display: 'X' } } }).ok);
   assert.ok(!interpret({ ...base, servers: { ood: { command: '/x', display: 'X' } } }).ok);
   const r = interpret({ ...base, tools: { writes: ['other__thing'] } });
@@ -204,7 +217,7 @@ test('a bad server name or an unknown prefix in tools.writes turns the app off',
 });
 
 test('charts.origin must be an https URL', () => {
-  const base = { enabled: true, model: { base_url: 'http://m', name: 'm' } };
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
   const withCharts = (charts: unknown) => interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', charts } } });
   const good = withCharts({ origin: 'https://xdmod.example.edu/' });
   assert.ok(good.ok);
@@ -217,7 +230,7 @@ test('charts.origin must be an https URL', () => {
 });
 
 test('charts is optional', () => {
-  const r = interpret({ enabled: true, model: { base_url: 'http://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'X' } } });
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'X' } } });
   assert.ok(r.ok);
   assert.equal(r.settings.servers.xdmod?.charts, undefined);
 });

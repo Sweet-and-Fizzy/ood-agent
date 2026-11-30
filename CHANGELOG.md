@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Changed
 
+- `model.base_url` and `approvals.injection_base_url` must be https addresses. Plain http is accepted only to `localhost`, `127.x.x.x` or `[::1]`, for a model served on the portal host itself. The model probe refuses the same addresses.
 - The assistant answers from its read-only tools rather than offering to use them: when a tool can settle a question, including one another tool's result points to, such as the job history, it calls it; it checks each cluster rather than asking which, and does not state a site's limits, a job's state or a time from general knowledge.
 - `approvals.injection_check` takes `cards`, `all` or `off`, with `cards` the default, which checks reads before a change as before. With `all`, every read is checked as the turn goes, and an answer whose turn read instructions addressed to the assistant shows a notice under it naming the reads, even when no change follows. The model is not told. `approvals.injection_base_url` and `approvals.injection_api_key_file` give the check an endpoint of its own. The README's new "Sizing the injection check" section says how to choose.
 - Each tool result reaches the model between start and end markers that name the tool and its call, and the prompt says that everything between them is data. The stored conversation, the page and the injection check see results without them.
