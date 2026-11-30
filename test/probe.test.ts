@@ -216,3 +216,18 @@ test('a timeout that is not a number of seconds is refused', async () => {
   assert.equal(run.code, 2);
   assert.match(run.out, /--timeout must be a number/);
 });
+
+test('an endpoint the app would refuse is refused before any request', async () => {
+  for (const [url, reason] of [
+    ['http://llm.example.edu/v1', /must be an https address, or http to this host/],
+    ['not a url', /must be a URL/],
+  ] as const) {
+    const run = await new Promise<Run>((done) => {
+      execFile(process.execPath, [PROBE, '--base-url', url, '--model', 'm'], (error, _stdout, stderr) =>
+        done({ code: error ? Number(error.code) : 0, out: stderr }),
+      );
+    });
+    assert.equal(run.code, 2, url);
+    assert.match(run.out, reason);
+  }
+});

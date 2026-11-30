@@ -29,13 +29,7 @@ sudo git clone --branch v0.1.0 https://github.com/Sweet-and-Fizzy/ood-agent.git 
 
 Each release also has an archive of the same files on its GitHub release page. A branch such as `main` holds no built files and will not run.
 
-The per-user server needs Node 22 or later. Check with `node --version` as an ordinary user. On RHEL and Rocky 8 and 9:
-
-```sh
-sudo dnf module reset nodejs
-sudo dnf module enable nodejs:22
-sudo dnf install nodejs
-```
+It needs Open OnDemand 4.1 or later, whose packages bring the Node 22 it runs on.
 
 ## 3. Write the settings
 
@@ -50,7 +44,7 @@ ui:
   name: Research Computing Assistant
 ```
 
-If your endpoint needs a key, each user keeps their own in `~/.config/ondemand/ood-agent/key`, and you set `model.api_key_file`; see [The model key](models.md#the-model-key). [Settings](settings.md) lists everything else.
+If your endpoint needs a key, each user keeps their own in `~/.config/ondemand/ood-agent/key`, and you set `model.api_key_file`; see [The model key](models.md#the-model-key). With `model.api_key_file` set, every user needs a key file there: for a user without one, the assistant is off. [Settings](settings.md) lists everything else.
 
 ## 4. Check the model
 
@@ -78,7 +72,18 @@ Before you add either group, answer the question in [SECURITY.md](../SECURITY.md
 
 ## 6. Turn it on
 
-Set `enabled: true` in ood-agent's settings. Users get the change the next time their per-user server starts, or straight away after "Restart Web Server" in the Dashboard's Help menu. To restart everyone's:
+Set `enabled: true` in ood-agent's settings.
+
+Open OnDemand normally registers a system app with each user's server the first time someone opens it, and a user's server includes only apps already registered when it starts. Register the assistant once, so the full page and the Dashboard panel's script are served from the start:
+
+```sh
+sudo /opt/ood/nginx_stage/sbin/nginx_stage app \
+  --user=<an ordinary user> --sub-uri=/pun --sub-request=/sys/ood-agent
+```
+
+Name any ordinary portal account; `root` is refused. One command per site, not per user. If that account has no server running, the command prints an nginx `[emerg]` line and exits 1 although the registration was written; check with `ls /var/lib/ondemand-nginx/config/apps/sys/ood-agent.conf`.
+
+Users get the change the next time their per-user server starts, or straight away after "Restart Web Server" in the Dashboard's Help menu. To restart everyone's:
 
 ```sh
 sudo /opt/ood/nginx_stage/sbin/nginx_stage nginx_clean --force
@@ -88,7 +93,7 @@ The assistant is at `/pun/sys/ood-agent/`, and appears in the Dashboard's Jobs m
 
 ### On every Dashboard page
 
-The assistant can also sit in the corner of each Dashboard page, as a button that opens a small panel with the same conversations as the full page.
+The assistant can also sit in the corner of each Dashboard page, as a button that opens a small panel with the same conversations as the full page. A link in the panel opens the full page at the same conversation, and whether the panel is open, and which conversation it shows, carry over as the user moves between Dashboard pages in the same tab.
 
 1. Copy `contrib/ood-agent.js` to `/var/www/ood/public/ood-agent.js`.
 2. Add it to a file in `/etc/ood/config/ondemand.d/`:
@@ -115,10 +120,11 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 
 | What you see | Usual cause | What to do |
 |---|---|---|
-| "The assistant is not available at this site" | The settings turned it off | The log line `ood-agent: off: <reason>` says why: `enabled` not set, a setting it does not understand, a settings file not owned by root, or a model key file it refuses. Fix it and restart the user's server |
-| No button on Dashboard pages | The panel script is not loaded, or the assistant is off | Check `custom_javascript_files` and that `/var/www/ood/public/ood-agent.js` exists; the button only shows when the full page works |
-| An answer stops with an error from the model | The endpoint refused the request | The log has `ood-agent: the model refused a request (...)`. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
-| The assistant says it cannot see jobs or files | ood-api's helper did not start | `ood-agent: tool server ood-api could not start (...)`. Check that `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` exists, that ood-api has `local: true`, and that the per-user server's environment carries no `OOD_API_` variable ood-api does not know |
+| "App has not been initialized" at `/pun/sys/ood-agent/` | The app was never registered with NGINX | Run the `nginx_stage app` command in [step 6](#6-turn-it-on), then restart the user's server |
+| "The assistant is not available at this site" | The settings turned it off | The log line `ood-agent: off: <reason>` says why: `enabled` not set, a settings file that is missing, cannot be parsed, is not owned by root or is writable by group or others, a setting it does not understand, or, with `model.api_key_file` set, a user with no key file or one it refuses. Fix it and restart the user's server |
+| No button on Dashboard pages | The panel script is not loaded, the app is not registered, or the assistant is off | Check `custom_javascript_files`, that `/var/www/ood/public/ood-agent.js` exists, and that `/pun/sys/ood-agent/assets/widget.js` loads; the button only shows when the full page works |
+| An answer stops with an error from the model | The endpoint refused the request, could not be reached, or timed out | A refusal is logged as `ood-agent: the model refused a request (...)`; an unreachable endpoint or a timeout shows only on the page. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
+| The page says the assistant cannot see jobs or files | ood-api's helper cannot be used | Check that `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` exists, that ood-api has `local: true`, and that the per-user server's environment carries no `OOD_API_` variable ood-api does not know. After a question, the log also has `ood-agent: tool server ood-api could not start (...)` when the helper fails to start |
 | The assistant says XDMoD is unavailable | xdmod-mcp did not start | `ood-agent: tool server xdmod could not start (...)`; see [More tool servers](tool-servers.md) |
 | Long conversations stop with a message that they no longer fit | `context.window_tokens` is larger than the model's real context | Set it to the model's context size; see [Settings](settings.md#long-conversations) |
 | The site's policies seem ignored | They could not be read, or are too long | `ood-agent: the site's policies ...` in the log; see [the site's policies](settings.md#the-sites-policies) |

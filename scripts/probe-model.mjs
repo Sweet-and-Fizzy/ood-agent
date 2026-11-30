@@ -25,6 +25,19 @@ if (!values['base-url'] || !values.model) {
   console.error('usage: probe-model.mjs --base-url URL --model NAME [--key-file PATH] [--timeout SECONDS]');
   process.exit(2);
 }
+// The same rule as the app's settings: https, or plain http only to this host.
+let endpoint;
+try {
+  endpoint = new URL(values['base-url']);
+} catch {
+  console.error('--base-url must be a URL');
+  process.exit(2);
+}
+const local = endpoint.hostname === 'localhost' || endpoint.hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(endpoint.hostname);
+if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local)) {
+  console.error('--base-url must be an https address, or http to this host (localhost, 127.x.x.x or [::1]), as the app requires');
+  process.exit(2);
+}
 const timeoutSeconds = Number(values.timeout);
 if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
   console.error('--timeout must be a number of seconds');

@@ -17,7 +17,7 @@ It is for anyone who uses the portal: a researcher who wants to know why last ni
 
 ![The full-page chat explaining that a job failed because it ran out of memory](docs/images/full-page-answer.jpg)
 
-![A confirmation card for submitting a job, showing the account, cluster, job name, output path, partition and the full job script](docs/images/approval-card.jpg)
+![A confirmation card for submitting a job, showing the account, cluster, job name, output path, partition and the start of the job script](docs/images/approval-card.jpg)
 
 ## How it works
 
@@ -49,7 +49,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 ## Requirements
 
-- Open OnDemand 4.x, with Node 22 or later in the per-user server. On RHEL and Rocky 8 and 9, `dnf module enable nodejs:22` provides it.
+- Open OnDemand 4.1 or later, whose packages bring the Node 22 the assistant runs on.
 - ood-api v0.6.0 or later, installed as a system app. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway. The [model probe](docs/models.md#checking-a-model-before-turning-it-on) checks one before you turn the assistant on.
 - For XDMoD, optionally, xdmod-mcp 0.1 or later; see [More tool servers](docs/tool-servers.md).

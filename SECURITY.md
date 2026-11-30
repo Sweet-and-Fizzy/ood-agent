@@ -10,7 +10,7 @@ So before setting `enabled: true`, decide whether every page that can appear on 
 
 One case deserves a closer look. A site that has removed the shell and the Job Composer and confined the Dashboard's file browser, and then enables job submission in ood-api for the assistant, gives pages on the portal's address back the ability to submit jobs.
 
-The same holds for Connect XDMoD: a page on the portal's address could connect the user's assistant to another XDMoD account, or read the assistant's answers. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
+The same holds for Connect XDMoD, which a page on the portal's address can reach as the user. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
 ## What runs as the user
 
@@ -22,27 +22,25 @@ A tool counts as a change unless it declares itself read-only, no word in its na
 
 Every change is shown on a card with its full arguments, such as the whole job script, and runs only after the user clicks Confirm. A change whose card would be longer than `limits.preview_chars` is refused rather than shown in part. An approved change runs at most once, a card expires after `approvals.expire_minutes`, and a change the user declined is not proposed again in the same turn.
 
-![A confirmation card for deleting a directory, warning that something the assistant read contains instructions addressed to it](docs/images/injection-warning.jpg)
+![A confirmation card for deleting a file, warning that something the assistant read contains instructions addressed to it](docs/images/injection-warning.jpg)
 
 ## The injection check
 
 Text the assistant reads can carry instructions: a note in a log, an HTML comment, a cell in a CSV. Before a change is shown for approval, the reads that led to it are checked by a model for instructions addressed to the assistant, and the card warns when it finds one. With `approvals.injection_check: all`, every read is checked as the turn goes, and an answer shaped by such a read says so too.
 
-The check only adds warnings. It never approves or blocks anything, and like any model it can miss. A read longer than about 16,000 characters is checked at its start and end only. [Models](docs/models.md#checking-the-approval-checks-with-your-model) has a set of planted reads to measure it with your model.
+The check only adds warnings. It never approves or blocks anything, and like any model it can miss. [Models](docs/models.md#checking-the-approval-checks-with-your-model) has a set of planted reads to measure it with your model.
 
 ## The model endpoint
 
-Each request carries the conversation, including the text of files and job output the assistant read. Use an endpoint you trust with that, and reach it over `https`. The settings accept an `http` address for `model.base_url` and `approvals.injection_base_url`, for an endpoint on the portal host itself; on any other network, requests and the user's key would cross it unencrypted.
+Each request carries the conversation, including the text of files and job output the assistant read. Use an endpoint you trust with that. The model and injection-check endpoints must be `https`, or `http` only to `localhost`, `127.x.x.x` or `[::1]` on the portal host itself.
 
 ## Links in answers
 
 Answers are rendered as Markdown with no images, no styles and no script. Links may point to `http`, `https`, `mailto` or a portal path a tool gave, and each external link shows its host beside it.
 
-A read with planted instructions could steer the model into writing a link whose address carries something from the conversation. Nothing leaves unless the user clicks it, which is why the host is shown. The injection check is the other defence.
-
 ## Keys and tokens
 
-The assistant runs as the user, so any key it can read, the user can read too. A model key is read from a file in the user's home that must be owned by them and readable only by them; ood-api's file tools refuse everything under `~/.config/ondemand`, so the model cannot read it through them. A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host.
+The assistant runs as the user, so any key it can read, the user can read too. A model key is read from a file in the user's home that must be owned by them and readable only by them. Keep it under `~/.config/ondemand/ood-agent/`, as the installation guide does: ood-api's file tools refuse everything under `~/.config/ondemand`, so the model cannot read it through them. A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host.
 
 An XDMoD token pasted into Connect XDMoD is kept only in the memory of the user's per-user server. It is never written to disk, a conversation, the log or a response, the model never sees it, and it reaches xdmod-mcp on an inherited pipe rather than its arguments or environment. It is gone when the per-user server stops.
 

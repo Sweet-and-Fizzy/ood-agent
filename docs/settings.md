@@ -12,15 +12,15 @@ model:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | off | Must be `true` for the app to run |
-| `model.base_url` | | The chat completions endpoint, ending before `/chat/completions` |
+| `model.base_url` | | The chat completions endpoint, ending before `/chat/completions`. It must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on the portal host |
 | `model.name` | | The model name sent with each request |
 | `model.api_key_file` | none | A key file in the user's home, such as `~/.config/ondemand/ood-agent/key`; see [The model key](models.md#the-model-key) |
 | `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
 | `tools.writes` | `[]` | Tool names to treat as changes, needing approval, whatever the tool says about itself |
-| `servers.<name>.command` | none | Adds a tool server, such as xdmod-mcp. The name is lowercase letters and digits, at most 16, and not `ood`; its tools are offered as `<name>__<tool>`. The command is an absolute path |
+| `servers.<name>.command` | none | Adds a tool server, such as xdmod-mcp. The name starts with a lowercase letter, is lowercase letters and digits, at most 16, and is not `ood`; its tools are offered as `<name>__<tool>`. The command is an absolute path |
 | `servers.<name>.args` | `[]` | Arguments passed to the command |
 | `servers.<name>.env` | `[]` | Names of environment variables passed through to the server, each matching `^[A-Z_][A-Z0-9_]*$` and not starting with `OOD_API_` |
-| `servers.<name>.display` | | The name shown to users, such as `XDMoD` |
+| `servers.<name>.display` | | The name shown to users, such as `XDMoD`; required |
 | `servers.<name>.charts.origin` | none | The site's XDMoD address, as `https://`. Charts from a server without it are ignored; see [Charts](tool-servers.md#charts) |
 | `servers.<name>.connect.kind` | none | Lets users connect an account to this server; only `xdmod` is supported, and only one server may set `connect` |
 | `servers.<name>.connect.check_args` | | Arguments that check a token, as a non-empty list; required with `connect` |
@@ -42,13 +42,13 @@ model:
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `approvals.injection_check` | `cards` | Which reads are checked for instructions addressed to the assistant. `cards`: before a change is shown for approval, the turn's reads are checked and the card warns. `all`: every read is checked as the turn goes, and an answer shaped by such a read also says so, including one that asks for approval in prose. `off`: none. See [Sizing the injection check](models.md#sizing-the-injection-check) |
 | `approvals.injection_model` | the chat model | The model that does the check. Required with `injection_base_url` |
-| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity |
+| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity. https, or http to the portal host, as for `model.base_url` |
 | `approvals.injection_api_key_file` | none | The key for `injection_base_url`, under the same rules as `model.api_key_file`. The chat model's key is never sent to the check's endpoint |
-| `ui.name`, `ui.welcome`, `ui.starters` | | The page's title, welcome text and suggested first questions |
+| `ui.name`, `ui.welcome`, `ui.starters` | "Assistant", "Ask about your jobs and files.", none | The page's title, welcome text and suggested first questions |
 | `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box; `""` for none |
 | `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
 | `ui.theme.accent`, `ui.theme.background`, `ui.theme.text` | | Colours, as CSS colour values such as `#1f6feb` |
-| `prompt.file` | none | A file with the site's own instructions for the model, added after the app's and after the site's policies (see below). Use it for what only this assistant needs; policies every assistant should follow belong in `agents.d` |
+| `prompt.file` | none | A file with the site's own instructions for the model, readable by every user, added after the app's and after the site's policies (see below). Use it for what only this assistant needs; policies every assistant should follow belong in `agents.d` |
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
 `limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
@@ -65,7 +65,7 @@ Each running turn calls the model and holds one tool helper, about 50 MB, on the
 
 ## Conversations
 
-Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Free-text feedback on a not-helpful rating is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
+Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Ratings are sent with `PUT api/threads/:id/messages/:message_id/rating` and `{ "rating": "helpful" | "not_helpful" }`. Free-text feedback on a not-helpful rating, at most 500 characters, is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
 
 Conversations are kept in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
