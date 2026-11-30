@@ -1513,6 +1513,9 @@ oa-chart {
   grid-column: 3;
   --pane-room: calc(100cqi - 17rem - 30rem);
   display: grid;
+  /* One column no wider than the pane, so a long title or chart name cannot
+     widen what is inside it past the pane's edge. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   width: min(26rem, var(--pane-room));
   min-height: 0;
@@ -1554,6 +1557,7 @@ oa-chart {
 
 .pane-body {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: var(--s-3);
   min-height: 0;
