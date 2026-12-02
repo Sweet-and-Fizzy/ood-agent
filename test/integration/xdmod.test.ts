@@ -78,7 +78,6 @@ async function site(): Promise<Site> {
         args: ['serve', '--config', CONFIG, '--insecure'],
         display: 'XDMoD',
         connect: { kind: 'xdmod', check_args: ['check-token', '--config', CONFIG, '--insecure'], url: 'https://localhost:9007' },
-        egress: false,
       },
     },
   }, true); // development: a fake model on a high loopback port
