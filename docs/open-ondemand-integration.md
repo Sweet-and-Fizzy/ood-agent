@@ -53,7 +53,7 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | Open OnDemand feature | How it's used | Published interface? |
 |---|---|---|
 | System apps under `/var/www/ood/apps/sys` | Both apps install there; ood-agent appears in the Dashboard's Jobs menu through `manifest.yml` | Yes |
-| `nginx_stage app` | Registers `sys/ood-agent` once per site, so the panel script is served before a user first opens the app. We run it once under any ordinary user's name to write the site-wide config | Yes, though we'd welcome a better way |
+| `nginx_stage app_reset` | The panel loads on Dashboard pages before a user has opened the assistant, so `sys/ood-agent` is registered once per site ahead of time: touch its config file and run `app_reset`, as the `ondemand` package does for its own apps | Partly: `app_reset` is documented; pre-registering this way is what Open OnDemand's packages do, not documented for other apps |
 | `/etc/ood/config/apps/<app>/` | Each app's own root-owned `config.yml` | Yes |
 | `ondemand.d` `custom_javascript_files` | Loads a small loader from `/var/www/ood/public` that adds the assistant's panel to every Dashboard page | Yes, with a workaround (below) |
 | Browser storage on the portal origin | The panel keeps whether it's open and which conversation it shows in `localStorage` and `sessionStorage` | Informal |
