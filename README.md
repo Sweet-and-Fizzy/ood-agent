@@ -95,6 +95,7 @@ The full walkthrough is in [docs/installation.md](docs/installation.md). In shor
 | [Settings](docs/settings.md) | Every setting in `config.yml`, conversations and the site's policies |
 | [Models](docs/models.md) | Choosing and checking a model, sizing the injection check, measuring answers |
 | [More tool servers](docs/tool-servers.md) | XDMoD and other MCP servers, Connect XDMoD, charts |
+| [How it fits into Open OnDemand](docs/open-ondemand-integration.md) | The pieces, every touchpoint, where it depends on internals, and the upstream changes we'd contribute |
 | [SECURITY.md](SECURITY.md) | What the approvals protect, what they do not, and how to report a problem |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and releasing |
 

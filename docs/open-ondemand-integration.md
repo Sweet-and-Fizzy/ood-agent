@@ -1,0 +1,134 @@
+# How ood-agent fits into Open OnDemand
+
+This describes how ood-agent and ood-api plug into Open OnDemand today, every place they touch it, which of those rely on something Open OnDemand doesn't publish as an interface, and the upstream changes we'd like to contribute so the integration rests on supported interfaces. The [README](../README.md) covers what the assistant does for users, and [SECURITY.md](../SECURITY.md) covers its trust model.
+
+ood-agent, [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) and [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) are maintained by the ConnectCI team, in the Sweet-and-Fizzy organization on GitHub. We test each release against specific Open OnDemand releases, currently 4.2.5, and update for new ones as they come out.
+
+## The pieces
+
+```mermaid
+flowchart LR
+  browser["Browser"] --> dash["Dashboard page<br/>(panel script)"]
+  browser --> agent
+  subgraph host["Portal host"]
+    subgraph pun["The user's PUN, as the user"]
+      dash
+      agent["ood-agent<br/>(Node, sys app)"]
+      api["ood-api<br/>(Ruby, sys app,<br/>bin/mcp-stdio)"]
+      xd["xdmod-mcp<br/>(Python, optional)"]
+    end
+  end
+  agent -- "chat requests" --> model["The site's model endpoint"]
+  agent -- "MCP over stdio" --> api
+  agent -- "MCP over stdio" --> xd
+  api -- "ood_core" --> sched["Scheduler"]
+  api --> files["The user's files and<br/>the Dashboard's files"]
+  xd --> xdmod["The site's XDMoD"]
+```
+
+**ood-agent** is a Passenger system app at `/pun/sys/ood-agent/`, written in TypeScript with a Lit front end, running on the Node 22 that Open OnDemand 4.1 and later ship. It holds the conversation, talks to the site's OpenAI-compatible model endpoint, shows proposed changes on cards for the user to confirm, and keeps each user's conversations in their home directory.
+
+**ood-api** is a Ruby system app that offers the portal's job, file, cluster, session, project, software and quota information as tools. ood-agent starts its `bin/mcp-stdio` helper as the user for each answer and talks to it over MCP on standard input and output. The same tools can also be served over REST and HTTP MCP to clients outside the portal, behind the site's identity provider, but the assistant doesn't need that.
+
+**xdmod-mcp** is an optional Python MCP server for questions answered from the site's XDMoD.
+
+Everything runs in the user's PUN as the user. Nothing runs as root, nothing new listens on the network, and a tool can do only what the user could already do.
+
+## Why it's built this way
+
+**A system app in the PUN.** The PUN is already where Open OnDemand runs code as the signed-in user, so the assistant inherits the portal's login, the user's Unix permissions and the site's cluster configuration without adding a trust boundary. A separate service would have to impersonate users.
+
+**Tools in a separate server, over MCP.** Keeping the tools in ood-api rather than inside the assistant means the same tools, settings and audit log serve the assistant, scripts and other MCP clients, and a site can switch tools on and off in one place. MCP is the protocol most assistants and model tools now speak.
+
+**Node for the assistant, Ruby for the tools.** The tools need `ood_core` and the Dashboard's conventions, so they are Ruby. The assistant is a streaming web app with a rich front end, and Open OnDemand already ships Node and a Node app, the shell. We're open to discussing this.
+
+**Read-only by default, and every change on a card.** A fresh ood-api install offers only reads. Job submission and file writes are separate switches the site turns on, and each change the model proposes is shown in full on a card and runs once, only after the user confirms it.
+
+**The site chooses the model.** ood-agent works with any OpenAI-compatible endpoint (vLLM, Ollama, a campus gateway), and a probe checks an endpoint before a site relies on it. Open OnDemand doesn't need to host or pay for a model.
+
+## Touchpoints
+
+Every place the apps touch Open OnDemand, and whether it's a published interface.
+
+| Open OnDemand feature | How it's used | Published interface? |
+|---|---|---|
+| System apps under `/var/www/ood/apps/sys` | Both apps install there; ood-agent appears in the Dashboard's Jobs menu through `manifest.yml` | Yes |
+| `nginx_stage app` | Registers `sys/ood-agent` once per site, so the panel script is served before a user first opens the app. We run it once under any ordinary user's name to write the site-wide config | Yes, though we'd welcome a better way |
+| `/etc/ood/config/apps/<app>/` | Each app's own root-owned `config.yml` | Yes |
+| `ondemand.d` `custom_javascript_files` | Loads a small loader from `/var/www/ood/public` that adds the assistant's panel to every Dashboard page | Yes, with a workaround (below) |
+| Browser storage on the portal origin | The panel keeps whether it's open and which conversation it shows in `localStorage` and `sessionStorage` | Informal |
+| Bootstrap theme | The panel reads `data-bs-theme` and the primary colour so it matches a site's custom theme | Informal |
+| Dashboard CSP | The panel works with `csp_enabled: true` (tested on 4.2.5) | Yes |
+| `ondemand.d` profiles | The panel's `custom_javascript_files` follows the profile; the assistant's own settings don't yet | Yes, see "Profiles" |
+| `ondemand.d` loading | ood-api reads `ondemand.d` itself, repeating the Dashboard's ERB, merge and root-owned rules, to learn the settings below | No, it duplicates the Dashboard's logic |
+| The Dashboard's env file | ood-api reads `/etc/ood/config/apps/dashboard/env` for the same settings when a site sets them there | No |
+| `OOD_ALLOWLIST_PATH` / `allowlist_path` | ood-api's file tools follow the same allowlist as the Files app; without one, ood-api allows only home and temp directories, narrower than the Files app | Yes |
+| `download_enabled`, `upload_enabled` | Turning them off also turns off ood-api's file read and write tools | Yes |
+| `OOD_QUOTA_PATH`, `OOD_BALANCE_PATH` | Quota and balance answers read the same files as the Dashboard's warnings | Yes |
+| `module_file_dir` | Software answers read the Module Browser's spider files | Yes |
+| `shared_project_path`, `OOD_DATAROOT`, `OOD_PORTAL` | Find the Dashboard's data and shared projects; `OOD_PORTAL` also names the conversation store's directory | Yes |
+| Whether Files or Project Manager is installed | ood-api checks for the Files app's manifest and the Dashboard's launcher model before offering file and project tools | No |
+| `ood_core` adapters and `clusters.d` | Jobs, accounts, queues, cluster load and job history through the cluster's adapter, honouring each cluster's `job_allow?` and hidden flag | Yes |
+| Slurm through the adapter's command runner | A few accounting and partition fields `ood_core` doesn't expose: exit code, working directory and submit line of finished jobs, unscaled memory, partition memory limits, node memory. ood-api reaches the adapter's `@slurm` runner with `instance_variable_get` and calls it, so the site's bin, conf, cluster and submit host settings apply | No |
+| Batch Connect session records (`batch_connect/db`) | Lists the user's interactive sessions, linking to the Dashboard's sessions page | No |
+| Interactive apps and their `form.yml` | Finds the site's interactive apps, including sub-apps through `OOD_BC_APP_CONFIG_ROOT`, and says what each form asks for; nothing is launched | The format is documented; the lookup and merge repeat the Dashboard's, and `form.yml.erb` forms can't be described |
+| Project Manager files | Lists projects, launchers and logged jobs, and links to the launcher's page; nothing is submitted | No |
+| Dashboard and Files URLs | Answers link to Dashboard, Files and launcher pages on the same portal | Informal |
+| `/etc/ood/config/agents.d/` | Root-owned Markdown with site policy, which ood-api serves to the assistant | New. We'd like your view on the name, or we'll move it under ood-api's own config directory |
+| Dashboard plugin (optional) | ood-api's optional token page for clients outside the portal adds routes to the Dashboard through `/etc/ood/config/plugins/ood-api`. The assistant doesn't use it | Plugins are supported; the routes are ours |
+| The PUN log | ood-api writes a `key=value` line for every tool call with the user, parameters and outcome | Informal |
+| The user's home | Conversations under `~/.config/ondemand/ood-agent/`, readable only by the user, and the model key file when a site uses per-user keys | Informal |
+
+## Where we depend on internals
+
+Several touchpoints above rely on things Open OnDemand and `ood_core` don't publish, and could break in a release without notice:
+
+- Slurm fields `ood_core` doesn't expose, read through the adapter's command runner.
+- Batch Connect session records and Project Manager files, read from the Dashboard's data directory.
+- Interactive apps' forms, found and merged the way the Dashboard does it.
+- The Dashboard's configuration, read by repeating how the Dashboard loads `ondemand.d` and its env file.
+- Whether the Files app and Project Manager are installed.
+
+For now ood-api is tested against specific Open OnDemand releases and says so in its README. We'd rather depend on supported interfaces, which is what the changes below are for.
+
+The panel's loader is a smaller workaround. `custom_javascript_files` joins each entry onto the public URL, so reaching a system app's own assets takes a `../` path we'd rather sites didn't rely on, and the site copies a short loader into `/var/www/ood/public` instead.
+
+## Upstream changes we'd like to contribute
+
+Each keeps existing behaviour and would remove one of the dependencies above. We'd send PRs with tests in the existing style, shaped however you'd prefer, or take a different approach if you have one in mind.
+
+1. **`ood_core`: a few more Slurm fields through the public interface.** An optional `fields:` list on `info_historic` whose results land in each job's `native` hash (ExitCode, WorkDir, SubmitLine, NNodes, AdminComment), an owner filter, and unscaled memory; memory limits, default time and the partition's own QoS on `QueueInfo`, next to the existing `allow_qos`, `deny_qos` and `max_time`; and memory on `NodeInfo`.
+2. **Dashboard: sessions, projects and app forms that other apps in the PUN can read.** A small Ruby library, or a documented and versioned layout for the session records and project files, that other apps can rely on. The Dashboard's existing project and session JSON views could be the shape, and the same could describe an interactive app's form as the Dashboard computes it.
+3. **Dashboard: a supported way to learn the site's settings.** The allowlist, the upload and download switches, quota and balance paths and the data root, without each app re-reading `ondemand.d` and the Dashboard's env file.
+4. **Dashboard: load a script from a system app.** Let `custom_javascript_files` take an absolute `/pun/sys/...` path, or offer a small extension point for a panel or navbar item, so no file is copied into `/var/www/ood/public`.
+
+## Profiles
+
+Sites at the Appverse meeting asked for the assistant to follow Open OnDemand profiles. The panel already does, through `custom_javascript_files`. Next, ood-agent's own settings will:
+
+- A `profiles:` block in ood-agent's `config.yml`, keyed by the site's profile names, with each profile overriding the top-level settings, as `ondemand.d` does.
+- The profile chosen the way the Dashboard chooses it: the hostname with `host_based_profiles`, then the user's choice in their settings, then a profile named after the hostname, then `default_profile`. The user's choice means reading the Dashboard's user settings file, which is another reason we'd like the current profile exposed.
+- A profile chosen by hostname can set anything, including the model, tool servers and what changes are allowed. A profile the user chooses can change presentation and narrow what's allowed, but not change the model or loosen anything, since users can switch profiles themselves.
+
+If the Dashboard exposed the current profile to other apps, for example in the PUN's environment or a small API, ood-agent wouldn't need to repeat the Dashboard's selection logic.
+
+## Packaging
+
+Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs `bundle install` for ood-api; ood-agent's releases include its built files, so nothing is built on the portal host. A package built against `ondemand-nodejs` and `ondemand-ruby`, which touches its app config in `%post` and runs `update_nginx_stage` in `%posttrans` as the `ondemand` package does for its own apps, would make install and upgrade routine. We'd like your view on whether that belongs in the Appverse, as an optional `ondemand-*` package, or elsewhere.
+
+## What it doesn't do
+
+- It doesn't launch interactive sessions or submit Project Manager launchers. It links to the Dashboard page where the user does that.
+- It doesn't give the model a shell, or reach anything beyond ood-api's tools and the tool servers a site adds.
+- It sends nothing to us, the ood-agent developers. Conversations stay in the user's home, and questions go only to the site's model endpoint.
+- It doesn't yet translate its interface or prompts. Its strings are in one place, ready for Open OnDemand's locales.
+
+## Questions for the Open OnDemand team
+
+1. Is a system app in the PUN the integration you'd recommend for something like this, or would you rather see it as a Dashboard plugin or something else?
+2. Which of the upstream changes would you want, and in what shape?
+3. Would you rather document and version the data layouts than add new APIs?
+4. Should ood-api keep re-reading `ondemand.d` and the Dashboard's env file, or is there a way you'd prefer other apps learn the site's settings?
+5. Would you expose the current profile to other apps?
+6. Where should packaging live?
+7. What would you want to see before recommending it to sites?
