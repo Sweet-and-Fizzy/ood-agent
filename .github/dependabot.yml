@@ -8,8 +8,8 @@ updates:
     open-pull-requests-limit: 5
     # Grouped so a week's updates arrive as one or two PRs rather than one per
     # package. Majors are left out of the groups and come as their own PRs, so
-    # one breaking release does not hold back the rest. Security fixes come
-    # through on their own so they are never buried in a routine batch.
+    # one breaking release does not hold back the rest. Security fixes arrive
+    # together in a PR of their own, never mixed into a routine batch.
     groups:
       security:
         applies-to: security-updates
