@@ -1,1 +1,0 @@
-- GH Actions `shell: bash` is `-eo pipefail`: `[ -n "$v" ] && grep ... | xargs` as the LAST command in an && list exits the step when grep finds nothing (verified 2026-12-03, ood-agent-tryit demo-image.yml). Check this pattern in future workflow reviews.
