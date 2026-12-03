@@ -72,6 +72,8 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 **Maturity.** v0.2.0, an early release. It runs on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, answering through Qwen3.6 35B on a campus model gateway. Treat it as early software.
 
+**Accessibility.** Every pull request runs axe-core against WCAG 2.2 level AA on about two dozen screens of the full page and the Dashboard panel, in light and dark themes and at phone width. The browser tests also check the controls by keyboard, what the screen reader's live region announces while an answer is written, and reduced motion. Charts have a table view. The main flow has been checked with VoiceOver in Chrome on macOS; it has not yet been tested with NVDA or JAWS, and there is no formal conformance report.
+
 **Schedulers.** Job and file tools work on every scheduler Open OnDemand supports. Job history, efficiency findings, accounts, queues and cluster load come from Slurm; on other schedulers the assistant says it cannot see them. See ood-api's [scheduler support](https://github.com/Sweet-and-Fizzy/ood-api#before-you-evaluate).
 
 **What it can change.** Only what ood-api has switched on. A fresh ood-api install is read-only; job submission and file writes are separate switches. Every change is proposed on a card that shows exactly what will run, runs only after the user clicks Confirm, and runs at most once. A second check looks at what the assistant read for instructions planted in files or job output, and warns on the card.
