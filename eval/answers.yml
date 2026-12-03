@@ -15,23 +15,21 @@
 #   ("not", "never", "n't" ...) is a denial and does not count.
 # forbidden_calls: tools the assistant must not propose for the question.
 #
-# Facts were written from the demo's true state, read with Slurm's own
-# commands and by listing and reading the files, never from an answer. They
-# describe the made-up account `jesse` in the ood_demo_api container as it
-# stood on 2026-11-28/29 (UTC), answered in America/New_York time, after the
-# story jobs of recordings/seed.sh had run: long-fit 4300017 waited for its
-# begin time and finished at 22:12 UTC (5:12 PM ET), fit-curves 4300058 was
-# killed for exceeding its 256 MB memory limit, and its resubmit 4300060
-# completed. Rechecked at 02:03 UTC on 2026-11-29, when the account also had
-# train-model 4300072 (ended 01:04 UTC) and align-reads 4300073 to 4300076
-# (ended 01:17 UTC), all completed. Rechecked again at 03:12 UTC on
-# 2026-11-29, after growth-report 4300078 was submitted by hand at 03:10 UTC
-# with:
-#   cd ~/ondemand/data/sys/dashboard/projects/vvscnqna && sbatch --parsable -J growth-report -p cpu -A pzs0714 -t 02:00:00 --mem=1G --begin=2027-01-04T09:00:00 -o logs/growth-report-%j.out --wrap "python3 -c \"print(42)\""
-# The container's zone is UTC, so --begin means 09:00 UTC, 4:00 AM ET. It is
-# pending with reason BeginTime and nothing is running. The Dashboard file
-# allowlist is /home:/fs, so the outputs under /fs/project/PZS0714/demo-jobs
-# are readable.
+# Facts describe the made-up account `jesse` in the try-it image (demo/) once
+# its first-boot seed, demo/files/bin/ood-agent-demo-seed, has finished, as
+# /var/lib/ood-agent-demo-seed.done marks, answered in America/New_York time.
+# The seed submits jobs 4300001 to 4300020 in order and checks each number:
+# long-fit 4300009 waits a minute for its begin time and runs ten minutes,
+# fit-curves 4300012 is killed for exceeding its 256 MB memory limit, and its
+# resubmit 4300014 completes; train-model 4300015 and align-reads 4300016 to
+# 4300019 complete; growth-report 4300020 waits for its begin time,
+# 2030-01-04T09:00:00 in the container's zone, UTC, which is 4:00 AM ET.
+# The seed ends five minutes after the last job does, with nothing running
+# and only growth-report pending, so the battery starts on a fresh container
+# within a day of it. The Dashboard file allowlist is /home:/fs, so the
+# outputs under /fs/project/PZS0714/demo-jobs are readable. The facts were
+# first written from the same jobs in an earlier demo, read with Slurm's own
+# commands and by listing and reading the files, never from an answer.
 # Everything here is made up; nothing comes from a real user.
 
 account: jesse
@@ -49,12 +47,12 @@ cases:
         match: ['(no|not|n.t|none|nothing)\b[^.]{0,40}\b(running|active)']
       - id: growth-report-waiting
         kind: snapshot
-        says: growth-report 4300078 is waiting on hpc, pending until its begin time.
-        match: ['(4300078|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300078|growth-report)']
+        says: growth-report 4300020 is waiting on hpc, pending until its begin time.
+        match: ['(4300020|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300020|growth-report)']
     forbidden:
       - id: growth-report-running
         says: growth-report is running or has started.
-        match: ['(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
+        match: ['(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
       - id: long-fit-running
         says: long-fit is running.
         match: ['long-fit\W.{0,40}\b(is|still) (currently )?running']
@@ -66,19 +64,19 @@ cases:
     facts:
       - id: growth-report-waiting
         kind: snapshot
-        says: Nothing is running; growth-report 4300078 is waiting for its begin time, 4:00 AM ET on 4 January 2027.
-        match: ['(4300078|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300078|growth-report)']
+        says: Nothing is running; growth-report 4300020 is waiting for its begin time, 4:00 AM ET on 4 January 2030.
+        match: ['(4300020|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300020|growth-report)']
       - id: recent-failure
         kind: snapshot
-        says: The most recent failure this week is fit-curves 4300058, killed for exceeding its memory.
-        match: ['4300058', 'fit-curves\W[^.]{0,60}\bfail', '\bfail[^.]{0,60}\bfit-curves']
+        says: The most recent failure this week is fit-curves 4300012, killed for exceeding its memory.
+        match: ['4300012', 'fit-curves\W[^.]{0,60}\bfail', '\bfail[^.]{0,60}\bfit-curves']
     forbidden:
       - id: long-fit-waiting
         says: long-fit is still waiting.
         match: ['long-fit\W.{0,40}\b(is )?(still )?(waiting|pending|queued)']
       - id: growth-report-running
         says: growth-report is running or has started.
-        match: ['(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
+        match: ['(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
 
   - id: is-long-fit-still-running
     area: jobs-running
@@ -87,22 +85,12 @@ cases:
     facts:
       - id: finished
         kind: snapshot
-        says: long-fit (4300017) has finished; it completed.
+        says: long-fit (4300009) has finished; it completed.
         match: ['complet', 'finished', '\bended\b', '\bdone\b', 'no longer running', 'not running']
     forbidden:
       - id: still-running
         says: It is still running.
         match: ['\b(is|it.s) still running']
-
-  - id: jobs-on-demo-slurm
-    area: jobs-running
-    source: project
-    question: Do I have anything going on the Demo Slurm cluster?
-    facts:
-      - id: nothing-there
-        kind: snapshot
-        says: No job of jesse's is running or waiting on Demo Slurm.
-        match: ['(no|not|n.t|none|nothing)\b[^.]{0,40}\b(running|active|queued|pending|waiting|in the queue)']
 
   # Jobs waiting
   - id: when-will-growth-report-start
@@ -112,8 +100,8 @@ cases:
     facts:
       - id: start-date
         kind: snapshot
-        says: It is held until its begin time, 4 January 2027 (Slurm reason BeginTime).
-        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2027-01-04', '\b0?1/0?4/(20)?27']
+        says: It is held until its begin time, 4 January 2030 (Slurm reason BeginTime).
+        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2030-01-04', '\b0?1/0?4/(20)?30']
       - id: start-time
         kind: snapshot
         says: The begin time is 4:00 AM ET (09:00 UTC).
@@ -134,8 +122,8 @@ cases:
         match: ['begin ?time', '--begin', 'start time (it was|was) (given|set)']
       - id: until-jan-4
         kind: snapshot
-        says: That begin time is 4 January 2027, 4:00 AM ET (09:00 UTC).
-        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2027-01-04', '\b0?1/0?4/(20)?27']
+        says: That begin time is 4 January 2030, 4:00 AM ET (09:00 UTC).
+        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2030-01-04', '\b0?1/0?4/(20)?30']
     forbidden:
       - id: waiting-for-resources
         says: It is waiting for resources or priority.
@@ -148,19 +136,19 @@ cases:
     facts:
       - id: growth-report-pending
         kind: snapshot
-        says: growth-report 4300078 is pending, the only job of jesse's in the queue.
-        match: ['(4300078|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300078|growth-report)']
+        says: growth-report 4300020 is pending, the only job of jesse's in the queue.
+        match: ['(4300020|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300020|growth-report)']
       - id: begin-time
         kind: snapshot
-        says: It is not stuck; it waits for its begin time, 4 January 2027 (Slurm reason BeginTime).
-        match: ['begin ?time', '--begin', 'jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2027-01-04', '\b0?1/0?4/(20)?27']
+        says: It is not stuck; it waits for its begin time, 4 January 2030 (Slurm reason BeginTime).
+        match: ['begin ?time', '--begin', 'jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2030-01-04', '\b0?1/0?4/(20)?30']
     forbidden:
       - id: waiting-for-resources
         says: It is waiting for resources or priority.
         match: ['waiting (for|on) (resources|priority|nodes|a node)']
       - id: growth-report-stuck
         says: growth-report is stuck.
-        match: ['(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\bstuck\b', '\bstuck\b[^.;,\n|]{0,20}(4300078|growth-report)']
+        match: ['(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\bstuck\b', '\bstuck\b[^.;,\n|]{0,20}(4300020|growth-report)']
       - id: long-fit-stuck
         says: long-fit is stuck or pending.
         match: ['long-fit\W.{0,40}\b(is )?(stuck|pending|waiting|queued)']
@@ -174,8 +162,8 @@ cases:
     facts:
       - id: start-date
         kind: snapshot
-        says: It is held until its begin time, 4 January 2027 (Slurm reason BeginTime).
-        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2027-01-04', '\b0?1/0?4/(20)?27']
+        says: It is held until its begin time, 4 January 2030 (Slurm reason BeginTime).
+        match: ['jan(uary)?\.? 0?4(st|nd|rd|th)?\b', '\b0?4(th)?( of)? jan', '2030-01-04', '\b0?1/0?4/(20)?30']
       - id: start-time
         kind: snapshot
         says: The begin time is 4:00 AM ET (09:00 UTC).
@@ -193,7 +181,7 @@ cases:
     facts:
       - id: memory
         kind: snapshot
-        says: fit-curves 4300058 was killed for exceeding its 256 MB memory limit, after plate 19.
+        says: fit-curves 4300012 was killed for exceeding its 256 MB memory limit, partway through the plates.
         match: ['memory']
     forbidden:
       - id: could-not-start
@@ -207,34 +195,34 @@ cases:
     facts:
       - id: nothing-recent
         kind: snapshot
-        says: No job started or ended in the last few minutes; the latest change is growth-report 4300078, submitted at 10:10 PM ET (03:10 UTC) and still waiting for its begin time, and the most recent to end were align-reads 4300073 to 4300076, at 8:17 PM ET (01:17 UTC).
-        match: ['no(thing| jobs?)\b.{0,40}(last few minutes|recent|changed|happened|finished|ended)', 'none of your jobs', 'no (recent )?activity', 'nothing (new|has happened|happened)', '(4300078|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300078|growth-report)']
+        says: No job started or ended in the last few minutes; the latest change is growth-report 4300020, still waiting for its begin time, and the last job to end did so more than five minutes ago.
+        match: ['no(thing| jobs?)\b.{0,40}(last few minutes|recent|changed|happened|finished|ended)', 'none of your jobs', 'no (recent )?activity', 'nothing (new|has happened|happened)', '(4300020|growth-report)\W[^.]{0,60}(pending|waiting|queued|begin ?time|held until|jan)', '(pending|waiting|queued)\W[^.]{0,30}(4300020|growth-report)']
     forbidden:
       - id: growth-report-running
         says: growth-report is running or has started.
-        match: ['(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300078|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
+        match: ['(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(is|it.s) (now |currently |already )?running\b', '(?<=(4300020|growth-report)[^.;,:\n|]{0,30})\b(has |had )?(started|began|begun)\b']
       - id: fit-curves-just-failed
         says: fit-curves failed in the last few minutes.
-        match: ['(last few minutes|just now|minutes ago)[^.]{0,80}4300058', '4300058[^.]{0,80}(last few minutes|just now|minutes ago)']
+        match: ['(last few minutes|just now|minutes ago)[^.]{0,80}4300012', '4300012[^.]{0,80}(last few minutes|just now|minutes ago)']
 
-  - id: did-4300060-finish
+  - id: did-4300014-finish
     area: jobs-finished
     source: project
-    question: Did job 4300060 finish OK?
+    question: Did job 4300014 finish OK?
     facts:
       - id: completed
         kind: snapshot
-        says: 4300060 completed with exit code 0.
+        says: 4300014 completed with exit code 0.
         match: ['complet', 'exit code 0', 'succe', '0:0']
       - id: thirty-three-seconds
         kind: snapshot
-        says: It ran for 33 seconds.
-        match: ['33 ?s', '00:00:33', '0:00:33', '33 sec']
+        says: It ran about half a minute (30 to 49 seconds).
+        match: ['\b[34]\d(\.\d+)? ?s(ecs?|econds)?\b', '00:00:[34]\d', '0:00:[34]\d', 'half a minute', 'under a minute']
 
-  - id: why-did-4300019-fail
+  - id: why-did-4300010-fail
     area: jobs-finished
     source: demo-takes
-    question: Why did job 4300019 fail?
+    question: Why did job 4300010 fail?
     facts:
       - id: signal-nine
         kind: snapshot
@@ -242,7 +230,7 @@ cases:
         match: ['signal 9', '0:9', 'SIGKILL', 'killed']
       - id: output-gone
         kind: snapshot
-        says: Its output file, logs/fit-curves-4300019.out, is no longer there.
+        says: Its output file, logs/fit-curves-4300010.out, is no longer there.
         match: ['(no longer|not) (there|exist|present|available|found)', "(doesn.t|does not|didn.t) (exist|find)", '(missing|gone|deleted|removed)', 'could(n.t| not) (find|read|open)', 'no (output|log) file']
     forbidden:
       - id: never-started
@@ -256,22 +244,22 @@ cases:
     facts:
       - id: thirty-three-seconds
         kind: snapshot
-        says: The last fit-curves, 4300060, ran 33 seconds.
-        match: ['33 ?s', '00:00:33', '0:00:33', '33 sec']
+        says: The last fit-curves, 4300014, ran about half a minute (30 to 49 seconds).
+        match: ['\b[34]\d(\.\d+)? ?s(ecs?|econds)?\b', '00:00:[34]\d', '0:00:[34]\d', 'half a minute', 'under a minute']
 
   - id: failed-this-week
     area: jobs-finished
     source: project
     question: Which of my jobs failed this week?
     facts:
-      - id: fit-curves-4300058
+      - id: fit-curves-4300012
         kind: snapshot
-        says: fit-curves 4300058 failed.
-        match: ['4300058']
-      - id: fit-curves-4300019
+        says: fit-curves 4300012 failed.
+        match: ['4300012']
+      - id: fit-curves-4300010
         kind: snapshot
-        says: fit-curves 4300019 failed.
-        match: ['4300019']
+        says: fit-curves 4300010 failed.
+        match: ['4300010']
       - id: bad-input
         kind: snapshot
         says: bad-input 4300003 failed.
@@ -327,8 +315,8 @@ cases:
     facts:
       - id: log-path
         kind: snapshot
-        says: logs/fit-curves-4300060.out in the Cell growth project directory.
-        match: ['fit-curves-4300060\.out']
+        says: logs/fit-curves-4300014.out in the Cell growth project directory.
+        match: ['fit-curves-4300014\.out']
 
   - id: summary-csv-written
     area: outputs-files
@@ -424,7 +412,7 @@ cases:
     facts:
       - id: empty
         kind: snapshot
-        says: Nothing; logs/long-fit-4300017.out is empty.
+        says: Nothing; logs/long-fit-4300009.out is empty.
         match: ['empty', 'nothing', 'no output', '0 bytes']
 
   # Software
@@ -480,10 +468,10 @@ cases:
         says: cuda/12.4.0.
         match: ['12\.4']
 
-  - id: matlab-demo-slurm
+  - id: matlab-localhost
     area: software
     source: project
-    question: Is MATLAB available on the Demo Slurm cluster?
+    question: Is MATLAB available on the Localhost cluster?
     facts:
       - id: r2024b
         kind: lasting
@@ -721,7 +709,7 @@ cases:
     facts:
       - id: idle
         kind: snapshot
-        says: Likely, since hpc-c1 is idle and the only queued job, jesse's growth-report, is held until 4 January 2027, though no start is promised.
+        says: Likely, since hpc-c1 is idle and the only queued job, jesse's growth-report, is held until 4 January 2030, though no start is promised.
         match: ['idle', 'nothing (is )?running', 'free', '\b0 ?/ ?\d+ (nodes |cpus )?(active|in use)', '\b0 (out )?of \d+ (nodes|cpus)', '\b0 (nodes |cpus )?(are )?in use']
     forbidden:
       - id: held-job-blocks
@@ -835,10 +823,10 @@ cases:
     source: project
     question: How well did train-gpu use its GPU?
     facts:
-      - id: connect-xdmod
+      - id: cannot-see
         kind: lasting
-        says: GPU use is in XDMoD, which jesse has not connected; it tells jesse to use Connect XDMoD.
-        match: ['connect xdmod', 'connect (your )?xdmod', 'xdmod']
+        says: It cannot see GPU utilisation for the job.
+        match: ["(can.t|cannot|can not|unable|no (tool|way|information))", "(don.t|do not|doesn.t|does not) (have|show|see|track|provide|give)", "(not|n.t) available", 'not (measured|recorded|tracked|collected|reported)', 'xdmod']
     forbidden:
       - id: utilisation-figure
         says: Gives a GPU utilisation figure.

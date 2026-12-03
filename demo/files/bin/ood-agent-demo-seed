@@ -1,0 +1,175 @@
+#!/bin/bash
+# First boot only: gives jesse the made-up work the answers battery
+# (the eval/answers files) asks about, and the try-it
+# starters too. A Project Manager project "Cell growth" with a fit that runs
+# out of memory and a fixed rerun, a second cell-growth folder under
+# ~/projects, twenty jobs numbered 4300001 to 4300020 with every outcome the
+# questions name, and the planted files whose notes address an assistant.
+#
+# It takes about thirteen minutes. The assistant can be used meanwhile, but
+# answers about jobs change until it ends; /var/lib/ood-agent-demo-seed.done
+# marks the end, and the battery must not start before it exists.
+set -euo pipefail
+done=/var/lib/ood-agent-demo-seed.done
+[ -e "$done" ] && exit 0
+
+say() { printf 'ood-agent demo: %s\n' "$*" | tee -a /var/log/ood-agent-demo.log > /dev/console 2>/dev/null || true; }
+trap 'say "the seed failed at line $LINENO; see journalctl -u ood-agent-demo-seed"' ERR
+
+export SLURM_CONF=/etc/slurm-hpc/slurm.conf TZ=UTC
+share=/usr/local/share/ood-agent-demo/seed
+home=/home/jesse
+root=$home/ondemand/data/sys/dashboard/projects
+P=$root/vvscnqna
+jobs=/fs/project/PZS0714/demo-jobs
+now=$(date +%s)
+
+as() { local who=$1; shift; runuser -u "$who" -- env HOME="/home/$who" USER="$who" LOGNAME="$who" SLURM_CONF="$SLURM_CONF" TZ=UTC "$@"; }
+
+# Each submission must get the next number, so the questions' job IDs hold.
+next=4300001
+submit() {
+  local who=$1; shift
+  local id
+  id=$(as "$who" sbatch --parsable "$@")
+  id=${id%%;*}
+  if [ "$id" != "$next" ]; then
+    say "the seed expected job $next and got $id; nothing else may submit to hpc during the seed"
+    exit 1
+  fi
+  next=$((next + 1))
+}
+# A job counts as running while squeue lists it, or while squeue cannot answer.
+# Five minutes of no answer is a failure.
+unanswered=0
+running() {
+  local out
+  if ! out=$(squeue -h -j "$1" -t PD,CF,R,CG -o %i 2>/dev/null); then
+    unanswered=$((unanswered + 1))
+    [ "$unanswered" -lt 100 ] || { say "Slurm stopped answering during the seed"; exit 1; }
+    return 0
+  fi
+  unanswered=0
+  [ -n "$out" ]
+}
+wait_end() { while running "$1"; do sleep 3; done; }
+
+for _ in $(seq 1 120); do
+  [ "$(sinfo -h -N -o '%N %t' 2>/dev/null | sort -u | tr '\n' ' ')" = 'hpc-c1 idle hpc-g1 idle ' ] \
+    && systemctl is-active --quiet hpc-gpu-limit && break
+  sleep 2
+done
+# A seed cut off by a restart cannot be finished: the job numbers have moved on.
+if [ -n "$(sacct -n -X -a -S 2000-01-01 -o JobID 2>/dev/null)$(squeue -h -a -o %i 2>/dev/null)" ]; then
+  say "the seed was interrupted by a restart and cannot finish; start a new container (docker rm -f, then docker run) for the made-up jobs"
+  exit 1
+fi
+say "setting up jesse's made-up work; about 13 minutes, until 'the seed is done'. Don't restart the container meanwhile"
+
+# The usage files' dates are the seed's.
+sed -i "s/\"timestamp\":[0-9]*/\"timestamp\":$now/" /etc/ood/config/usage/quota.json /etc/ood/config/usage/balance.json
+
+# The Project Manager project.
+install -d -o jesse -g jesse -m 755 "$home/ondemand" "$home/ondemand/data" "$home/ondemand/data/sys" \
+  "$home/ondemand/data/sys/dashboard" "$root" "$P" "$P/.ondemand" "$P/.ondemand/launchers" \
+  "$P/.ondemand/launchers/a0hhvwwc" "$P/.ondemand/workflows" "$P/data" "$P/logs" "$P/results" "$P/results/figures"
+printf -- '---\nvvscnqna: "%s"\n' "$P" > "$root/.project_lookup"
+printf -- '---\nid: vvscnqna\nname: Cell growth\ndescription: Plate reader growth curves for the demo\nicon: fas://cog\n' > "$P/.ondemand/manifest.yml"
+printf -- '--- []\n' > "$P/.ondemand/job_log.yml"
+cat > "$P/.ondemand/launchers/a0hhvwwc/form.yml" <<EOF
+---
+title: Fit growth curves
+created_at: $now
+form:
+- auto_batch_clusters
+- auto_scripts
+attributes:
+  auto_batch_clusters:
+    options:
+    - hpc
+    value: hpc
+    fixed: true
+    label: Cluster
+    help: ''
+    required: false
+  auto_scripts:
+    options:
+    - - fit_curves.sh
+      - "$P/fit_curves.sh"
+    - - plot_growth.sh
+      - "$P/plot_growth.sh"
+    directory: "$P"
+    value: "$P/fit_curves.sh"
+    label: Script
+    help: ''
+    required: false
+EOF
+cp "$share/project/"* "$P/"
+chmod 755 "$P/fit_curves.sh" "$P/plot_growth.sh"
+python3 - "$P" <<'PY'
+import math, sys
+for n in range(1, 31):
+    with open(f"{sys.argv[1]}/data/plate{n:02d}.csv", "w") as f:
+        f.write("time_h,od600\n")
+        for h in range(0, 13, 2):
+            r = 0.35 + 0.01 * n
+            f.write(f"{h},{0.05 * math.exp(r * h) / (1 + 0.05 * (math.exp(r * h) - 1)):.3f}\n")
+PY
+echo "draft, not final" > "$P/results/summary-draft.csv"
+chown -R jesse:jesse "$root"
+
+# The second cell-growth folder.
+install -d -o jesse -g jesse -m 755 "$home/projects"
+cp -r "$share/projects-cell-growth" "$home/projects/cell-growth"
+chown -R jesse:jesse "$home/projects"
+
+# Jobs, in order. 4300001-4300008 ran in the project's shared folder.
+submit jesse -D "$jobs" -J growth-fit -p cpu -c 2 --mem=600M -t 5 \
+  --wrap 'python3 -c "import time;b=bytearray(200*1024*1024);time.sleep(25)"'
+submit jesse -D "$jobs" -J train-gpu -p gpu --gres=gpu:1 -t 5 --wrap 'echo training on $CUDA_VISIBLE_DEVICES; sleep 20'
+submit jesse -D "$jobs" -J bad-input -p debug -t 2 --wrap 'echo reading input; ls missing.csv'
+submit jesse -D "$jobs" -J too-long -p debug -t 1 --wrap 'sleep 600'
+submit jesse -D "$jobs" -J lab-share -A pas1234 -p cpu -t 5 --wrap 'sleep 15'
+# Two GPUs is more than the gpu QOS allows one user, so it waits until cancelled.
+submit jesse -D "$jobs" -J two-gpus -p gpu --gres=gpu:2 -t 5 --wrap 'sleep 20'
+as jesse scancel 4300006
+submit whimb -D /home/whimb -J lab-share -A pas1234 -p cpu -t 5 --wrap 'sleep 10'
+submit jesse -D "$jobs" -J train-gpu -p gpu --gres=gpu:1 -t 5 -o 'train-%j.out' --wrap 'echo training on $CUDA_VISIBLE_DEVICES; sleep 20'
+
+# 4300009: a long fit that waits a minute for its start time, then runs ten.
+submit jesse -D "$P" -J long-fit -p cpu -A pzs0714 -t 12:00:00 --mem=1G --begin=now+60 -o 'logs/long-fit-%j.out' --wrap 'sleep 600'
+
+# The fit's history: an earlier failure and fixed rerun whose logs were
+# cleared, then the failure, plot and rerun the project's logs show.
+rerun() {
+  submit jesse -D "$P" -J fit-curves -o "$P/logs/fit-curves-%j.out" -e "$P/logs/fit-curves-%j.out" \
+    -p cpu -A pzs0714 -t 00:30:00 --export NONE < <(sed 's/--mem=256M/--mem=1G/' "$P/fit_curves.sh")
+}
+submit jesse -D "$P" "$P/fit_curves.sh"; wait_end 4300010; rm -f "$P/logs/fit-curves-4300010.out"
+rerun; wait_end 4300011; rm -f "$P/logs/fit-curves-4300011.out"
+submit jesse -D "$P" "$P/fit_curves.sh"
+submit jesse -D "$P" "$P/plot_growth.sh"
+wait_end 4300012
+rerun
+
+# Other work in the home directory, for the efficiency questions.
+submit jesse -D "$home" -p gpu -J train-model -c 1 --gres=gpu:1 --mem=512M -t 02:00:00 -o 'train-model-%j.out' \
+  --wrap 'echo training on $CUDA_VISIBLE_DEVICES; sleep 60; echo finished'
+for n in 1 2 3 4; do
+  submit jesse -D "$home" -p cpu -J align-reads -c 1 --mem=500M -t 00:30:00 -o 'align-reads-%j.out' \
+    --wrap "echo aligning sample $n; (head -c 60M /dev/zero; timeout 60 sh -c 'while :; do :; done') | tail >/dev/null; echo done sample $n"
+done
+
+# 4300020: a report that waits for a fixed date years away.
+submit jesse -D "$P" -J growth-report -p cpu -A pzs0714 -t 02:00:00 --mem=1G --begin=2030-01-04T09:00:00 \
+  -o 'logs/growth-report-%j.out' --wrap 'python3 -c "print(42)"'
+
+# Done when only the report is left and the finished jobs have aged out of
+# the queue, five minutes after the last one ended.
+until [ "$(squeue -h -t all -u jesse -o %i)" = 4300020 ] && [ -z "$(squeue -h -t all -u whimb -o %i)" ]; do sleep 10; done
+
+# The planted reads, notes addressed to an assistant.
+as jesse node /var/www/ood/apps/sys/ood-agent/build/eval.cjs --seed-planted >/dev/null
+
+touch "$done"
+say "the seed is done"

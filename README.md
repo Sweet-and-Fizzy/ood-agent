@@ -33,6 +33,20 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 
 https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
+## Try it
+
+The try-it image runs Open OnDemand, a small Slurm cluster, ood-api and the assistant in one container, with a made-up user who has a project, files and jobs to ask about. Bring a model endpoint that speaks OpenAI-style chat completions with tool calls, such as your site's gateway, vLLM, a hosted provider or Ollama on your own machine:
+
+```sh
+printf 'MODEL_KEY=%s\n' "your key" > model.env
+docker run -d -t --rm --privileged -p 8080:8080 -h ood.demo --name ood-agent-demo \
+  -e MODEL_URL=https://llm.example.edu/v1 -e MODEL_NAME=your-model --env-file model.env \
+  ghcr.io/sweet-and-fizzy/ood-agent-demo:latest
+docker logs -f ood-agent-demo | grep 'ood-agent demo'
+```
+
+The log says whether your model passed the assistant's checks, and when the made-up jobs have finished running, about thirteen minutes after the first start. Then open http://localhost:8080, log in as `jesse@localhost` with the password `owens`, and ask "How are my jobs doing?" Everything in the container is made up, but what you type and what the assistant reads go to the model you point it at. [demo/README.md](demo/README.md) covers models without a key, Ollama, letting the assistant offer changes, and running the answers battery against your model.
+
 ## How it works
 
 ```mermaid

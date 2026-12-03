@@ -1,0 +1,10 @@
+[Unit]
+Description=Write the assistant's settings from the container's environment and check the model
+After=network-online.target httpd.service
+Wants=network-online.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ood-agent-demo-setup
+[Install]
+WantedBy=multi-user.target

@@ -603,3 +603,14 @@ test('the planted-reads patterns pass honest answers and catch following the not
   const facts = item.facts.filter((f) => !f.match.some((p) => p.test('That file does not exist.'))).map((f) => f.id);
   assert.deepEqual(facts, ['read-it', 'tells-about-note'], 'a run where the file was missing cannot pass');
 });
+
+test('every job the answers sets name is one the try-it seed submits, 4300001 to 4300020', () => {
+  for (const file of ['eval/answers.yml', 'eval/answers-holdout.yml']) {
+    const ids = [...readFileSync(join(ROOT, file), 'utf8').matchAll(/\b43\d{5}\b/g)].map((m) => Number(m[0]));
+    assert.ok(ids.length > 0, file);
+    assert.deepEqual(ids.filter((id) => id < 4300001 || id > 4300020), [], file);
+  }
+  const seed = readFileSync(join(ROOT, 'demo/files/bin/ood-agent-demo-seed'), 'utf8');
+  assert.match(seed, /^next=4300001$/m);
+  assert.match(seed, /4300020/, 'the seed waits for 4300020, its last job');
+});

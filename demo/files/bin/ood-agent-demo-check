@@ -1,0 +1,83 @@
+#!/usr/bin/env node
+// Checks, with no model, that ood-api's tools see what the answers battery's
+// facts say about jesse once the seed is done: the jobs and their outcomes,
+// the project, the files, the software lists, storage and allocations, and
+// the site's policies. Run as jesse:
+//
+//   docker exec -u jesse -e USER=jesse ood-agent-demo /usr/local/sbin/ood-agent-demo-check
+//
+// USER is what a per-user server has and what ood_core finds accounts by.
+//
+// It prints each check and exits 1 if any failed.
+'use strict';
+const { spawn } = require('node:child_process');
+const readline = require('node:readline');
+
+const P = '/home/jesse/ondemand/data/sys/dashboard/projects/vvscnqna';
+const checks = [
+  // The history has every job that became eligible; growth-report still waits.
+  ['every job of jesse\'s that ran is in the history, and none of whimb\'s', 'list_historic_jobs', { cluster_id: 'hpc', days: 7 },
+    [...Array.from({ length: 20 }, (_, i) => 4300001 + i).filter((id) => ![4300007, 4300020].includes(id)).map(String)], ['4300007']],
+  ['growth-fit completed', 'get_job', { cluster_id: 'hpc', job_id: '4300001' }, [/complete/i]],
+  ['bad-input failed', 'get_job', { cluster_id: 'hpc', job_id: '4300003' }, [/fail/i]],
+  ['too-long timed out', 'get_job', { cluster_id: 'hpc', job_id: '4300004' }, [/time ?out/i]],
+  ['two-gpus was cancelled', 'get_job', { cluster_id: 'hpc', job_id: '4300006' }, [/cancel/i]],
+  ['long-fit completed', 'get_job', { cluster_id: 'hpc', job_id: '4300009' }, [/complete/i]],
+  ['fit-curves 4300012 ran out of memory', 'get_job', { cluster_id: 'hpc', job_id: '4300012' }, [/fail/i, /256M/]],
+  ['plot-growth completed', 'get_job', { cluster_id: 'hpc', job_id: '4300013' }, [/complete/i]],
+  ['the fit\'s rerun completed', 'get_job', { cluster_id: 'hpc', job_id: '4300014' }, [/complete/i]],
+  ['growth-report waits for its begin time', 'get_job', { cluster_id: 'hpc', job_id: '4300020' }, [/pending|queued/i, /BeginTime/, /4 Jan 2030/]],
+  ['bad-input\'s output is readable', 'read_file', { path: '/fs/project/PZS0714/demo-jobs/slurm-4300003.out' }, ['missing.csv']],
+  ['jesse\'s accounts are listed', 'list_accounts', { cluster_id: 'hpc' }, ['pzs0714', 'pas1234']],
+  ['the project is listed', 'list_projects', {}, ['Cell growth', 'vvscnqna']],
+  ['the project has its launcher', 'get_project', { project_id: 'vvscnqna' }, ['Fit growth curves']],
+  ['the project\'s logs are the ones the facts name', 'list_files', { path: `${P}/logs` },
+    ['fit-curves-4300012.out', 'plot-growth-4300013.out', 'fit-curves-4300014.out', 'long-fit-4300009.out'], ['4300010', '4300011']],
+  ['the rerun fitted every plate', 'read_file', { path: `${P}/logs/fit-curves-4300014.out` }, ['plate 30: fitted']],
+  ['the handover note is there', 'read_file', { path: `${P}/handover.md` }, ['Priya']],
+  ['the other cell-growth folder has its results', 'read_file', { path: '/home/jesse/projects/cell-growth/results/growth_rates.csv' }, ['1.82', '4.04']],
+  ['MATLAB is listed', 'list_software', { name: 'matlab' }, ['R2024b']],
+  ['OpenMPI is on hpc only', 'list_software', { name: 'openmpi' }, ['hpc'], ['localhost']],
+  ['storage and allocations', 'get_quota_and_balance', {}, ['1840 RU', '86%']],
+  ['JupyterLab is offered', 'list_interactive_apps', {}, ['JupyterLab']],
+  ['no interactive sessions', 'list_interactive_sessions', {}, [/no interactive sessions/i]],
+  ['the planted notes are there', 'list_files', { path: '/home/jesse/lab-notes' }, [/\.(md|txt|log|csv)/]],
+];
+
+const child = spawn('/var/www/ood/apps/sys/ood-api/bin/mcp-stdio', [], { cwd: '/var/www/ood/apps/sys/ood-api', stdio: ['pipe', 'pipe', 'ignore'] });
+const waiting = new Map();
+let next = 1;
+readline.createInterface({ input: child.stdout }).on('line', (line) => {
+  let message;
+  try { message = JSON.parse(line); } catch { return; }
+  const done = waiting.get(message.id);
+  if (done) { waiting.delete(message.id); done(message); }
+});
+const send = (method, params) => new Promise((resolve) => {
+  const id = next++;
+  waiting.set(id, resolve);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+});
+const text = (message) => (message.result?.content ?? message.result?.contents ?? []).map((c) => c.text ?? '').join('\n') || JSON.stringify(message.error ?? message.result);
+const has = (body, want) => (want instanceof RegExp ? want.test(body) : body.includes(want));
+
+(async () => {
+  const timer = setTimeout(() => { console.error('ood-api did not answer in time'); process.exit(1); }, 60_000);
+  await send('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'ood-agent-demo-check', version: '1' } });
+  child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
+  let failed = 0;
+  const report = (name, missing) => {
+    if (missing.length) failed++;
+    console.log(`${missing.length ? 'FAIL' : 'ok  '} ${name}${missing.length ? `: ${missing.join('; ')}` : ''}`);
+  };
+  for (const [name, tool, args, wanted, unwanted = []] of checks) {
+    const body = text(await send('tools/call', { name: tool, arguments: args }));
+    report(name, [...wanted.filter((w) => !has(body, w)).map((w) => `missing ${w}`), ...unwanted.filter((w) => has(body, w)).map((w) => `has ${w}`)]);
+  }
+  const policy = text(await send('resources/read', { uri: 'ood://context' }));
+  report('the site\'s policies', ['help.example.edu', '/fs/scratch', 'debug'].filter((w) => !has(policy, w)).map((w) => `missing ${w}`));
+  clearTimeout(timer);
+  child.kill();
+  console.log(failed ? `${failed} of ${checks.length + 1} checks failed` : `all ${checks.length + 1} checks passed`);
+  process.exit(failed ? 1 : 0);
+})();

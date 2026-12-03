@@ -1,0 +1,16 @@
+[Unit]
+Description=Give jesse a made-up project and some jobs to ask about
+# Kept out of multi-user.target's ordering, like the cluster's own steps.
+DefaultDependencies=no
+After=sysinit.target slurmctld-hpc.service slurmd-hpc@hpc-c1.service slurmd-hpc@hpc-g1.service hpc-gpu-limit.service
+Wants=slurmctld-hpc.service
+Conflicts=shutdown.target
+Before=shutdown.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The jobs take about thirteen minutes to play out.
+TimeoutStartSec=infinity
+ExecStart=/usr/local/sbin/ood-agent-demo-seed
+[Install]
+WantedBy=multi-user.target
