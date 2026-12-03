@@ -15,8 +15,11 @@ The workflow builds the app, writes `THIRD_PARTY_NOTICES` for the code the bundl
 npm ci
 npm run build          # build/server.cjs and the page into public/
 npm test               # unit tests, with a fake model and a fake tool helper
+npm run test:web       # the page in headless Chromium, with axe-core's accessibility checks
 npx tsc --noEmit
 ```
+
+A change to the page should leave every axe check in `npm run test:web` at zero violations, and a new screen or dialog gets an axe check of its own.
 
 The integration tests run the agent against ood-api's real stdio helper. Point `OOD_AGENT_TEST_API` at an ood-api checkout with its gems installed and run `npm test`; without it they are skipped.
 

@@ -10,6 +10,11 @@ All notable changes to ood-agent are recorded here. The format follows
 
 - The try-it image uses ood-api 0.6.2, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code.
 
+### Fixed
+
+- Screen readers hear a finished answer as plain words, without the markdown's asterisks, hashes and backticks.
+- The page heading keeps the assistant's name and the conversation's title apart for screen readers, instead of running them together.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

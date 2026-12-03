@@ -13,7 +13,7 @@ import { icon } from './icons.js';
 import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import { loadChart, type AgentThread } from './thread.js';
-import { setToolResults } from './markdown.js';
+import { plainText, setToolResults } from './markdown.js';
 import { argText, chartFrom, chartLabels, itemsFrom, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
@@ -894,8 +894,8 @@ export class AgentChat extends LitElement {
           if (last && last.kind === 'assistant' && event.result?.cutShort) {
             last.incomplete = 'length';
             this.touch();
-            this.say(t('answer_cut_short', { text: last.text.trim() }));
-          } else if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: last.text.trim() }));
+            this.say(t('answer_cut_short', { text: plainText(last.text) }));
+          } else if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: plainText(last.text) }));
         }
         break;
       }
@@ -1225,7 +1225,7 @@ export class AgentChat extends LitElement {
   }
 
   private bar(name: string, current: Summary | undefined) {
-    const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="bar-title">${current.title}</span>` : nothing}`;
+    const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="vh">, </span><span class="bar-title">${current.title}</span>` : nothing}`;
     const toggle = html`
       <button type="button" class="btn ghost list-toggle" aria-label=${t('show_list')} title=${t('show_list')}
               aria-expanded=${String(this.listOpen)} @click=${() => (this.docks ? this.showList(true) : this.toggleList(true))}>
