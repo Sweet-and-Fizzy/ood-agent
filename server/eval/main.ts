@@ -23,6 +23,7 @@ async function main(): Promise<number> {
   const runs = Math.max(1, Number.parseInt(option('--runs', '3'), 10) || 3);
   const loaded = loadSettings();
   if (!loaded.ok) throw new Error(loaded.reason);
+  for (const warning of loaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = loaded;
   const model = new ModelClient({
     baseURL: settings.model.base_url,

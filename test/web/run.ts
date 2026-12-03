@@ -152,11 +152,15 @@ async function serve(h: Harness, settings: Settings = h.settings): Promise<{ ser
   const host = (path: string): { type: string; body: string } | null => {
     if (path === '/contrib/ood-agent.js') return { type: 'text/javascript', body: readFileSync(join(ROOT, 'contrib', 'ood-agent.js'), 'utf8') };
     if (path === '/dashboard/host.css') return { type: 'text/css', body: ':root { --bs-primary: #6f42c1; --bs-body-font-family: Georgia, serif; } body { font-family: var(--bs-body-font-family); }' };
+    // The Dashboard's home, which the full page asks for the user's profile.
+    // Like Open OnDemand's layout, Dashboard pages below load the site's
+    // script before the profile tag.
+    if (path === '/pun/sys/dashboard/') return { type: 'text/html; charset=utf-8', body: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="profile" content=""><title>Dashboard</title></head><body></body></html>' };
     const page = /^\/dashboard\/(one|two)$/.exec(path)?.[1];
     if (!page) return null;
     return {
       type: 'text/html; charset=utf-8',
-      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/contrib/ood-agent.js"></script></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
+      body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Dashboard ${page}</title><link rel="stylesheet" href="/dashboard/host.css"><script src="/contrib/ood-agent.js"></script><meta name="profile" content=""></head><body><main><h1>Dashboard page ${page}</h1><p><a href="/dashboard/${page === 'one' ? 'two' : 'one'}">Other page</a></p></main></body></html>`,
     };
   };
   const server = createServer((req, res) => {

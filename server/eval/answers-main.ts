@@ -209,6 +209,7 @@ async function main(): Promise<number> {
 
   const settingsLoaded = loadSettings();
   if (!settingsLoaded.ok) throw new Usage(settingsLoaded.reason);
+  for (const warning of settingsLoaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = settingsLoaded;
   const judgeModel = option('--judge-model') ?? settings.model.name;
 
