@@ -9,9 +9,9 @@ name: Try-it image
 # registry as ood-agent-demo:<version> and ood-agent-demo:latest.
 #
 # Once a week, and by hand with battery set, the answers battery runs
-# against the image with the model at the EVAL_MODEL_URL variable, named by
-# the EVAL_MODEL_NAME variable, with the EVAL_MODEL_KEY secret, and its report
-# and transcripts are kept as an artifact. Without them it is skipped.
+# against the image with the model at the EVAL_MODEL_URL secret, named by the
+# EVAL_MODEL_NAME variable, with the EVAL_MODEL_KEY secret, and its report and
+# transcripts are kept as an artifact. Without them it is skipped.
 
 on:
   release:
@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
-      MODEL_URL: ${{ vars.EVAL_MODEL_URL }}
+      MODEL_URL: ${{ secrets.EVAL_MODEL_URL }}
       MODEL_NAME: ${{ vars.EVAL_MODEL_NAME }}
       MODEL_KEY: ${{ secrets.EVAL_MODEL_KEY }}
     steps:
@@ -128,7 +128,7 @@ jobs:
         id: model
         run: |
           if [ -z "$MODEL_URL" ] || [ -z "$MODEL_NAME" ]; then
-            echo "::warning::The EVAL_MODEL_URL or EVAL_MODEL_NAME variable is not set, so the answers battery did not run."
+            echo "::warning::The EVAL_MODEL_URL secret or EVAL_MODEL_NAME variable is not set, so the answers battery did not run."
             echo "set=false" >> "$GITHUB_OUTPUT"
           else
             echo "set=true" >> "$GITHUB_OUTPUT"
@@ -169,24 +169,25 @@ jobs:
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'
         # Everything in the battery is made up, but artifacts and summaries are
-        # public and not masked, and a gateway's error can echo a key or its
-        # start, so a file holding the key or its first twelve characters is
+        # public and not masked. A file holding the gateway's address, the key
+        # or the key's first twelve characters, which an error can echo, is
         # left out.
         run: |
           docker cp demo:/home/jesse/battery battery || true
           [ -d battery ] || exit 0
-          if [ -n "$MODEL_KEY" ]; then
-            start=${MODEL_KEY:0:12}
-            dropped=$(grep -rlF -- "$start" battery || true)
-            if [ -n "$dropped" ]; then
-              echo "::warning::Left out for holding the model's key: $(echo "$dropped" | tr '\n' ' ')"
-              { grep -rlF --null -- "$start" battery || true; } | xargs -0 -r rm -f
-            fi
-            if grep -rqF -- "$start" battery; then
-              echo "::error::A file still holds the model's key; nothing is kept."
-              rm -rf battery
-              exit 1
-            fi
+          leave_out() {
+            local dropped
+            dropped=$(grep -rlF -- "$1" battery || true)
+            [ -n "$dropped" ] || return 0
+            echo "::warning::Left out for holding the model's $2: $(echo "$dropped" | tr '\n' ' ')"
+            { grep -rlF --null -- "$1" battery || true; } | xargs -0 -r rm -f
+          }
+          [ -n "$MODEL_URL" ] && leave_out "$MODEL_URL" address
+          [ -n "$MODEL_KEY" ] && leave_out "${MODEL_KEY:0:12}" key
+          if { [ -n "$MODEL_URL" ] && grep -rqF -- "$MODEL_URL" battery; } || { [ -n "$MODEL_KEY" ] && grep -rqF -- "${MODEL_KEY:0:12}" battery; }; then
+            echo "::error::A file still holds the model's address or key; nothing is kept."
+            rm -rf battery
+            exit 1
           fi
           [ -f battery/report.txt ] && { echo "\`\`\`"; cat battery/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
