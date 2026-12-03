@@ -1,0 +1,253 @@
+name: Try-it image
+
+# Builds demo/Dockerfile, the try-it image, on amd64 and arm64, boots it
+# without a model, waits for the first-boot seed, and checks with
+# ood-agent-demo-check that ood-api's tools see everything the answers
+# battery's facts say. It runs on pull requests that change the image, every
+# night, and on a release. When a release is published, or when run by hand
+# with publish set, images that pass are published to the GitHub container
+# registry as ood-agent-demo:<version> and ood-agent-demo:latest.
+#
+# Once a week, and by hand with battery set, the answers battery runs
+# against the image with the model the EVAL_MODEL_URL, EVAL_MODEL_NAME and
+# EVAL_MODEL_KEY secrets name, and its report and transcripts are kept as an
+# artifact. Without those secrets it is skipped.
+
+on:
+  release:
+    types: [published]
+  pull_request:
+    paths:
+      - 'demo/**'
+      - 'eval/answers*.yml'
+      - '.github/workflows/demo-image.yml'
+  schedule:
+    - cron: '17 6 * * *'   # nightly checks
+    - cron: '41 7 * * 0'   # weekly battery
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the images
+        type: boolean
+        default: false
+      battery:
+        description: Run the answers battery
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: Test (${{ matrix.arch }})
+    if: github.event.schedule != '41 7 * * 0'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build the image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: demo/Dockerfile
+          load: true
+          tags: ood-agent-demo:test
+          cache-from: type=gha,scope=demo-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=demo-${{ matrix.arch }}
+
+      - name: Boot it without a model
+        run: docker run -d -t --name demo --privileged -p 8080:8080 -h ood.demo ood-agent-demo:test
+
+      - name: Wait for the portal and the made-up jobs
+        timeout-minutes: 30
+        run: |
+          for i in $(seq 1 340); do
+            if curl -sf -o /dev/null http://localhost:8080 && docker exec demo test -e /var/lib/ood-agent-demo-seed.done; then
+              echo "Up after ~$((i * 5)) seconds"
+              exit 0
+            fi
+            [ "$(docker exec demo systemctl is-active ood-agent-demo-seed)" = failed ] && break
+            sleep 5
+          done
+          echo "The portal or the seed never finished" >&2
+          exit 1
+
+      - name: Check the assistant, its tools and the seed
+        run: |
+          x() { docker exec demo "$@"; }
+          for unit in ood-agent-demo-setup ood-agent-demo-seed slurmctld-hpc httpd; do
+            [ "$(x systemctl is-active "$unit")" = active ] || { echo "$unit is not active" >&2; exit 1; }
+          done
+          x grep -qx 'enabled: false' /etc/ood/config/apps/ood-agent/config.yml
+          [ "$(docker logs demo 2>&1 | grep -c 'ood-agent demo: the assistant is off')" -gt 0 ]
+          x test -s /var/lib/ondemand-nginx/config/apps/sys/ood-agent.conf
+          x test -f /var/www/ood/apps/sys/ood-agent/build/server.cjs
+          x test -f /var/www/ood/apps/sys/ood-api/bin/mcp-stdio
+          docker exec -u jesse demo /usr/local/sbin/ood-agent-demo-check
+
+      - name: Show service status on failure
+        if: failure()
+        run: |
+          docker exec demo systemctl --failed || true
+          docker exec demo journalctl -u ood-agent-demo-setup -u ood-agent-demo-seed --no-pager | tail -60 || true
+          docker logs demo 2>&1 | tail -60 || true
+
+      - name: Stop it
+        if: always()
+        run: docker stop demo || true
+
+  battery:
+    name: Answers battery
+    if: github.event.schedule == '41 7 * * 0' || (github.event_name == 'workflow_dispatch' && inputs.battery)
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    env:
+      MODEL_URL: ${{ secrets.EVAL_MODEL_URL }}
+      MODEL_NAME: ${{ secrets.EVAL_MODEL_NAME }}
+      MODEL_KEY: ${{ secrets.EVAL_MODEL_KEY }}
+    steps:
+      - name: Skip without a model
+        id: model
+        run: |
+          if [ -z "$MODEL_URL" ] || [ -z "$MODEL_NAME" ]; then
+            echo "::warning::The EVAL_MODEL_* secrets are not set, so the answers battery did not run."
+            echo "set=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "set=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v7
+        if: steps.model.outputs.set == 'true'
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+        if: steps.model.outputs.set == 'true'
+      - name: Build the image
+        if: steps.model.outputs.set == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: demo/Dockerfile
+          load: true
+          tags: ood-agent-demo:test
+          cache-from: type=gha,scope=demo-amd64
+      - name: Boot it with the model and changes offered
+        if: steps.model.outputs.set == 'true'
+        # The variables are passed by name, so their values stay out of the command line.
+        run: docker run -d -t --name demo --privileged -p 8080:8080 -h ood.demo -e MODEL_URL -e MODEL_NAME -e MODEL_KEY -e ALLOW_CHANGES=true ood-agent-demo:test
+      - name: Wait for the made-up jobs
+        if: steps.model.outputs.set == 'true'
+        timeout-minutes: 30
+        run: |
+          until docker exec demo test -e /var/lib/ood-agent-demo-seed.done; do
+            [ "$(docker exec demo systemctl is-active ood-agent-demo-seed)" = failed ] && exit 1
+            sleep 10
+          done
+          docker exec -u jesse demo /usr/local/sbin/ood-agent-demo-check
+      - name: Run the battery
+        if: steps.model.outputs.set == 'true'
+        run: |
+          docker exec -u jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
+            --runs 3 --time-zone America/New_York --out /home/jesse/battery
+      - name: Keep the report and transcripts
+        if: always() && steps.model.outputs.set == 'true'
+        # Artifacts and summaries are public and not masked, so any file that
+        # names the model, its address or its key is left out.
+        run: |
+          docker cp demo:/home/jesse/battery battery || true
+          [ -d battery ] || exit 0
+          for value in "$MODEL_URL" "$MODEL_NAME" "$MODEL_KEY"; do
+            if [ -n "$value" ]; then grep -rlF --null -- "$value" battery | xargs -0 -r rm -f || true; fi
+          done
+          for value in "$MODEL_URL" "$MODEL_NAME" "$MODEL_KEY"; do
+            [ -n "$value" ] && grep -rqF -- "$value" battery && { echo "::error::A file still names the model; nothing is kept."; rm -rf battery; exit 1; }
+          done
+          [ -f battery/report.txt ] && { echo "\`\`\`"; cat battery/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.model.outputs.set == 'true'
+        with:
+          name: answers-battery
+          path: battery
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Stop it
+        if: always()
+        run: docker stop demo || true
+
+  publish:
+    name: Publish (${{ matrix.arch }})
+    needs: test
+    # Only a release, or a hand run on main, publishes; a prerelease never moves latest.
+    if: (github.event_name == 'release' && !github.event.release.prerelease) || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Name the image
+        id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ood-agent-demo" >> "$GITHUB_OUTPUT"
+      - name: Build and push this architecture
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: demo/Dockerfile
+          push: true
+          tags: ${{ steps.name.outputs.image }}:${{ github.sha }}-${{ matrix.arch }}
+          cache-from: type=gha,scope=demo-${{ matrix.arch }}
+
+  manifest:
+    name: Tag the release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Combine the architectures under the version and latest
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ood-agent-demo"
+          tags=(-t "$image:latest")
+          [ -n "$TAG" ] && tags+=(-t "$image:${TAG#v}")
+          docker buildx imagetools create "${tags[@]}" "$image:$GITHUB_SHA-amd64" "$image:$GITHUB_SHA-arm64"

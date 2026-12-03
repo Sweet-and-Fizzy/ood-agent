@@ -54,6 +54,10 @@ flowchart LR
 
 ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, and gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer. Every tool runs as the user and can do only what the user could already do; ood-api's settings decide which tools exist at all.
 
+## Try it
+
+A container with Open OnDemand, a Slurm cluster, the assistant and a made-up user to log in as lets you try it on your own machine with your own model in a few minutes. [demo/README.md](demo/README.md) has the commands.
+
 ## Before you evaluate
 
 **Maturity.** v0.1.0, the first release. It runs on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, answering through Qwen3.6 35B on a campus model gateway. Treat it as early software.

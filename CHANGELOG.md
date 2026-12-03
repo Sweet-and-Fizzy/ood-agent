@@ -10,6 +10,8 @@ All notable changes to ood-agent are recorded here. The format follows
 
 - Profiles: a site that uses Open OnDemand profiles can give the assistant different settings in each, from the name, starters and prompt to which tools and tool servers it offers. A profile can change presentation and narrow what's offered, never the model or anything looser. The assistant uses the profile the Dashboard chose.
 - `tools.off`: tools never offered, named as in `tools.writes`.
+- A try-it image, `ghcr.io/sweet-and-fizzy/ood-agent-demo`, with Open OnDemand, a small Slurm cluster, ood-api and the assistant, and a made-up user with a project and twenty jobs to ask about. The evaluator gives the model when the container starts, and the image checks it with the model probe. It is also the made-up account the answers battery was written against, and its no-model check, `ood-agent-demo-check`, runs every night. See `demo/README.md`.
+- The answers battery's facts describe the try-it image. Its job numbers run from 4300001 to 4300020, the waiting job's start date is in 2030, and the questions about a second cluster ask about the image's own.
 
 ### Changed
 

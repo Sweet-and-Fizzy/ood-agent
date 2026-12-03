@@ -1,0 +1,10 @@
+{
+ "gcc":     {"/opt/mf/gcc/12.3.0.lua":{"fullName":"gcc/12.3.0","Version":"12.3.0","hidden":false},
+             "/opt/mf/gcc/13.2.0.lua":{"fullName":"gcc/13.2.0","Version":"13.2.0","hidden":false}},
+ "python":  {"/opt/mf/python/3.11.9.lua":{"fullName":"python/3.11.9","Version":"3.11.9","hidden":false,"parentAA":[["gcc/12.3.0"]]},
+             "/opt/mf/python/3.12.4.lua":{"fullName":"python/3.12.4","Version":"3.12.4","hidden":false,"parentAA":[["gcc/13.2.0"]]}},
+ "r":       {"/opt/mf/r/4.4.1.lua":{"fullName":"r/4.4.1","Version":"4.4.1","hidden":false,"parentAA":[["gcc/13.2.0"]]}},
+ "py-torch":{"/opt/mf/py-torch/2.3.1.lua":{"fullName":"py-torch/2.3.1","Version":"2.3.1","hidden":false,"parentAA":[["gcc/12.3.0","cuda/12.4.0"]]}},
+ "cuda":    {"/opt/mf/cuda/12.4.0.lua":{"fullName":"cuda/12.4.0","Version":"12.4.0","hidden":false}},
+ "matlab":  {"/opt/mf/matlab/R2024b.lua":{"fullName":"matlab/R2024b","Version":"R2024b","hidden":false}}
+}

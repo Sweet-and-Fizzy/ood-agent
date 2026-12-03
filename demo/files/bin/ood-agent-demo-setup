@@ -1,0 +1,84 @@
+#!/bin/bash
+# Every boot: writes the assistant's settings from the container's
+# environment, checks the model with the probe, and says how it went in
+# `docker logs`. systemd services don't see `docker run -e`, so the values are
+# read from PID 1's environment.
+#
+#   MODEL_URL       the model's OpenAI-compatible address, ending before /chat/completions
+#   MODEL_NAME      the model to ask for
+#   MODEL_KEY       its API key, if it needs one (or MODEL_KEY_FILE, a file mounted in)
+#   ALLOW_CHANGES   true to let the assistant offer job and file changes, each on a card
+set -uo pipefail
+
+say() { printf 'ood-agent demo: %s\n' "$*" | tee -a /var/log/ood-agent-demo.log > /dev/console 2>/dev/null || true; }
+env1() { tr '\0' '\n' < /proc/1/environ | sed -n "s/^$1=//p" | head -1; }
+
+url=$(env1 MODEL_URL); name=$(env1 MODEL_NAME); key=$(env1 MODEL_KEY); keyfile=$(env1 MODEL_KEY_FILE); changes=$(env1 ALLOW_CHANGES)
+cfg=/etc/ood/config/apps/ood-agent/config.yml
+home=/home/jesse
+keydir=$home/.config/ondemand/ood-agent
+
+# ood-api: read-only unless ALLOW_CHANGES is true.
+caps='[read]'
+[ "$changes" = true ] && caps='[read, jobs, files_write]'
+printf 'local: true\nmcp: false\nrest: false\ncapabilities: %s\n' "$caps" > /etc/ood/config/apps/ood-api/config.yml
+
+if [ -z "$url" ] || [ -z "$name" ]; then
+  printf 'enabled: false\n' > "$cfg"
+  say "the assistant is off: start the container with -e MODEL_URL=... -e MODEL_NAME=... (see the README)"
+  exit 0
+fi
+
+# Plain http to a model elsewhere, such as Ollama on the evaluator's machine
+# (http://host.docker.internal:11434/v1), is forwarded through this
+# container's own loopback address, which is the only plain http the
+# assistant accepts.
+local_http=
+case "$url" in
+  http://*)
+    hostport=${url#http://}; hostport=${hostport%%/*}; path=${url#http://$hostport}
+    host=${hostport%:*}; port=${hostport##*:}; [ "$port" = "$hostport" ] && port=80
+    case "$host" in
+      localhost|127.*) ;;
+      *)
+        systemctl stop ood-agent-model-forward 2>/dev/null || true
+        systemd-run --quiet --unit=ood-agent-model-forward /usr/bin/socat "TCP-LISTEN:$port,bind=127.0.0.1,fork,reuseaddr" "TCP:$host:$port"
+        url="http://127.0.0.1:$port$path"
+        say "forwarding 127.0.0.1:$port to $host:$port for the model"
+        ;;
+    esac
+    local_http=1
+    ;;
+esac
+
+install -d -o jesse -g jesse -m 700 "$home/.config" "$home/.config/ondemand" "$keydir"
+rm -f "$keydir/key"
+if [ -n "$keyfile" ] && [ -r "$keyfile" ]; then key=$(cat "$keyfile"); fi
+if [ -n "$key" ]; then
+  (umask 077; printf '%s\n' "$key" > "$keydir/key")
+  chown jesse:jesse "$keydir/key"
+fi
+
+{
+  printf 'enabled: true\nmodel:\n  base_url: %s\n  name: "%s"\n' "$url" "$name"
+  [ -n "$key" ] && printf '  api_key_file: ~/.config/ondemand/ood-agent/key\n'
+  [ -n "$local_http" ] && printf '  local_http: true\n'
+  printf 'approvals:\n  injection_check: all\n'
+  printf 'ui:\n  name: Assistant (try-it demo)\n  starters:\n'
+  printf '    - "How are my jobs doing?"\n    - "Why did fit-curves fail?"\n    - "What is in my cell-growth folder?"\n    - "How busy is the cluster?"\n'
+} > "$cfg"
+chmod 644 "$cfg"
+
+say "checking $name at $url with the model probe..."
+args=(--base-url "$url" --model "$name")
+[ -n "$key" ] && args+=(--key-file "$keydir/key")
+[ -n "$local_http" ] && args+=(--local-http)
+out=$(runuser -u jesse -- env HOME="$home" node /var/www/ood/apps/sys/ood-agent/build/probe-model.mjs "${args[@]}" 2>&1); probe=$?
+printf '%s\n' "$out" | sed 's/^/  /' | tee -a /var/log/ood-agent-demo.log > /dev/console 2>/dev/null || true
+if [ "$probe" -eq 0 ]; then
+  say "the model passed. Open http://localhost:8080 and log in as jesse@localhost with the password owens"
+else
+  say "the model failed a check above, so answers may go wrong; the assistant is on anyway"
+fi
+# Users' servers started before now pick up the settings when they restart.
+/opt/ood/nginx_stage/sbin/nginx_stage nginx_clean --force >/dev/null 2>&1 || true

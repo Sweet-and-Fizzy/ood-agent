@@ -1,0 +1,7 @@
+{"version":1,"timestamp":0,"quotas":[
+ {"type":"user","user":"jesse","path":"/home/jesse","total_block_usage":45088768,"block_limit":52428800,"total_file_usage":812000,"file_limit":1000000},
+ {"type":"fileset","user":"jesse","path":"/fs/project/PZS0714","total_block_usage":1503238554,"block_usage":214748365,"block_limit":2147483648,"total_file_usage":2100000,"file_limit":5000000},
+ {"type":"fileset","user":"jesse","path":"/fs/project/PAS1234","total_block_usage":9663676416,"block_usage":1073741824,"block_limit":10737418240,"total_file_usage":410000,"file_limit":10000000},
+ {"type":"fileset","user":"jesse","path":"/fs/scratch/PZS0714","total_block_usage":3221225472,"block_usage":3006477107,"block_limit":107374182400,"total_file_usage":420000,"file_limit":1000000},
+ {"type":"user","user":"whimb","path":"/home/whimb","total_block_usage":5242880,"block_limit":52428800,"total_file_usage":30000,"file_limit":1000000}
+]}
