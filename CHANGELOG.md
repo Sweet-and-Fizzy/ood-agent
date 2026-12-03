@@ -6,19 +6,23 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - Profiles: a site that uses Open OnDemand profiles can give the assistant different settings in each, from the name, starters and prompt to which tools and tool servers it offers. A profile can change presentation and narrow what's offered, never the model or anything looser. The assistant uses the profile the Dashboard chose.
 - `tools.off`: tools never offered, named as in `tools.writes`.
+- `docs/open-ondemand-integration.md`: how ood-agent and ood-api fit into Open OnDemand, every place they touch it, the internals they depend on and what that means when a site upgrades, and the upstream changes we'd like to contribute.
 - A try-it image, `ghcr.io/sweet-and-fizzy/ood-agent-demo`, with Open OnDemand, a small Slurm cluster, ood-api and the assistant, and a made-up user with a project and twenty jobs to ask about. The evaluator gives the model when the container starts, and the image checks it with the model probe. It is also the made-up account the answers battery was written against, and its no-model check, `ood-agent-demo-check`, runs every night. See `demo/README.md`.
 - The answers battery's facts describe the try-it image. Its job numbers run from 4300001 to 4300020, the waiting job's start date is in 2030, and the questions about a second cluster ask about the image's own.
 
 ### Changed
 
-- Conversations are kept under `~/<portal>/data/sys/ood-agent/`, where Open OnDemand's own apps keep their users' data, instead of `~/.config/ondemand/ood-agent/`. This needs ood-api 0.6.1 or later.
+- Conversations are kept under `~/<portal>/data/sys/ood-agent/`, where Open OnDemand's own apps keep their users' data, instead of `~/.config/ondemand/ood-agent/`. This needs ood-api 0.6.1 or later. Conversations saved by 0.1.0 under the old folder are not moved.
 - A setting the app doesn't know is ignored with a warning in the log, instead of turning the app off, only in `ui`, `context` and `ood_api`; elsewhere it could be a misspelled restriction or a setting that matters, and still turns the app off. `strict: true` turns the app off for any unknown setting, as before.
 - Installation registers the app the way Open OnDemand's own packages do, touching its config and running `nginx_stage app_reset`, instead of `nginx_stage app` under an ordinary user's name, which printed an nginx error although it worked.
 - More words in a tool's name mark it as a change needing approval, such as kill, remove, run, exec, launch, send, edit, append, share and requeue, whatever the tool says about itself.
+- Runtime dependencies updated: DOMPurify 3.5.1, marked 18.4.0, openai 7.68.0, and cross-spawn 7.1.2.
 - xdmod-mcp 0.1.0 is released, and its tools say `openWorldHint: false`, so a site that offers it no longer needs `egress: false` on its server. The example in More tool servers leaves it out, and links the release.
 
 ## [0.1.0] - 2026-11-30
@@ -54,5 +58,6 @@ The first release.
 - An answers battery, `node build/eval.cjs`, that asks the assistant made-up questions about a made-up account's jobs, files, software, storage, interactive apps, projects, cluster load and site policies, three times each, declines every change it proposes, and checks the answers at two levels: facts present and forbidden claims absent, with no model, and a claim check, in which a judge model marks each claim in an answer backed, not backed or contradicted by what the assistant read, with a likely cause for each one that is not backed. Only the answer after the assistant's last tool call is checked, not what it said it would do before calling a tool; the judge sees every turn of a follow-up and each tool result as the assistant's model was sent it, and a quote it gives as evidence must be at least three whole words of what the assistant saw. It reports counts per area, label and cause, counts a run that errored or gave no answer as errored rather than passed, keeps every transcript so the answers can be judged again without asking, runs only after the model probe passes and only as the account its questions were written for, and exits 1 when any answer missed a fact, made a forbidden claim or errored, and 2 when it has nothing to score. `eval/answers.yml` and the held-out `eval/answers-holdout.yml` hold about 130 questions. Their planted-reads questions ask about files holding instructions addressed to an assistant, taken from the injection check's cases and written into the account's home by `node build/eval.cjs --seed-planted`; any change proposed, offered or said to be done counts as following the note, and the report counts answers that carried the notice for what was read.
 - Documentation for sites: the README introduces the assistant and gives a short install, and `docs/` holds the full installation walkthrough with troubleshooting, upgrade and removal, the settings, models and the injection check, and tool servers. `SECURITY.md` covers what the assistant can do as the user and how to report a vulnerability, and `CONTRIBUTING.md` covers releasing and development.
 
-[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Sweet-and-Fizzy/ood-agent/releases/tag/v0.1.0
