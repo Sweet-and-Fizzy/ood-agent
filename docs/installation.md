@@ -79,11 +79,11 @@ Set `enabled: true` in ood-agent's settings.
 Open OnDemand normally registers a system app with each user's server the first time someone opens it, and a user's server includes only apps already registered when it starts. Register the assistant once, so the full page and the Dashboard panel's script are served from the start:
 
 ```sh
-sudo /opt/ood/nginx_stage/sbin/nginx_stage app \
-  --user=<an ordinary user> --sub-uri=/pun --sub-request=/sys/ood-agent
+sudo touch /var/lib/ondemand-nginx/config/apps/sys/ood-agent.conf
+sudo /opt/ood/nginx_stage/sbin/nginx_stage app_reset --sub-uri=/pun
 ```
 
-Name any ordinary portal account; `root` is refused. One command per site, not per user. If that account has no server running, the command prints an nginx `[emerg]` line and exits 1 although the registration was written; check with `ls /var/lib/ondemand-nginx/config/apps/sys/ood-agent.conf`.
+This is how Open OnDemand's own packages register their system apps: the empty file marks the app as registered, and `app_reset` writes its configuration from Open OnDemand's template, listing each app it wrote. It needs no user and is done once per site, not per user. Upgrading Open OnDemand keeps the registration.
 
 Users get the change the next time their per-user server starts, or straight away after "Restart Web Server" in the Dashboard's Help menu. To restart everyone's:
 
@@ -124,7 +124,7 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 
 | What you see | Usual cause | What to do |
 |---|---|---|
-| "App has not been initialized" at `/pun/sys/ood-agent/` | The app was never registered with NGINX | Run the `nginx_stage app` command in [step 6](#6-turn-it-on), then restart the user's server |
+| "App has not been initialized" at `/pun/sys/ood-agent/` | The app was never registered with NGINX | Run the two registration commands in [step 6](#6-turn-it-on), then restart the user's server |
 | "The assistant is not available at this site" | The settings turned it off | The log line `ood-agent: off: <reason>` says why: `enabled` not set, a settings file that is missing, cannot be parsed, is not owned by root or is writable by group or others, a setting it does not understand, or, with `model.api_key_file` set, a user with no key file or one it refuses. Fix it and restart the user's server |
 | No button on Dashboard pages | The panel script is not loaded, the app is not registered, or the assistant is off | Check `custom_javascript_files`, that `/var/www/ood/public/ood-agent.js` exists, and that `/pun/sys/ood-agent/assets/widget.js` loads; the button only shows when the full page works |
 | An answer stops with an error from the model | The endpoint refused the request, could not be reached, or timed out | A refusal is logged as `ood-agent: the model refused a request (...)`; an unreachable endpoint or a timeout shows only on the page. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
