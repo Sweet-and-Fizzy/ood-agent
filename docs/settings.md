@@ -69,7 +69,7 @@ Each running turn calls the model and holds one tool helper, about 50 MB, on the
 
 Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Ratings are sent with `PUT api/threads/:id/messages/:message_id/rating` and `{ "rating": "helpful" | "not_helpful" }`. Free-text feedback on a not-helpful rating, at most 500 characters, is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
 
-Conversations are kept in each user's home, under `~/.config/ondemand/ood-agent/<portal>/<host>/`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
+Conversations are kept in each user's home, under `~/<portal>/data/sys/ood-agent/<host>/`, where Open OnDemand's own apps keep their data, with `<portal>` being `OOD_PORTAL` from the per-user server's environment, or `ondemand`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
 ## The tools' restrictions
 

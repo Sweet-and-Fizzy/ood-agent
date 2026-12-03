@@ -261,9 +261,9 @@ test('storage.host_name names the store directory', () => {
   assert.equal(loaded.settings.storage.host_name, 'ondemand-1');
   assert.equal(
     defaultRoot(loaded.settings.storage.host_name, { OOD_PORTAL: 'campus' }, '/home/u'),
-    '/home/u/.config/ondemand/ood-agent/campus/ondemand-1',
+    '/home/u/campus/data/sys/ood-agent/ondemand-1',
   );
-  assert.match(defaultRoot(undefined, {}, '/home/u'), /^\/home\/u\/.config\/ondemand\/ood-agent\/ondemand\/[^./]+$/);
+  assert.match(defaultRoot(undefined, {}, '/home/u'), /^\/home\/u\/ondemand\/data\/sys\/ood-agent\/[^./]+$/);
 });
 
 test('the disclaimer defaults to the ACCESS wording, can be turned off, and links must be addresses', () => {

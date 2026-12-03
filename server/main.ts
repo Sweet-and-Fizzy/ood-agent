@@ -34,7 +34,11 @@ function state(): AppState {
     checkModel = new ModelClient({ baseURL: checkUrl, model: settings.approvals.injection_model!, apiKey: checkKey, timeoutMs: settings.limits.model_seconds * 1000 });
   }
   setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));
-  const store = new Store(process.env.OOD_AGENT_STORE ?? defaultRoot(settings.storage.host_name));
+  // OOD_AGENT_STORE is for the release smoke test and development, not a
+  // site setting, so it counts only there: sites keep the default, which
+  // ood-api's file tools refuse.
+  const development = process.env.OOD_AGENT_ENV === 'development' || process.env.OOD_AGENT_ENV === 'test';
+  const store = new Store((development ? process.env.OOD_AGENT_STORE : undefined) ?? defaultRoot(settings.storage.host_name));
   store.cleanUp();
   const connections = new Connections();
   const timeoutMs = settings.limits.read_seconds * 1000;
