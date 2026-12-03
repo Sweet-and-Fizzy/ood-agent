@@ -70,7 +70,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 ## Before you evaluate
 
-**Maturity.** v0.1.0, the first release. It runs on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, answering through Qwen3.6 35B on a campus model gateway. Treat it as early software.
+**Maturity.** v0.2.0, an early release. It runs on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, answering through Qwen3.6 35B on a campus model gateway. Treat it as early software.
 
 **Schedulers.** Job and file tools work on every scheduler Open OnDemand supports. Job history, efficiency findings, accounts, queues and cluster load come from Slurm; on other schedulers the assistant says it cannot see them. See ood-api's [scheduler support](https://github.com/Sweet-and-Fizzy/ood-api#before-you-evaluate).
 
