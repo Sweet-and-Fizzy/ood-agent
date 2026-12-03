@@ -64,14 +64,14 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | The Dashboard's env file | ood-api reads `/etc/ood/config/apps/dashboard/env` for the same settings when a site sets them there | No |
 | `OOD_ALLOWLIST_PATH` / `allowlist_path` | ood-api's file tools follow the same allowlist as the Files app; without one, ood-api allows only home and temp directories, narrower than the Files app | Yes |
 | `download_enabled`, `upload_enabled` | Turning them off also turns off ood-api's file read and write tools | Yes |
-| `OOD_QUOTA_PATH`, `OOD_BALANCE_PATH` | Quota and balance answers read the same files as the Dashboard's warnings | Yes |
+| `OOD_QUOTA_PATH`, `OOD_BALANCE_PATH`, `quota_path`, `balance_path` | Quota and balance answers read the same files as the Dashboard's warnings, from the environment, the Dashboard's env file or `ondemand.d`, in the Dashboard's order | Yes |
 | `module_file_dir` | Software answers read the Module Browser's spider files | Yes |
 | `shared_project_path`, `OOD_DATAROOT`, `OOD_PORTAL` | Find the Dashboard's data and shared projects; `OOD_PORTAL` also names the conversation store's directory | Yes |
 | Whether Files or Project Manager is installed | ood-api checks for the Files app's manifest and the Dashboard's launcher model before offering file and project tools | No |
 | `ood_core` adapters and `clusters.d` | Jobs, accounts, queues, cluster load and job history through the cluster's adapter, honouring each cluster's `job_allow?` and hidden flag | Yes |
 | Slurm through the adapter's command runner | A few accounting and partition fields `ood_core` doesn't expose: exit code, working directory and submit line of finished jobs, unscaled memory, partition memory limits, node memory. ood-api reaches the adapter's `@slurm` runner with `instance_variable_get` and calls it, so the site's bin, conf, cluster and submit host settings apply | No |
 | Batch Connect session records (`batch_connect/db`) | Lists the user's interactive sessions, linking to the Dashboard's sessions page | No |
-| Interactive apps and their `form.yml` | Finds the site's interactive apps, including sub-apps through `OOD_BC_APP_CONFIG_ROOT`, and says what each form asks for; nothing is launched | The format is documented; the lookup and merge repeat the Dashboard's, and `form.yml.erb` forms can't be described |
+| Interactive apps and their `form.yml` | Finds the site's interactive apps, including sub-apps through `OOD_BC_APP_CONFIG_ROOT`, and says what each form asks for; nothing is launched | The format is documented; the lookup and merge repeat the Dashboard's. For a `form.yml.erb` form, which the Dashboard builds when it opens, the app is listed with a link to its form rather than its fields |
 | Project Manager files | Lists projects, launchers and logged jobs, and links to the launcher's page; nothing is submitted | No |
 | Dashboard and Files URLs | Answers link to Dashboard, Files and launcher pages on the same portal | Informal |
 | `/etc/ood/config/agents.d/` | Root-owned Markdown with site policy, which ood-api serves to the assistant | New. We'd like your view on the name, or we'll move it under ood-api's own config directory |
@@ -89,7 +89,7 @@ Several touchpoints above rely on things Open OnDemand and `ood_core` don't publ
 - The Dashboard's configuration, read by repeating how the Dashboard loads `ondemand.d` and its env file.
 - Whether the Files app and Project Manager are installed.
 
-For now ood-api is tested against specific Open OnDemand releases and says so in its README. We'd rather depend on supported interfaces, which is what the changes below are for.
+For now ood-api is tested against specific Open OnDemand releases and says so in its README. We're building CI on [ood-demo-slurm](https://github.com/Sweet-and-Fizzy/ood-demo), a version of OSC's demo image with a Slurm cluster and accounting that is built and tested nightly against Open OnDemand 4.2 and the nightly builds, so a change in a release shows up before sites upgrade. We'd rather depend on supported interfaces, which is what the changes below are for.
 
 The panel's loader is a smaller workaround. `custom_javascript_files` joins each entry onto the public URL, so reaching a system app's own assets takes a `../` path we'd rather sites didn't rely on, and the site copies a short loader into `/var/www/ood/public` instead.
 
