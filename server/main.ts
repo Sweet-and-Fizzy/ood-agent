@@ -15,6 +15,7 @@ import { setServerDisplays } from './tools/names.js';
 function state(): AppState {
   const loaded = loadSettings();
   if (!loaded.ok) return { enabled: false, reason: loaded.reason };
+  for (const warning of loaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const settings = loaded.settings;
   let apiKey: string | undefined;
   try {

@@ -39,26 +39,66 @@ test('the app is off unless enabled is true', () => {
   assert.deepEqual(interpret({ ...minimal, enabled: 'yes' }), { ok: false, reason: 'enabled is not true' });
 });
 
-test('anything not understood turns the app off', () => {
+test('anything it can\'t use turns the app off', () => {
   const cases: unknown[] = [
     { ...minimal, extra: 1 },
-    { ...minimal, model: { ...minimal.model, temperature: 0 } },
     { ...minimal, limits: { read_seconds: -1 } },
     { ...minimal, limits: { read_seconds: 1.5 } },
     { ...minimal, ui: { theme: { accent: 'url(x)' } } },
-    { ...minimal, ui: { theme: { border: '#fff' } } },
     { ...minimal, tools: { writes: 'submit_job' } },
     { ...minimal, model: { base_url: 'file:///etc/passwd', name: 'm' } },
     { ...minimal, ood_api: { command: 'relative/path' } },
     { ...minimal, limits: { write_seconds: 600, turn_seconds: 600 } },
     { ...minimal, storage: { host_name: '../elsewhere' } },
-    { ...minimal, storage: { path: '/tmp' } },
     'just a string',
   ];
   for (const raw of cases) {
     const loaded = interpret(raw);
     assert.equal(loaded.ok, false, JSON.stringify(raw));
   }
+});
+
+test('an unknown key is ignored with a warning, except where it could drop a restriction', () => {
+  const lenient = interpret({
+    ...minimal,
+    ui: { name: 'A', colour: 'red', theme: { border: '#fff', accent: '#123456' } },
+    context: { chars_per_token: 3 },
+    ood_api: { comand: '/x' },
+  });
+  assert.ok(lenient.ok);
+  assert.deepEqual(lenient.warnings.sort(), [
+    'ignored unknown setting context.chars_per_token',
+    'ignored unknown setting ood_api.comand',
+    'ignored unknown setting ui.colour',
+    'ignored unknown setting ui.theme.border',
+  ]);
+  assert.deepEqual(lenient.settings.ui.theme, { accent: '#123456' });
+  assert.deepEqual(interpret(minimal), { ...interpret(minimal), warnings: [] });
+
+  // A misspelled section, or a key outside ui, context and ood_api, could be
+  // a restriction or a setting that matters, so it turns the app off.
+  const fatal: [unknown, RegExp][] = [
+    [{ ...minimal, tool: { writes: ['submit_job'] } }, /unknown setting tool$/],
+    [{ ...minimal, tools: { write: ['submit_job'] } }, /unknown setting tools.write$/],
+    [{ ...minimal, approvals: { injection_chek: 'all' } }, /unknown setting approvals.injection_chek$/],
+    [{ ...minimal, servers: { xdmod: { command: '/x', display: 'X', egres: true } } }, /servers.xdmod.egres/],
+    [{ ...minimal, model: { ...minimal.model, api_key_fil: '~/.config/ondemand/k' } }, /unknown setting model.api_key_fil$/],
+    [{ ...minimal, limits: { turns_runing: 1 } }, /unknown setting limits.turns_runing$/],
+    [{ ...minimal, prompt: { fil: '/x' } }, /unknown setting prompt.fil$/],
+    [{ ...minimal, storage: { host: 'a' } }, /unknown setting storage.host$/],
+  ];
+  for (const [raw, reason] of fatal) {
+    const loaded = interpret(raw);
+    assert.equal(loaded.ok, false, JSON.stringify(raw));
+    assert.match((loaded as { reason: string }).reason, reason);
+  }
+});
+
+test('strict: true turns any unknown key into a reason the app is off', () => {
+  const loaded = interpret({ ...minimal, strict: true, model: { ...minimal.model, temperature: 0 } });
+  assert.deepEqual(loaded, { ok: false, reason: 'unknown setting model.temperature' });
+  assert.equal(interpret({ ...minimal, strict: 'yes' }).ok, false);
+  assert.ok(interpret({ ...minimal, strict: false }).ok);
 });
 
 test('the context settings have defaults, and inconsistent ones turn the app off', () => {
@@ -81,8 +121,6 @@ test('the context settings have defaults, and inconsistent ones turn the app off
     [{ bytes_per_token: 0.5 }, /context.bytes_per_token must be a number of at least 1/],
     [{ bytes_per_token: '3' }, /context.bytes_per_token must be a number of at least 1/],
     [{ reply_tokens: 1.5 }, /context.reply_tokens must be a positive whole number/],
-    [{ chars_per_token: 3 }, /unknown setting context.chars_per_token/],
-    [{ summarise: true }, /unknown setting context.summarise/],
   ];
   for (const [context, reason] of refused) {
     const loaded = interpret({ ...minimal, context });

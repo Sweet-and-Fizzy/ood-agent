@@ -90,7 +90,7 @@ export interface Settings {
 
 export type InjectionMode = 'cards' | 'all' | 'off';
 
-export type Loaded = { ok: true; settings: Settings } | { ok: false; reason: string };
+export type Loaded = { ok: true; settings: Settings; warnings: string[] } | { ok: false; reason: string };
 
 const DEFAULT_LIMITS: Limits = {
   model_seconds: 120,
@@ -114,6 +114,7 @@ const DEFAULT_CONTEXT: ContextSettings = {
 
 const KNOWN: Record<string, readonly string[] | null> = {
   enabled: null,
+  strict: null,
   model: ['base_url', 'name', 'api_key_file', 'local_http'],
   ood_api: ['command'],
   tools: ['writes'],
@@ -135,6 +136,21 @@ function fail(message: string): never {
   throw new Invalid(message);
 }
 
+// Sections where an unknown key could be a misspelled restriction or a
+// setting that matters, such as a tools.writes entry, a server's egress, a
+// limit, the model key or the site prompt, so it turns the app off rather
+// than being ignored. ui, context and ood_api stay lenient.
+const GUARDED = new Set(['tools', 'approvals', 'servers', 'limits', 'model', 'prompt', 'storage']);
+
+// How this interpretation treats unknown keys, and what it has ignored.
+let reading = { strict: false, warnings: [] as string[] };
+
+/** An unknown key: ignored with a warning, or fatal when guarded or strict. */
+function unknown(where: string, guarded: boolean): void {
+  if (reading.strict || guarded) fail(`unknown setting ${where}`);
+  reading.warnings.push(`ignored unknown setting ${where}`);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -145,7 +161,7 @@ function section(raw: Record<string, unknown>, name: string): Record<string, unk
   if (!isRecord(value)) fail(`${name} must be a mapping`);
   const known = KNOWN[name] ?? [];
   for (const key of Object.keys(value)) {
-    if (!known.includes(key)) fail(`unknown setting ${name}.${key}`);
+    if (!known.includes(key)) unknown(`${name}.${key}`, GUARDED.has(name));
   }
   return value;
 }
@@ -217,7 +233,10 @@ function theme(value: unknown): Theme {
   if (!isRecord(value)) fail('ui.theme must be a mapping');
   const result: Theme = {};
   for (const [key, colour] of Object.entries(value)) {
-    if (!THEME_KEYS.includes(key)) fail(`unknown setting ui.theme.${key}`);
+    if (!THEME_KEYS.includes(key)) {
+      unknown(`ui.theme.${key}`, false);
+      continue;
+    }
     if (typeof colour !== 'string' || !CSS_COLOUR.test(colour)) {
       fail(`ui.theme.${key} must be a CSS colour`);
     }
@@ -350,6 +369,8 @@ function loopback(host: string): boolean {
 export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV === 'development'): Loaded {
   try {
     if (!isRecord(raw)) fail('settings must be a mapping');
+    reading = { strict: flag(raw.strict, 'strict', false), warnings: [] };
+    // An unknown top-level key could be a misspelled section, so it is fatal.
     for (const key of Object.keys(raw)) {
       if (!(key in KNOWN)) fail(`unknown setting ${key}`);
     }
@@ -429,7 +450,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
     if (settings.context.step_tokens >= room) {
       fail('context.step_tokens must be less than context.window_tokens minus context.reply_tokens');
     }
-    return { ok: true, settings };
+    return { ok: true, settings, warnings: reading.warnings };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, reason: error.message };
     throw error;
