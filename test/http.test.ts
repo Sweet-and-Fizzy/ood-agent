@@ -8,7 +8,7 @@ import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { CUT_OFF, SHUTDOWN } from '../server/agent/run.js';
 import { CSP, createApp } from '../server/http/app.js';
-import type { Settings } from '../server/settings.js';
+import { forProfile, type Settings } from '../server/settings.js';
 import { randomId } from '../server/store/files.js';
 import { fakeCheckCommand } from './helpers/fake-check-command.js';
 import { harness, type Harness } from './helpers/harness.js';
@@ -512,6 +512,40 @@ test('of two overlapping connects, one sent earlier that finishes first is held,
     assert.equal(body.connected, true);
     assert.match(body.error, /not used/);
     assert.equal(h.connections.get('xdmod'), 't0k-slow-first');
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
+test('the page\'s profile header picks that profile\'s settings, and anything else gives the top level', async () => {
+  const h = await harness({ ui: { name: 'Research Assistant' }, profiles: { classroom: { ui: { name: 'Class Assistant' } } } });
+  const app = createApp({
+    base: BASE,
+    publicDir: '/nonexistent',
+    state: {
+      enabled: true,
+      settings: h.settings,
+      store: h.store,
+      runner: h.runner,
+      connections: h.connections,
+      probe: h.startServer,
+      profiled: (name) => (name !== undefined && Object.hasOwn(h.settings.profiles, name)
+        ? { settings: forProfile(h.settings, name), runner: h.runner, profile: name }
+        : { settings: h.settings, runner: h.runner }),
+    },
+    username: 'alice',
+  });
+  const server = createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}`;
+  try {
+    const nameWith = async (headers: Record<string, string>): Promise<string> =>
+      ((await (await fetch(`${url}/api/config`, { headers })).json()) as { name: string }).name;
+    assert.equal(await nameWith({ 'X-OOD-Profile': 'classroom' }), 'Class Assistant');
+    assert.equal(await nameWith({}), 'Research Assistant');
+    assert.equal(await nameWith({ 'X-OOD-Profile': 'nonesuch' }), 'Research Assistant');
+    assert.equal(await nameWith({ 'X-OOD-Profile': '../classroom' }), 'Research Assistant');
   } finally {
     server.close();
     await h.close();

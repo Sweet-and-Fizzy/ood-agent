@@ -46,7 +46,7 @@ An XDMoD token pasted into Connect XDMoD is kept only in the memory of the user'
 
 ## Conversations
 
-Conversations are stored in the user's home under `~/.config/ondemand/ood-agent/`, in directories only the user can read. The per-user server log gets errors, and ratings that carry no conversation text.
+Conversations are stored in the user's home under `~/ondemand/data/sys/ood-agent/` (with the portal's name in place of `ondemand` where `OOD_PORTAL` sets one), where Open OnDemand's own apps keep their data, in directories only the user can read. The per-user server log gets errors, and ratings that carry no conversation text.
 
 ## Releases
 

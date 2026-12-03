@@ -10,7 +10,7 @@ import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
 import { Refusal, readRunInput, regenerateRefusal, type Runner, type StartServer } from '../agent/run.js';
 import { checkToken, type Connections } from '../connect.js';
-import type { Settings, ToolServer } from '../settings.js';
+import { PROFILE_NAME, type Settings, type ToolServer } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
@@ -38,8 +38,33 @@ const PROBE_TTL_MS = 60_000;
 const MAX_TOKEN_BYTES = 4096;
 
 export type AppState =
-  | { enabled: true; settings: Settings; store: Store; runner: Runner; connections: Connections; probe: StartServer }
+  | {
+      enabled: true;
+      settings: Settings;
+      store: Store;
+      runner: Runner;
+      connections: Connections;
+      probe: StartServer;
+      /**
+       * The settings and runner for an Open OnDemand profile. A name the
+       * settings do not define, or none, gives the top-level ones.
+       */
+      profiled?: (profile: string | undefined) => { settings: Settings; runner: Runner; profile?: string };
+    }
   | { enabled: false; reason: string };
+
+/** The header the page sends with the user's Open OnDemand profile, as the Dashboard chose it. */
+export const PROFILE_HEADER = 'x-ood-profile';
+
+/** The profile the page says the user is in; undefined when absent or not a profile name. */
+function profileOf(req: IncomingMessage): string | undefined {
+  const value = req.headers[PROFILE_HEADER];
+  return typeof value === 'string' && PROFILE_NAME.test(value) ? value : undefined;
+}
+
+function profiled(state: Extract<AppState, { enabled: true }>, req: IncomingMessage): { settings: Settings; runner: Runner; profile?: string } {
+  return state.profiled ? state.profiled(profileOf(req)) : { settings: state.settings, runner: state.runner };
+}
 
 export interface AppOptions {
   /** PASSENGER_BASE_URI, such as /pun/sys/ood-agent. */
@@ -231,13 +256,14 @@ export function createApp(options: AppOptions): RequestListener & {
     return result;
   };
 
-  const config = async (): Promise<unknown> => {
+  const config = async (req: IncomingMessage): Promise<unknown> => {
     const state = options.state;
     if (!state.enabled) {
       return { enabled: false, name: 'Assistant', notice: 'The assistant is not available at this site.', welcome: '', starters: [], theme: {}, toolsAvailable: false };
     }
-    const ui = state.settings.ui;
-    const connecting = connectServer(state.settings);
+    const { settings } = profiled(state, req);
+    const ui = settings.ui;
+    const connecting = connectServer(settings);
     return {
       enabled: true,
       name: ui.name,
@@ -253,20 +279,22 @@ export function createApp(options: AppOptions): RequestListener & {
     };
   };
 
-  const thread = (state: Extract<AppState, { enabled: true }>, id: string): unknown => {
+  const thread = (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage): unknown => {
+    // The profile's runner, so a card keeps the warnings its check gave it.
+    const { runner } = profiled(state, req);
     const c = state.store.read(id);
     return {
       id: c.id,
       title: c.title,
       messages: aguiMessages(c),
-      approvals: state.runner.waiting(c),
+      approvals: runner.waiting(c),
       calls: c.calls.map((r) => ({
         id: r.id,
         tool: r.name,
         title: displayName(r.name),
         arguments: r.arguments,
         state: r.state,
-        running: state.runner.stillRunning(c, r),
+        running: runner.stillRunning(c, r),
         ...(r.outcome ? { outcome: r.outcome } : {}),
       })),
       answering: activeRuns.has(id),
@@ -280,18 +308,21 @@ export function createApp(options: AppOptions): RequestListener & {
 
   const run = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const input = readRunInput(await readJson(req));
+    // The profile the run starts in stays with it, even if the page closes.
+    const { settings, runner, profile } = profiled(state, req);
+    if (profile !== undefined) process.stderr.write(`ood-agent: turn conversation=${id} profile=${profile}\n`);
     // Turns go on after their page closes, so one user could leave many
     // running. The check comes before admission, which saves the message
     // and any approval answers, and a place is held while admission runs,
     // so two requests at once cannot both slip under the limit.
-    const most = state.settings.limits.turns_running;
+    const most = settings.limits.turns_running;
     if (activeRuns.size + admitting >= most) {
       throw new HttpError(429, `${most === 1 ? 'An answer is' : `${most} answers are`} already being written in other conversations. Wait for one to finish, or open it and stop it, then send this again.`);
     }
     admitting++;
-    let admitted: Awaited<ReturnType<typeof state.runner.admit>>;
+    let admitted: Awaited<ReturnType<typeof runner.admit>>;
     try {
-      admitted = await state.runner.admit(id, input);
+      admitted = await runner.admit(id, input);
     } finally {
       admitting--;
     }
@@ -318,7 +349,7 @@ export function createApp(options: AppOptions): RequestListener & {
     res.on('close', () => clearInterval(heartbeat));
     const emitter = new Emitter((event: BaseEvent) => write(`data: ${JSON.stringify(event)}\n\n`), id, input.runId);
     try {
-      await state.runner.execute(admitted, emitter, stop.signal);
+      await runner.execute(admitted, emitter, stop.signal);
     } finally {
       clearInterval(heartbeat);
       if (activeRuns.get(id)?.stop === stop) activeRuns.delete(id);
@@ -329,7 +360,8 @@ export function createApp(options: AppOptions): RequestListener & {
   // The user's XDMoD token: checked, then held only in Connections. No answer
   // and no log line carries it, only whether one is connected.
   const connect = async (state: Extract<AppState, { enabled: true }>, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    const server = connectServer(state.settings);
+    const { settings } = profiled(state, req);
+    const server = connectServer(settings);
     if (!server) throw new HttpError(404, 'Not Found');
     const kind = server.connect.kind;
     if (method === 'GET') {
@@ -344,7 +376,7 @@ export function createApp(options: AppOptions): RequestListener & {
     if ('error' in input) return send(res, 400, { error: input.error });
     // A disconnect, or another token, while this one is checked wins over it.
     const generation = state.connections.generation(kind);
-    const result = await checkToken(server, input.token, options.username ?? userInfo().username, state.settings.limits.read_seconds * 1000);
+    const result = await checkToken(server, input.token, options.username ?? userInfo().username, settings.limits.read_seconds * 1000);
     if (result.status !== 'ok') process.stderr.write(`ood-agent: ${kind} token check ${result.status}: ${result.message}\n`);
     if (result.status === 'error') return send(res, 400, { error: result.message });
     if (result.status === 'warning' && !input.acceptWarning) return send(res, 409, { warning: result.message });
@@ -360,7 +392,7 @@ export function createApp(options: AppOptions): RequestListener & {
   const api = async (path: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
     checkSite(req, method !== 'GET' && method !== 'HEAD');
-    if (path === 'config' && method === 'GET') return send(res, 200, await config());
+    if (path === 'config' && method === 'GET') return send(res, 200, await config(req));
 
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
@@ -380,7 +412,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const id = parts[1] ?? '';
     if (!isConversationId(id)) throw new HttpError(404, THREAD_NOT_FOUND);
     if (parts.length === 2) {
-      if (method === 'GET') return send(res, 200, thread(state, id));
+      if (method === 'GET') return send(res, 200, thread(state, id, req));
       if (method === 'PATCH') {
         const filing = readFiling(await readJson(req));
         const summary = await state.store.change(
@@ -437,7 +469,8 @@ export function createApp(options: AppOptions): RequestListener & {
       );
       // For the site: the per-user server log is where an admin can count
       // ratings. No text from the conversation is ever written here.
-      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${state.settings.model.name}\n`);
+      const rated = profiled(state, req);
+      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${state.settings.model.name}${rated.profile ? ` profile=${rated.profile}` : ''}\n`);
       return send(res, 200, { message_id: messageId, rating });
     }
     if (parts[2] === 'ratings' && parts.length === 3 && method === 'GET') {

@@ -4,8 +4,12 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { EventType } from '@ag-ui/core';
-import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Refusal, RunTools, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
+import { EventType, type BaseEvent } from '@ag-ui/core';
+import { Emitter } from '../server/agent/emitter.js';
+import { ModelClient } from '../server/model/client.js';
+import { forProfile } from '../server/settings.js';
+import { randomId } from '../server/store/files.js';
+import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Refusal, RunTools, Runner, readRunInput, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
@@ -1447,4 +1451,43 @@ test('a card raised again in a later turn keeps an unchecked earlier read the mo
     turn: { steps: 1, elapsedMs: 0, declined: [], seen: [] },
   };
   assert.equal(readsBefore(c as never, c.calls[0] as never).unchecked, true);
+});
+
+test('tools.off leaves a tool out on every server, or on one when prefixed', async () => {
+  const lists: Record<string, string[]> = { '': ['list_jobs', 'submit_job', 'cancel_job'], xdmod: ['submit_job', 'my_usage', 'site_usage'] };
+  const start: StartServer = async (name) => listing(lists[name]!);
+  const tools = new RunTools(start, ['', 'xdmod'], {}, 1000, undefined, ['submit_job', 'xdmod__site_usage']);
+  await openQuietly(tools);
+  assert.deepEqual(tools.tools.map((t) => t.name), ['list_jobs', 'cancel_job', 'xdmod__my_usage']);
+  assert.equal(tools.find('submit_job'), undefined, 'a tool left out cannot be called, so an approval for it is refused');
+  tools.close();
+});
+
+test('a change proposed in one profile and approved from one that turns its tool off is refused, not run', async () => {
+  const h = await harness({ profiles: { classroom: { tools: { off: ['cancel_job'] } } } });
+  h.model.push({ toolCalls: [cancel('7')] });
+  const [card] = interrupts(await h.say('cancel job 7'));
+  assert.ok(card, 'the top level offers cancel_job, so the change gets a card');
+
+  // The approval arrives from a page in the classroom profile.
+  const classroom = new Runner({
+    settings: forProfile(h.settings, 'classroom'),
+    store: h.store,
+    model: new ModelClient({ baseURL: h.model.url, model: 'm', timeoutMs: 10_000 }),
+    startServer: h.startServer,
+    servers: ['', ...Object.keys(h.settings.servers)],
+    connections: h.connections,
+  });
+  h.model.push({ text: 'That change could not be made.' });
+  const input = readRunInput({
+    threadId: h.conversation(),
+    runId: randomId(),
+    messages: [],
+    resume: [{ interruptId: card!.id, status: 'resolved', payload: { approve: true } }],
+  });
+  const events: BaseEvent[] = [];
+  await classroom.execute(await classroom.admit(h.conversation(), input), new Emitter((e) => events.push(e), h.conversation(), input.runId), new AbortController().signal);
+  assert.deepEqual(h.calls(), [], 'cancel_job never reached the tool server');
+  assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /no longer offered/);
+  await h.close();
 });

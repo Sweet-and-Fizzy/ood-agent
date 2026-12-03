@@ -6,7 +6,7 @@ Everything below is done on each portal host, as an account that can `sudo`.
 
 ## 1. Install ood-api for the assistant
 
-The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.0 or later. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
+The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.1 or later. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
 
 Then write ood-api's settings, `/etc/ood/config/apps/ood-api/config.yml`, owned by root:
 
@@ -125,7 +125,7 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 | What you see | Usual cause | What to do |
 |---|---|---|
 | "App has not been initialized" at `/pun/sys/ood-agent/` | The app was never registered with NGINX | Run the two registration commands in [step 6](#6-turn-it-on), then restart the user's server |
-| "The assistant is not available at this site" | The settings turned it off | The log line `ood-agent: off: <reason>` says why: `enabled` not set, a settings file that is missing, cannot be parsed, is not owned by root or is writable by group or others, a setting it does not understand, or, with `model.api_key_file` set, a user with no key file or one it refuses. Fix it and restart the user's server |
+| "The assistant is not available at this site" | The settings turned it off | The log line `ood-agent: off: <reason>` says why: `enabled` not set, a settings file that is missing, cannot be parsed, is not owned by root or is writable by group or others, a setting it can't use or an unknown one outside `ui`, `context` and `ood_api`, or, with `model.api_key_file` set, a user with no key file or one it refuses. Fix it and restart the user's server |
 | No button on Dashboard pages | The panel script is not loaded, the app is not registered, or the assistant is off | Check `custom_javascript_files`, that `/var/www/ood/public/ood-agent.js` exists, and that `/pun/sys/ood-agent/assets/widget.js` loads; the button only shows when the full page works |
 | An answer stops with an error from the model | The endpoint refused the request, could not be reached, or timed out | A refusal is logged as `ood-agent: the model refused a request (...)`; an unreachable endpoint or a timeout shows only on the page. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
 | The page says the assistant cannot see jobs or files | ood-api's helper cannot be used | Check that `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` exists, that ood-api has `local: true`, and that the per-user server's environment carries no `OOD_API_` variable ood-api does not know. After a question, the log also has `ood-agent: tool server ood-api could not start (...)` when the helper fails to start |
@@ -146,4 +146,4 @@ Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer under
 
 ## Removing it
 
-Remove `/var/www/ood/apps/sys/ood-agent`, `/etc/ood/config/apps/ood-agent`, and, if you added it, `/var/www/ood/public/ood-agent.js` and its `custom_javascript_files` entry. Users' conversations stay in their homes under `~/.config/ondemand/ood-agent/` until they delete them.
+Remove `/var/www/ood/apps/sys/ood-agent`, `/etc/ood/config/apps/ood-agent`, and, if you added it, `/var/www/ood/public/ood-agent.js` and its `custom_javascript_files` entry. Users' conversations stay in their homes under `~/ondemand/data/sys/ood-agent/` until they delete them.
