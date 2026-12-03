@@ -6,6 +6,10 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The try-it image uses ood-api 0.6.2, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
