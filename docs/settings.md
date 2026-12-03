@@ -1,6 +1,6 @@
 # Settings
 
-The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting the app does not understand turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. Users get a change the next time their per-user server starts, or after "Restart Web Server".
+The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting with a value the app can't use turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. A setting the app doesn't know is ignored and logged as `ood-agent: settings: ignored unknown setting <name>`, except at the top level and in `model`, `tools`, `servers`, `limits`, `approvals`, `prompt` and `storage`, where a misspelled key could drop a restriction or a setting that matters, so it turns the app off. With `strict: true`, any unknown setting turns the app off. Users get a change the next time their per-user server starts, or after "Restart Web Server".
 
 ```yaml
 enabled: true
@@ -12,12 +12,15 @@ model:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | off | Must be `true` for the app to run |
+| `strict` | `false` | `true` turns the app off for any setting it doesn't know, instead of logging and ignoring those in `ui`, `context` and `ood_api` |
 | `model.base_url` | | The chat completions endpoint, ending before `/chat/completions`. It must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on the portal host on a port below 1024, or on any port with `model.local_http` |
 | `model.local_http` | `false` | `true` allows http to `localhost`, `127.x.x.x` or `[::1]` on any port, such as vLLM's 8000 or Ollama's 11434, for `model.base_url` and `approvals.injection_base_url`. https in front of the model, or a port below 1024, is preferred; set this only on a host where no other user can take that port. It is refused when neither address is http to this host |
 | `model.name` | | The model name sent with each request |
 | `model.api_key_file` | none | A key file under `~/.config/ondemand/`, such as `~/.config/ondemand/ood-agent/key`. Any other path turns the app off; see [The model key](models.md#the-model-key) |
 | `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
 | `tools.writes` | `[]` | Tool names to treat as changes, needing approval, whatever the tool says about itself. `<server>__<tool>` names one server's tool; a name without a prefix names ood-api's tool of that name and the tool of that name on every other server |
+| `tools.off` | `[]` | Tool names never offered, named as in `tools.writes`. A change the user approved earlier is refused if its tool is off by the time it would run |
+| `profiles` | none | Settings for each Open OnDemand profile; see [Profiles](#profiles) |
 | `servers.<name>.command` | none | Adds a tool server, such as xdmod-mcp. The name starts with a lowercase letter, is lowercase letters and digits, at most 16, and is not `ood`; its tools are offered as `<name>__<tool>`. The command is an absolute path |
 | `servers.<name>.args` | `[]` | Arguments passed to the command |
 | `servers.<name>.env` | `[]` | Names of environment variables passed through to the server, each matching `^[A-Z_][A-Z0-9_]*$` and not starting with `OOD_API_` |
@@ -54,6 +57,37 @@ model:
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
 `limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
+
+## Profiles
+
+A site that uses [Open OnDemand profiles](https://osc.github.io/ood-documentation/latest/customizations.html#configuration-profiles) can give the assistant different settings in each, such as a classroom profile with its own name and starters and no job submission:
+
+```yaml
+profiles:
+  classroom:
+    ui:
+      name: Class Assistant
+      starters: ["What can I run for my class?"]
+    tools:
+      off: [submit_job, cancel_job, hold_job, release_job]
+    servers_off: [xdmod]
+```
+
+The assistant uses the profile the Dashboard chose: the panel reads it from the Dashboard page it is on, and the full page asks the Dashboard when it loads. A profile the settings don't name, or none, gives the top-level settings. A change of profile applies the next time the page loads, an answer underway keeps the profile it started in, and a card keeps the injection check of the profile it was raised in. Conversations are shared across profiles.
+
+A profile can change presentation and narrow what the assistant offers, and nothing else:
+
+| Setting | In a profile |
+|---|---|
+| `ui.*`, `prompt.file` | Replace the top level's |
+| `tools.off`, `tools.writes` | Added to the top level's lists |
+| `servers_off` | Tool servers to leave out, by name, and their Connect button with them |
+| `approvals.injection_check` | At least as strict as the top level's: `off`, then `cards`, then `all` |
+| `limits.*` | Each at most the top level's |
+
+Any other setting in a profile turns the app off, since a profile can't change the model or loosen anything. Every profile is checked when the settings load.
+
+Profiles tailor the assistant; they don't restrict anyone. A user can choose any profile the site defines, through the Dashboard or the address they browse to, so a user in the classroom profile can switch to one with more tools, as they can for the Dashboard. A real restriction belongs in ood-api's `capabilities` and `disable`, or in Unix permissions.
 
 ## Long conversations
 

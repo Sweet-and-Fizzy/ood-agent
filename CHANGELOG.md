@@ -6,9 +6,15 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Profiles: a site that uses Open OnDemand profiles can give the assistant different settings in each, from the name, starters and prompt to which tools and tool servers it offers. A profile can change presentation and narrow what's offered, never the model or anything looser. The assistant uses the profile the Dashboard chose.
+- `tools.off`: tools never offered, named as in `tools.writes`.
+
 ### Changed
 
 - Conversations are kept under `~/<portal>/data/sys/ood-agent/`, where Open OnDemand's own apps keep their users' data, instead of `~/.config/ondemand/ood-agent/`. This needs ood-api 0.6.1 or later.
+- A setting the app doesn't know is ignored with a warning in the log, instead of turning the app off, only in `ui`, `context` and `ood_api`; elsewhere it could be a misspelled restriction or a setting that matters, and still turns the app off. `strict: true` turns the app off for any unknown setting, as before.
 - Installation registers the app the way Open OnDemand's own packages do, touching its config and running `nginx_stage app_reset`, instead of `nginx_stage app` under an ordinary user's name, which printed an nginx error although it worked.
 - More words in a tool's name mark it as a change needing approval, such as kill, remove, run, exec, launch, send, edit, append, share and requeue, whatever the tool says about itself.
 - xdmod-mcp 0.1.0 is released, and its tools say `openWorldHint: false`, so a site that offers it no longer needs `egress: false` on its server. The example in More tool servers leaves it out, and links the release.
