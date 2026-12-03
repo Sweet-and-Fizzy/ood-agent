@@ -189,6 +189,9 @@ const READ_ANSWER = [
   '2. Second item',
   '',
   'See [the docs](https://docs.example.edu/jobs) or [mail us](mailto:help@example.edu).',
+  '',
+  'Queue: debug  ',
+  'Partition: gpu',
 ].join('\n');
 
 async function fullPage(browser: Browser, h: Harness, url: string): Promise<void> {
@@ -277,6 +280,10 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('markdown: each link is followed by its host or address', (await page.locator('.md .link-host').allTextContents()).join(' ') === '(docs.example.edu/jobs) (help@example.edu)');
     check('markdown: links open safely in a new tab', (await page.locator('.md a').evaluateAll((links) => links.every((a) => a.getAttribute('target') === '_blank' && a.getAttribute('rel') === 'noopener noreferrer'))));
     check('live region: milestones only, ending with the answer', seen.live.length <= 6 && seen.live.some((l) => l.startsWith('Answer: Here is what I found')), `${seen.live.length}`);
+    const spoken = seen.live.find((l) => l.startsWith('Answer:')) ?? '';
+    check('live region: the answer is said as words, without its markdown', spoken.includes('First item') && spoken.includes('squeue --me --long') && spoken.includes('debug Partition') && !['**', '```', '| ---', '[the docs]'].some((mark) => spoken.includes(mark)), spoken);
+    check('read: the heading says the name and the title apart, with the comma hidden from sight', (await page.getByRole('heading', { level: 1, name: /, List my jobs$/ }).count()) === 1
+      && ((await page.locator('#oa-title .vh').boundingBox())?.width ?? 99) <= 1);
 
     await page.locator('.copy-code').focus();
     await page.keyboard.press('Enter');

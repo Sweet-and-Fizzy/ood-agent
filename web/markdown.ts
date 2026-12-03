@@ -307,6 +307,15 @@ export function renderMarkdown(container: Element, text: string): void {
   container.replaceChildren(toFragment(tokens, tokens.links, true));
 }
 
+/** The words of an answer as a screen reader should say them, without the markdown's marks. */
+export function plainText(text: string): string {
+  const holder = document.createElement('div');
+  renderMarkdown(holder, text);
+  for (const host of holder.querySelectorAll('.link-host')) host.before(' ');
+  for (const br of holder.querySelectorAll('br')) br.replaceWith(' ');
+  return (holder.textContent ?? '').replace(/\s+/g, ' ').trim();
+}
+
 interface MarkdownStream {
   append(delta: string): void;
   finish(): void;
