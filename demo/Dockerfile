@@ -16,7 +16,7 @@ COPY . .
 RUN npm run build && node scripts/notices.mjs && rm -rf node_modules .git
 
 FROM ${BASE}
-ARG OOD_API_REF=v0.6.1
+ARG OOD_API_REF=v0.6.2
 
 RUN dnf install -y socat git && dnf clean all && rm -rf /var/cache/dnf/*
 
