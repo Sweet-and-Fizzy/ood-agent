@@ -33,6 +33,20 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 
 https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
+## Try it
+
+The try-it image runs Open OnDemand, a small Slurm cluster, ood-api and the assistant in one container, with a made-up user who has a project, files and jobs to ask about. Bring a model endpoint that speaks OpenAI-style chat completions with tool calls, such as your site's gateway, vLLM, a hosted provider or Ollama on your own machine:
+
+```sh
+printf 'MODEL_KEY=%s\n' "your key" > model.env
+docker run -d -t --rm --privileged -p 8080:8080 -h ood.demo --name ood-agent-demo \
+  -e MODEL_URL=https://llm.example.edu/v1 -e MODEL_NAME=your-model --env-file model.env \
+  ghcr.io/sweet-and-fizzy/ood-agent-demo:latest
+docker logs -f ood-agent-demo | grep 'ood-agent demo'
+```
+
+The log says whether your model passed the assistant's checks, and when the made-up jobs have finished running, about thirteen minutes after the first start. Then open http://localhost:8080, log in as `jesse@localhost` with the password `owens`, and ask "How are my jobs doing?" Everything in the container is made up, but what you type and what the assistant reads go to the model you point it at. [demo/README.md](demo/README.md) covers models without a key, Ollama, letting the assistant offer changes, and running the answers battery against your model.
+
 ## How it works
 
 ```mermaid
@@ -53,10 +67,6 @@ flowchart LR
 ```
 
 ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, and gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer. Every tool runs as the user and can do only what the user could already do; ood-api's settings decide which tools exist at all.
-
-## Try it
-
-A container with Open OnDemand, a Slurm cluster, the assistant and a made-up user to log in as lets you try it on your own machine with your own model in a few minutes. [demo/README.md](demo/README.md) has the commands.
 
 ## Before you evaluate
 
