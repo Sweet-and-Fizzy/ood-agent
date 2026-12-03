@@ -39,6 +39,26 @@ test('a tool is read-only only when its hint, its name and the site all agree', 
   assert.equal(isDestructive({ annotations: { destructiveHint: false } }), false);
 });
 
+test('a tool named for a change is a change even when it says it is read-only', () => {
+  const read = { readOnlyHint: true, openWorldHint: false };
+  for (const name of ['kill_job', 'remove_file', 'run_command', 'exec', 'launch_app', 'send_message', 'requeue_job',
+    'appendFile', 'edit-notes', 'share_project', 'post_comment', 'scheduler.resume']) {
+    assert.equal(isWrite({ name, annotations: read }, []), true, name);
+  }
+});
+
+test('the read tools of ood-api and xdmod-mcp stay reads', () => {
+  const read = { readOnlyHint: true, openWorldHint: false };
+  const ood = ['list_clusters', 'get_cluster', 'list_accounts', 'get_cluster_info', 'list_queues', 'check_my_jobs',
+    'list_env', 'get_env', 'list_files', 'find_files', 'read_file', 'list_jobs', 'get_job', 'list_historic_jobs',
+    'list_projects', 'get_project', 'open_launcher', 'list_interactive_sessions', 'list_interactive_apps',
+    'list_software', 'get_quota_and_balance'];
+  const xdmod = ['describe_xdmod', 'site_usage', 'find_my_job', 'my_recent_jobs', 'my_usage'];
+  for (const name of [...ood, ...xdmod.map((n) => `xdmod__${n}`)]) {
+    assert.equal(isWrite({ name, annotations: read }, []), false, name);
+  }
+});
+
 test('read_file is held to 1 MiB', () => {
   assert.equal(boundRead('read_file', { path: 'x' }).max_size, 1024 * 1024);
   assert.equal(boundRead('read_file', { path: 'x', max_size: 50 * 1024 * 1024 }).max_size, 1024 * 1024);
@@ -240,10 +260,10 @@ test('a tool that says it reaches the open world is a change unless its server h
 
 test('a tools.writes entry without a server prefix also names that tool on every extra server', () => {
   const read = { readOnlyHint: true, openWorldHint: false };
-  assert.equal(isWrite({ name: 'xdmod__run_report', annotations: read }, ['run_report']), true);
-  assert.equal(isWrite({ name: 'run_report', annotations: read }, ['run_report']), true);
-  assert.equal(isWrite({ name: 'xdmod__run_report', annotations: read }, ['other__run_report']), false, 'a prefixed entry names only its server');
-  assert.equal(isWrite({ name: 'run_report', annotations: read }, ['xdmod__run_report']), false);
+  assert.equal(isWrite({ name: 'xdmod__get_report', annotations: read }, ['get_report']), true);
+  assert.equal(isWrite({ name: 'get_report', annotations: read }, ['get_report']), true);
+  assert.equal(isWrite({ name: 'xdmod__get_report', annotations: read }, ['other__get_report']), false, 'a prefixed entry names only its server');
+  assert.equal(isWrite({ name: 'get_report', annotations: read }, ['xdmod__get_report']), false);
   assert.equal(listedAsWrite('xdmod__site_usage', ['site_usage']), true);
   assert.equal(listedAsWrite('xdmod__site_usage', ['usage']), false);
 });

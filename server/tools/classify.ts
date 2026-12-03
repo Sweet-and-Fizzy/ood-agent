@@ -5,8 +5,12 @@
 import type { Tool } from '@modelcontextprotocol/client';
 
 export const WRITE_VERBS = [
-  'submit', 'cancel', 'hold', 'release', 'write', 'create', 'delete', 'move',
-  'copy', 'rename', 'upload', 'set', 'update', 'start', 'stop',
+  'submit', 'resubmit', 'cancel', 'hold', 'release', 'requeue', 'write', 'create', 'delete', 'remove',
+  'rm', 'move', 'mv', 'copy', 'cp', 'rename', 'upload', 'set', 'update', 'start', 'stop', 'restart',
+  'kill', 'terminate', 'suspend', 'resume', 'run', 'exec', 'execute', 'launch', 'install', 'uninstall',
+  'add', 'insert', 'append', 'edit', 'modify', 'change', 'replace', 'patch', 'put', 'post', 'send',
+  'email', 'publish', 'share', 'grant', 'revoke', 'approve', 'enable', 'disable', 'reset', 'clear',
+  'purge', 'drop', 'save', 'import', 'push', 'transfer', 'assign', 'mkdir', 'chmod', 'chown',
 ] as const;
 
 /** Splits a tool name at underscores, hyphens, dots, spaces and case changes. */
