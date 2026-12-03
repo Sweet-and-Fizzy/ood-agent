@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Changed
 
+- More words in a tool's name mark it as a change needing approval, such as kill, remove, run, exec, launch, send, edit, append, share and requeue, whatever the tool says about itself.
 - xdmod-mcp 0.1.0 is released, and its tools say `openWorldHint: false`, so a site that offers it no longer needs `egress: false` on its server. The example in More tool servers leaves it out, and links the release.
 
 ## [0.1.0] - 2026-11-30
