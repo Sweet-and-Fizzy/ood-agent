@@ -101,7 +101,7 @@ jobs:
           x test -s /var/lib/ondemand-nginx/config/apps/sys/ood-agent.conf
           x test -f /var/www/ood/apps/sys/ood-agent/build/server.cjs
           x test -f /var/www/ood/apps/sys/ood-api/bin/mcp-stdio
-          docker exec -u jesse demo /usr/local/sbin/ood-agent-demo-check
+          docker exec -u jesse -e USER=jesse demo /usr/local/sbin/ood-agent-demo-check
 
       - name: Show service status on failure
         if: failure()
@@ -160,11 +160,11 @@ jobs:
             [ "$(docker exec demo systemctl is-active ood-agent-demo-seed)" = failed ] && exit 1
             sleep 10
           done
-          docker exec -u jesse demo /usr/local/sbin/ood-agent-demo-check
+          docker exec -u jesse -e USER=jesse demo /usr/local/sbin/ood-agent-demo-check
       - name: Run the battery
         if: steps.model.outputs.set == 'true'
         run: |
-          docker exec -u jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
+          docker exec -u jesse -e USER=jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
             --runs 3 --time-zone America/New_York --out /home/jesse/battery
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'

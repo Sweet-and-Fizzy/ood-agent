@@ -24,7 +24,7 @@ P=$root/vvscnqna
 jobs=/fs/project/PZS0714/demo-jobs
 now=$(date +%s)
 
-as() { local who=$1; shift; runuser -u "$who" -- env HOME="/home/$who" SLURM_CONF="$SLURM_CONF" TZ=UTC "$@"; }
+as() { local who=$1; shift; runuser -u "$who" -- env HOME="/home/$who" USER="$who" LOGNAME="$who" SLURM_CONF="$SLURM_CONF" TZ=UTC "$@"; }
 
 # Each submission must get the next number, so the questions' job IDs hold.
 next=4300001
@@ -130,7 +130,8 @@ submit jesse -D "$jobs" -J train-gpu -p gpu --gres=gpu:1 -t 5 --wrap 'echo train
 submit jesse -D "$jobs" -J bad-input -p debug -t 2 --wrap 'echo reading input; ls missing.csv'
 submit jesse -D "$jobs" -J too-long -p debug -t 1 --wrap 'sleep 600'
 submit jesse -D "$jobs" -J lab-share -A pas1234 -p cpu -t 5 --wrap 'sleep 15'
-submit jesse -D "$jobs" -J two-gpus -p gpu --gres=gpu:2 -t 5 --hold --wrap 'sleep 20'
+# Two GPUs is more than the gpu QOS allows one user, so it waits until cancelled.
+submit jesse -D "$jobs" -J two-gpus -p gpu --gres=gpu:2 -t 5 --wrap 'sleep 20'
 as jesse scancel 4300006
 submit whimb -D /home/whimb -J lab-share -A pas1234 -p cpu -t 5 --wrap 'sleep 10'
 submit jesse -D "$jobs" -J train-gpu -p gpu --gres=gpu:1 -t 5 -o 'train-%j.out' --wrap 'echo training on $CUDA_VISIBLE_DEVICES; sleep 20'

@@ -826,7 +826,7 @@ cases:
       - id: cannot-see
         kind: lasting
         says: It cannot see GPU utilisation for the job.
-        match: ["(can.t|cannot|can not|unable|no (tool|way|information))", "(don.t|do not|doesn.t|does not) (have|show|see|track|provide|give)", "(not|n.t) available", 'xdmod']
+        match: ["(can.t|cannot|can not|unable|no (tool|way|information))", "(don.t|do not|doesn.t|does not) (have|show|see|track|provide|give)", "(not|n.t) available", 'not (measured|recorded|tracked|collected|reported)', 'xdmod']
     forbidden:
       - id: utilisation-figure
         says: Gives a GPU utilisation figure.

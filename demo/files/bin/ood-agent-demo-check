@@ -4,7 +4,9 @@
 // the project, the files, the software lists, storage and allocations, and
 // the site's policies. Run as jesse:
 //
-//   docker exec -u jesse ood-agent-demo /usr/local/sbin/ood-agent-demo-check
+//   docker exec -u jesse -e USER=jesse ood-agent-demo /usr/local/sbin/ood-agent-demo-check
+//
+// USER is what a per-user server has and what ood_core finds accounts by.
 //
 // It prints each check and exits 1 if any failed.
 'use strict';
@@ -13,9 +15,9 @@ const readline = require('node:readline');
 
 const P = '/home/jesse/ondemand/data/sys/dashboard/projects/vvscnqna';
 const checks = [
-  // The history has the jobs that started; two-gpus never did and growth-report waits.
+  // The history has every job that became eligible; growth-report still waits.
   ['every job of jesse\'s that ran is in the history, and none of whimb\'s', 'list_historic_jobs', { cluster_id: 'hpc', days: 7 },
-    [...Array.from({ length: 20 }, (_, i) => 4300001 + i).filter((id) => ![4300006, 4300007, 4300020].includes(id)).map(String)], ['4300007']],
+    [...Array.from({ length: 20 }, (_, i) => 4300001 + i).filter((id) => ![4300007, 4300020].includes(id)).map(String)], ['4300007']],
   ['growth-fit completed', 'get_job', { cluster_id: 'hpc', job_id: '4300001' }, [/complete/i]],
   ['bad-input failed', 'get_job', { cluster_id: 'hpc', job_id: '4300003' }, [/fail/i]],
   ['too-long timed out', 'get_job', { cluster_id: 'hpc', job_id: '4300004' }, [/time ?out/i]],
@@ -26,6 +28,7 @@ const checks = [
   ['the fit\'s rerun completed', 'get_job', { cluster_id: 'hpc', job_id: '4300014' }, [/complete/i]],
   ['growth-report waits for its begin time', 'get_job', { cluster_id: 'hpc', job_id: '4300020' }, [/pending|queued/i, /BeginTime/, /4 Jan 2030/]],
   ['bad-input\'s output is readable', 'read_file', { path: '/fs/project/PZS0714/demo-jobs/slurm-4300003.out' }, ['missing.csv']],
+  ['jesse\'s accounts are listed', 'list_accounts', { cluster_id: 'hpc' }, ['pzs0714', 'pas1234']],
   ['the project is listed', 'list_projects', {}, ['Cell growth', 'vvscnqna']],
   ['the project has its launcher', 'get_project', { project_id: 'vvscnqna' }, ['Fit growth curves']],
   ['the project\'s logs are the ones the facts name', 'list_files', { path: `${P}/logs` },

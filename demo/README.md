@@ -53,7 +53,7 @@ The image is also the made-up account the [answers battery](../docs/models.md#ch
 
 ```sh
 until docker exec ood-agent-demo test -e /var/lib/ood-agent-demo-seed.done; do sleep 30; done
-docker exec -u jesse -w /home/jesse ood-agent-demo \
+docker exec -u jesse -e USER=jesse -w /home/jesse ood-agent-demo \
   node /var/www/ood/apps/sys/ood-agent/build/eval.cjs --runs 3 --time-zone America/New_York
 ```
 
