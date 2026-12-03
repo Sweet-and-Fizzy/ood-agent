@@ -59,7 +59,7 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | Browser storage on the portal origin | The panel keeps whether it's open and which conversation it shows in `localStorage` and `sessionStorage` | Informal |
 | Bootstrap theme | The panel reads `data-bs-theme` and the primary colour so it matches a site's custom theme | Informal |
 | Dashboard CSP | The panel works with `csp_enabled: true` (tested on 4.2.5) | Yes |
-| `ondemand.d` profiles | The panel's `custom_javascript_files` follows the profile; the assistant's own settings don't yet | Yes, see "Profiles" |
+| `ondemand.d` profiles | The panel's `custom_javascript_files` follows the profile, and ood-agent's own settings can differ per profile. The page learns the profile from the `<meta name="profile">` tag in the Dashboard's layout | Profiles are documented; the tag isn't documented for other apps. See "Profiles" |
 | `ondemand.d` loading | ood-api reads `ondemand.d` itself, repeating the Dashboard's ERB, merge and root-owned rules, to learn the settings below | No, it duplicates the Dashboard's logic |
 | The Dashboard's env file | ood-api reads `/etc/ood/config/apps/dashboard/env` for the same settings when a site sets them there | No |
 | `OOD_ALLOWLIST_PATH` / `allowlist_path` | ood-api's file tools follow the same allowlist as the Files app; without one, ood-api allows only home and temp directories, narrower than the Files app | Yes |
@@ -77,7 +77,7 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | `/etc/ood/config/agents.d/` | Root-owned Markdown with site policy, which ood-api serves to the assistant | New. We'd like your view on the name, or we'll move it under ood-api's own config directory |
 | Dashboard plugin (optional) | ood-api's optional token page for clients outside the portal adds routes to the Dashboard through `/etc/ood/config/plugins/ood-api`. The assistant doesn't use it | Plugins are supported; the routes are ours |
 | The PUN log | ood-api writes a `key=value` line for every tool call with the user, parameters and outcome | Informal |
-| The user's home | Conversations under `~/.config/ondemand/ood-agent/`, readable only by the user, and the model key file when a site uses per-user keys | Informal |
+| The user's home | Conversations under `~/<portal>/data/sys/ood-agent/<host>/`, beside the Dashboard's own data, where `<portal>` is `OOD_PORTAL` or `ondemand` and `<host>` is the portal host, readable only by the user and kept out of ood-api's file tools; and the model key file under `~/.config/ondemand/` when a site uses per-user keys | Informal |
 
 ## Where we depend on internals
 
@@ -89,7 +89,7 @@ Several touchpoints above rely on things Open OnDemand and `ood_core` don't publ
 - The Dashboard's configuration, read by repeating how the Dashboard loads `ondemand.d` and its env file.
 - Whether the Files app and Project Manager are installed.
 
-For now ood-api is tested against specific Open OnDemand releases and says so in its README. We're building CI on [ood-demo-slurm](https://github.com/Sweet-and-Fizzy/ood-demo), a version of OSC's demo image with a Slurm cluster and accounting that is built and tested nightly against Open OnDemand 4.2 and the nightly builds, so a change in a release shows up before sites upgrade. We'd rather depend on supported interfaces, which is what the changes below are for.
+For now ood-api is tested against specific Open OnDemand releases and says so in its README. Our CI builds on [ood-demo-slurm](https://github.com/Sweet-and-Fizzy/ood-demo), a version of OSC's demo image with a Slurm cluster and accounting that is built and tested nightly against Open OnDemand 4.2 and the nightly builds. ood-agent's try-it image adds the two apps and a made-up user with a project, files and jobs, and a nightly check calls ood-api's tools against them, so a change in a release shows up before sites upgrade. We'd rather depend on supported interfaces, which is what the changes below are for.
 
 The panel's loader is a smaller workaround. `custom_javascript_files` joins each entry onto the public URL, so reaching a system app's own assets takes a `../` path we'd rather sites didn't rely on, and the site copies a short loader into `/var/www/ood/public` instead.
 
@@ -104,13 +104,9 @@ Each keeps existing behaviour and would remove one of the dependencies above. We
 
 ## Profiles
 
-Sites at the Appverse meeting asked for the assistant to follow Open OnDemand profiles. The panel already does, through `custom_javascript_files`. Next, ood-agent's own settings will:
+Sites at the Appverse meeting asked for the assistant to follow Open OnDemand profiles, and ood-agent's next release does. A `profiles:` block in its `config.yml`, keyed by the site's profile names, gives each profile its own name, starters, prompt and theme, and can leave out tools and tool servers, lower limits or make the injection check stricter. A profile can't change the model or loosen anything. Users can choose their profile, and with `host_based_profiles` they can reach another profile by using another hostname, so profiles tailor the assistant and aren't access control.
 
-- A `profiles:` block in ood-agent's `config.yml`, keyed by the site's profile names, with each profile overriding the top-level settings, as `ondemand.d` does.
-- The profile chosen the way the Dashboard chooses it: the hostname with `host_based_profiles`, then the user's choice in their settings, then a profile named after the hostname, then `default_profile`. The user's choice means reading the Dashboard's user settings file, which is another reason we'd like the current profile exposed.
-- A profile chosen by hostname can set anything, including the model, tool servers and what changes are allowed. A profile the user chooses can change presentation and narrow what's allowed, but not change the model or loosen anything, since users can switch profiles themselves.
-
-If the Dashboard exposed the current profile to other apps, for example in the PUN's environment or a small API, ood-agent wouldn't need to repeat the Dashboard's selection logic.
+The page learns the profile the Dashboard chose from the `<meta name="profile">` tag in the Dashboard's layout. The panel reads it from the Dashboard page it sits on, and the assistant's full page fetches a Dashboard page once to read it. The page sends the profile to ood-agent's server with each request. This avoids repeating the Dashboard's selection logic, but the tag isn't documented for other apps. If it were, or if the Dashboard exposed the current profile another way, for example in the PUN's environment, ood-agent would have a supported interface to rely on.
 
 ## Packaging
 
@@ -129,6 +125,6 @@ Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs 
 2. Which of the upstream changes would you want, and in what shape?
 3. Would you rather document and version the data layouts than add new APIs?
 4. Should ood-api keep re-reading `ondemand.d` and the Dashboard's env file, or is there a way you'd prefer other apps learn the site's settings?
-5. Would you expose the current profile to other apps?
+5. Would you document the profile tag, or expose the current profile to other apps another way?
 6. Where should packaging live?
 7. What would you want to see before recommending it to sites?
