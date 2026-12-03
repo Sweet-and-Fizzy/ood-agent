@@ -169,18 +169,20 @@ jobs:
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'
         # Everything in the battery is made up, but artifacts and summaries are
-        # public and not masked, and a gateway's error can echo part of a key,
-        # so a file holding the key is left out.
+        # public and not masked, and a gateway's error can echo a key or its
+        # start, so a file holding the key or its first twelve characters is
+        # left out.
         run: |
           docker cp demo:/home/jesse/battery battery || true
           [ -d battery ] || exit 0
           if [ -n "$MODEL_KEY" ]; then
-            dropped=$(grep -rlF -- "$MODEL_KEY" battery || true)
+            start=${MODEL_KEY:0:12}
+            dropped=$(grep -rlF -- "$start" battery || true)
             if [ -n "$dropped" ]; then
               echo "::warning::Left out for holding the model's key: $(echo "$dropped" | tr '\n' ' ')"
-              grep -rlF --null -- "$MODEL_KEY" battery | xargs -0 -r rm -f
+              { grep -rlF --null -- "$start" battery || true; } | xargs -0 -r rm -f
             fi
-            if grep -rqF -- "$MODEL_KEY" battery; then
+            if grep -rqF -- "$start" battery; then
               echo "::error::A file still holds the model's key; nothing is kept."
               rm -rf battery
               exit 1
