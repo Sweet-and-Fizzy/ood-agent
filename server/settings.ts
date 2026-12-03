@@ -63,7 +63,11 @@ export interface ToolServer {
 export interface Settings {
   model: { base_url: string; name: string; api_key_file?: string; local_http?: boolean };
   ood_api: { command: string };
-  tools: { writes: string[] };
+  /**
+   * writes: tools that always need approval. off: tools never offered. An
+   * entry without a server prefix names that tool on every server.
+   */
+  tools: { writes: string[]; off: string[] };
   servers: Record<string, ToolServer>;
   limits: Limits;
   context: ContextSettings;
@@ -86,6 +90,26 @@ export interface Settings {
   ui: { name: string; welcome: string; starters: string[]; theme: Theme; disclaimer: string; support_url?: string; privacy_url?: string };
   prompt: { file?: string };
   storage: { host_name?: string };
+  /** Per Open OnDemand profile: what the profile changes; see forProfile. */
+  profiles: Record<string, Profile>;
+}
+
+/**
+ * What an Open OnDemand profile may change. A profile is the user's choice,
+ * whatever chose it, so it may change only presentation and narrow what the
+ * assistant offers: never the model, and never loosen anything.
+ */
+export interface Profile {
+  ui?: Partial<Settings['ui']>;
+  prompt?: { file?: string };
+  /** Added to the top-level lists. */
+  tools?: { writes?: string[]; off?: string[] };
+  /** Tool servers this profile leaves out. */
+  servers_off?: string[];
+  /** At least as strict as the top level. */
+  injection_check?: InjectionMode;
+  /** Each at most the top level's. */
+  limits?: Partial<Limits>;
 }
 
 export type InjectionMode = 'cards' | 'all' | 'off';
@@ -117,7 +141,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   strict: null,
   model: ['base_url', 'name', 'api_key_file', 'local_http'],
   ood_api: ['command'],
-  tools: ['writes'],
+  tools: ['writes', 'off'],
   servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
@@ -125,6 +149,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
   storage: ['host_name'],
+  profiles: null,
 };
 
 const THEME_KEYS = ['accent', 'background', 'text'];
@@ -221,24 +246,24 @@ function contextSettings(raw: Record<string, unknown>): ContextSettings {
 const DISCLAIMER = "AI can make mistakes. Don't share passwords or secrets.";
 
 /** A link the page shows: an https or http address, or a path on the portal. */
-function link(value: unknown, key: 'support_url' | 'privacy_url'): Partial<Record<typeof key, string>> {
+function link(value: unknown, key: 'support_url' | 'privacy_url', where = 'ui'): Partial<Record<typeof key, string>> {
   if (value === undefined) return {};
   // A browser reads a backslash as a slash, so "/\\host" would leave the portal; neither is allowed after the first slash.
   if (typeof value === 'string' && (/^https?:\/\/[^\s\\]+$/i.test(value) || /^\/(?![/\\])[^\s\\]*$/.test(value))) return { [key]: value };
-  return fail(`ui.${key} must be an http or https address, or a path starting with /`);
+  return fail(`${where}.${key} must be an http or https address, or a path starting with /`);
 }
 
-function theme(value: unknown): Theme {
+function theme(value: unknown, where = 'ui.theme', guarded = false): Theme {
   if (value === undefined) return {};
-  if (!isRecord(value)) fail('ui.theme must be a mapping');
+  if (!isRecord(value)) fail(`${where} must be a mapping`);
   const result: Theme = {};
   for (const [key, colour] of Object.entries(value)) {
     if (!THEME_KEYS.includes(key)) {
-      unknown(`ui.theme.${key}`, false);
+      unknown(`${where}.${key}`, guarded);
       continue;
     }
     if (typeof colour !== 'string' || !CSS_COLOUR.test(colour)) {
-      fail(`ui.theme.${key} must be a CSS colour`);
+      fail(`${where}.${key} must be a CSS colour`);
     }
     result[key as keyof Theme] = colour;
   }
@@ -366,6 +391,126 @@ function loopback(host: string): boolean {
  * `development` allows plain http to this host on any port, as
  * model.local_http does.
  */
+/** A prefixed entry must name a configured server. */
+function toolEntries(settings: Settings, entries: string[], where: string): void {
+  for (const entry of entries) {
+    if (entry.includes('__') && !Object.keys(settings.servers).some((name) => entry.startsWith(`${name}__`))) {
+      fail(`${where} entry ${entry} does not start with a configured server name and __`);
+    }
+  }
+}
+
+// An Open OnDemand profile name, as ood-agent accepts one.
+export const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const PROFILE_KEYS = ['ui', 'prompt', 'tools', 'servers_off', 'approvals', 'limits'];
+const STRICTNESS: Record<InjectionMode, number> = { off: 0, cards: 1, all: 2 };
+
+/**
+ * The profiles block. Every profile is checked here, so a mistake in one
+ * turns the app off at start rather than when a user first picks it. An
+ * unknown key in a profile always turns the app off, since it could be a
+ * restriction the site meant to set.
+ */
+function profiles(value: unknown, base: Settings): Record<string, Profile> {
+  if (value === undefined) return {};
+  if (!isRecord(value)) fail('profiles must be a mapping');
+  const result: Record<string, Profile> = {};
+  for (const [name, entry] of Object.entries(value)) {
+    const where = `profiles.${name}`;
+    if (!PROFILE_NAME.test(name)) fail(`${where}: a profile name is letters, digits, ., _ and -, at most 64 characters`);
+    if (entry === null || entry === undefined) {
+      result[name] = {};
+      continue;
+    }
+    if (!isRecord(entry)) fail(`${where} must be a mapping`);
+    for (const key of Object.keys(entry)) {
+      if (!PROFILE_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
+    }
+    const profile: Profile = {};
+    const sub = (key: string, known: readonly string[]): Record<string, unknown> => {
+      const v = entry[key];
+      if (v === undefined) return {};
+      if (!isRecord(v)) fail(`${where}.${key} must be a mapping`);
+      for (const k of Object.keys(v)) if (!known.includes(k)) fail(`unknown setting ${where}.${key}.${k}`);
+      return v;
+    };
+    const ui = sub('ui', KNOWN.ui!);
+    if (Object.keys(ui).length > 0) {
+      const ui2: Partial<Settings['ui']> = {};
+      if (ui.name !== undefined) ui2.name = text(ui.name, `${where}.ui.name`);
+      if (ui.welcome !== undefined) ui2.welcome = text(ui.welcome, `${where}.ui.welcome`);
+      if (ui.starters !== undefined) ui2.starters = strings(ui.starters, `${where}.ui.starters`);
+      if (ui.theme !== undefined) ui2.theme = theme(ui.theme, `${where}.ui.theme`, true);
+      if (ui.disclaimer !== undefined) ui2.disclaimer = typeof ui.disclaimer === 'string' ? ui.disclaimer.trim() : fail(`${where}.ui.disclaimer must be text`);
+      Object.assign(ui2, link(ui.support_url, 'support_url', `${where}.ui`), link(ui.privacy_url, 'privacy_url', `${where}.ui`));
+      profile.ui = ui2;
+    }
+    const prompt = sub('prompt', KNOWN.prompt!);
+    if (prompt.file !== undefined) profile.prompt = { file: promptFile(prompt.file) };
+    const tools = sub('tools', KNOWN.tools!);
+    if (Object.keys(tools).length > 0) {
+      profile.tools = {
+        ...(tools.writes === undefined ? {} : { writes: strings(tools.writes, `${where}.tools.writes`) }),
+        ...(tools.off === undefined ? {} : { off: strings(tools.off, `${where}.tools.off`) }),
+      };
+      toolEntries(base, profile.tools.writes ?? [], `${where}.tools.writes`);
+      toolEntries(base, profile.tools.off ?? [], `${where}.tools.off`);
+    }
+    if (entry.servers_off !== undefined) {
+      const off = strings(entry.servers_off, `${where}.servers_off`);
+      for (const server of off) if (!Object.hasOwn(base.servers, server)) fail(`${where}.servers_off names ${server}, which is not a configured server`);
+      profile.servers_off = off;
+    }
+    const approvals = sub('approvals', ['injection_check']);
+    if (approvals.injection_check !== undefined) {
+      const mode = injectionMode(approvals.injection_check);
+      if (STRICTNESS[mode] < STRICTNESS[base.approvals.injection_check]) {
+        fail(`${where}.approvals.injection_check may only be at least as strict as the top level's, ${base.approvals.injection_check}`);
+      }
+      profile.injection_check = mode;
+    }
+    const limits = sub('limits', Object.keys(DEFAULT_LIMITS));
+    if (Object.keys(limits).length > 0) {
+      const lowered: Partial<Limits> = {};
+      for (const [key, v] of Object.entries(limits)) {
+        const k = key as keyof Limits;
+        const n = positive(v, `${where}.limits.${key}`, base.limits[k]);
+        if (n > base.limits[k]) fail(`${where}.limits.${key} may only be at most the top level's, ${base.limits[k]}`);
+        lowered[k] = n;
+      }
+      profile.limits = lowered;
+    }
+    result[name] = profile;
+    const effective = forProfile({ ...base, profiles: result }, name);
+    if (effective.limits.write_seconds >= effective.limits.turn_seconds) {
+      fail(`${where}: limits.write_seconds must be less than limits.turn_seconds`);
+    }
+  }
+  return result;
+}
+
+/**
+ * The settings for a user in an Open OnDemand profile. A name the settings
+ * do not define, or none, gives the top-level settings.
+ */
+export function forProfile(settings: Settings, name: string | undefined): Settings {
+  const profile = name !== undefined && Object.hasOwn(settings.profiles, name) ? settings.profiles[name]! : undefined;
+  if (!profile) return settings;
+  const off = new Set(profile.servers_off ?? []);
+  return {
+    ...settings,
+    tools: {
+      writes: [...new Set([...settings.tools.writes, ...(profile.tools?.writes ?? [])])],
+      off: [...new Set([...settings.tools.off, ...(profile.tools?.off ?? [])])],
+    },
+    servers: Object.fromEntries(Object.entries(settings.servers).filter(([server]) => !off.has(server))),
+    approvals: { ...settings.approvals, ...(profile.injection_check ? { injection_check: profile.injection_check } : {}) },
+    limits: { ...settings.limits, ...profile.limits },
+    ui: { ...settings.ui, ...profile.ui },
+    prompt: profile.prompt ?? settings.prompt,
+  };
+}
+
 export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV === 'development'): Loaded {
   try {
     if (!isRecord(raw)) fail('settings must be a mapping');
@@ -398,7 +543,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
         ...(localHttp ? { local_http: true } : {}),
       },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
-      tools: { writes: strings(tools.writes, 'tools.writes') },
+      tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off') },
       servers: servers(raw.servers),
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
@@ -423,6 +568,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
       },
       prompt: prompt.file === undefined ? {} : { file: promptFile(prompt.file) },
       storage: host === undefined ? {} : { host_name: host },
+      profiles: {},
     };
     if (localHttp && ![settings.model.base_url, settings.approvals.injection_base_url].some((address) => address !== undefined && /^http:/i.test(address))) {
       fail('model.local_http is only for an http address on this host in model.base_url or approvals.injection_base_url');
@@ -434,11 +580,8 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
       fail('approvals.injection_api_key_file is only for approvals.injection_base_url');
     }
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
-    for (const entry of settings.tools.writes) {
-      if (entry.includes('__') && !Object.keys(settings.servers).some((name) => entry.startsWith(`${name}__`))) {
-        fail(`tools.writes entry ${entry} does not start with a configured server name and __`);
-      }
-    }
+    toolEntries(settings, settings.tools.writes, 'tools.writes');
+    toolEntries(settings, settings.tools.off, 'tools.off');
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
     }
@@ -450,6 +593,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
     if (settings.context.step_tokens >= room) {
       fail('context.step_tokens must be less than context.window_tokens minus context.reply_tokens');
     }
+    settings.profiles = profiles(raw.profiles, settings);
     return { ok: true, settings, warnings: reading.warnings };
   } catch (error) {
     if (error instanceof Invalid) return { ok: false, reason: error.message };

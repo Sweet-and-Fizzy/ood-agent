@@ -9,6 +9,50 @@ export const APP_URL = new URL('../', import.meta.url).href;
 
 const at = (path: string): string => new URL(path, APP_URL).href;
 
+/**
+ * The user's Open OnDemand profile, as the Dashboard chose it, so the server
+ * uses that profile's settings. Every Dashboard page names it in
+ * <meta name="profile">: the panel reads its own page's, and the app's own
+ * page asks the Dashboard once. A profile only tailors the assistant and
+ * narrows what it offers, so it does not matter that the page reports it.
+ */
+let profile: Promise<string> | undefined;
+
+function readProfile(doc: Document): string | undefined {
+  return doc.querySelector('meta[name="profile"]')?.getAttribute('content')?.trim() ?? undefined;
+}
+
+/**
+ * The profile once per page, kept for the page's life, as a change of
+ * profile applies when the page next loads. On a Dashboard page, the panel's
+ * home, a missing tag means no profile. The app's own page asks the Dashboard,
+ * and a failure there means no profile too.
+ */
+async function learnProfile(): Promise<string> {
+  const here = readProfile(document);
+  if (here !== undefined) return here;
+  if (document.querySelector('ood-agent-chat[mode="widget"]')) return '';
+  try {
+    const response = await fetch(new URL('../dashboard/', APP_URL).href, {
+      credentials: 'same-origin',
+      headers: { Accept: 'text/html' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!response.ok) return '';
+    return readProfile(new DOMParser().parseFromString(await response.text(), 'text/html')) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Headers naming the profile, once it is known; none when the user is in no profile. */
+async function profileHeaders(): Promise<Record<string, string>> {
+  profile ??= learnProfile();
+  const name = await profile;
+  return name ? { 'X-OOD-Profile': name } : {};
+}
+
 export interface Theme {
   accent?: string;
   background?: string;
@@ -200,7 +244,7 @@ async function failure(response: Response): Promise<ApiError> {
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const response = await fetch(at(path), {
     method,
-    headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+    headers: { ...(await profileHeaders()), ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) },
     ...(body === undefined ? (method === 'GET' ? {} : { body: '{}' }) : { body: JSON.stringify(body) }),
   });
   if (!response.ok) throw await failure(response);
@@ -262,7 +306,7 @@ export const api = {
     async set(token: string, acceptWarning = false): Promise<{ connected: true } | { warning: string } | { superseded: true; connected: boolean }> {
       const response = await fetch(at('api/connect/xdmod'), {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...(await profileHeaders()), 'Content-Type': 'application/json' },
         body: JSON.stringify({ token, ...(acceptWarning ? { accept_warning: true } : {}) }),
       });
       if (response.status === 409) {
@@ -298,7 +342,7 @@ export const api = {
     };
     const response = await fetch(at(`api/threads/${threadId}/runs`), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
+      headers: { ...(await profileHeaders()), 'Content-Type': 'application/json', Accept: 'text/event-stream' },
       body: JSON.stringify(body),
       signal,
     });

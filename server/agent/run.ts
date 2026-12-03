@@ -459,6 +459,8 @@ export class RunTools {
     private readonly env: Record<string, string>,
     private readonly listTimeoutMs: number,
     private readonly connect?: RunConnections,
+    /** tools.off: tools never offered, named as in tools.writes. */
+    private readonly off: readonly string[] = [],
   ) {
     for (const server of servers) {
       const connection = connect?.of(server);
@@ -494,6 +496,7 @@ export class RunTools {
         let refused = server === '' ? undefined : refusedName(server, tool.name, seen);
         seen.add(tool.name);
         const name = offeredName(server, tool.name);
+        if (listedAsWrite(name, this.off)) continue;
         const size = Buffer.byteLength(JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema }));
         if (!refused && server !== '') {
           if (count >= MAX_SERVER_TOOLS) refused = `the server lists more than ${MAX_SERVER_TOOLS} tools`;
@@ -669,6 +672,20 @@ export interface RunnerOptions {
    * calls-saved, claim-file, claimed, sent, result, between-writes.
    */
   checkpoint?: (point: string) => Promise<void> | void;
+  /**
+   * The process's own state, shared by the runners of every profile, so a
+   * write still running is seen whichever profile the user is in.
+   */
+  shared?: RunnerShared;
+}
+
+export interface RunnerShared {
+  ratios: Map<string, number>;
+  inflight: Map<string, Promise<void>>;
+}
+
+export function newRunnerShared(): RunnerShared {
+  return { ratios: new Map(), inflight: new Map() };
 }
 
 export class Runner {
@@ -685,9 +702,9 @@ export class Runner {
    * Each conversation's estimate correction, kept from turn to turn while
    * the process runs. The oldest are dropped past RATIOS_KEPT.
    */
-  private readonly ratios = new Map<string, number>();
+  private readonly ratios: Map<string, number>;
   /** Writes still running in this process, by conversation and call id. */
-  private readonly inflight = new Map<string, Promise<void>>();
+  private readonly inflight: Map<string, Promise<void>>;
 
   constructor(options: RunnerOptions) {
     this.settings = options.settings;
@@ -698,6 +715,9 @@ export class Runner {
     this.connections = options.connections;
     this.now = options.now ?? Date.now;
     this.checkpoint = options.checkpoint ?? (() => {});
+    const shared = options.shared ?? newRunnerShared();
+    this.ratios = shared.ratios;
+    this.inflight = shared.inflight;
     this.injection = this.settings.approvals.injection_check === 'off'
       ? undefined
       : new InjectionCheck(options.checkModel ?? this.model, this.settings.approvals.injection_model);
@@ -919,7 +939,7 @@ export class Runner {
         const connect = this.settings.servers[server]?.connect;
         return connect ? { kind: connect.kind, display: this.settings.servers[server]!.display } : undefined;
       },
-    });
+    }, this.settings.tools.off);
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
@@ -982,7 +1002,9 @@ export class Runner {
       }
       await tools.open();
       for (const entry of this.settings.tools.writes) {
-        if (!tools.tools.some((tool) => listedAsWrite(tool.name, [entry]))) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
+        // An entry for a tool or server this run leaves out on purpose is no mistake.
+        const removed = listedAsWrite(entry, this.settings.tools.off) || (entry.includes('__') && !Object.hasOwn(this.settings.servers, entry.slice(0, entry.indexOf('__'))));
+        if (!removed && !tools.tools.some((tool) => listedAsWrite(tool.name, [entry]))) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
       }
       const offered = tools.availableServers().filter((name) => name !== '');
       const connectName = offered.find((name) => this.settings.servers[name]?.connect);
