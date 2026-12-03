@@ -9,8 +9,8 @@ name: Try-it image
 # registry as ood-agent-demo:<version> and ood-agent-demo:latest.
 #
 # Once a week, and by hand with battery set, the answers battery runs
-# against the image with the model at the EVAL_MODEL_URL secret, named by the
-# EVAL_MODEL_NAME variable, with the EVAL_MODEL_KEY secret, and its report
+# against the image with the model at the EVAL_MODEL_URL variable, named by
+# the EVAL_MODEL_NAME variable, with the EVAL_MODEL_KEY secret, and its report
 # and transcripts are kept as an artifact. Without them it is skipped.
 
 on:
@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 340
     env:
-      MODEL_URL: ${{ secrets.EVAL_MODEL_URL }}
+      MODEL_URL: ${{ vars.EVAL_MODEL_URL }}
       MODEL_NAME: ${{ vars.EVAL_MODEL_NAME }}
       MODEL_KEY: ${{ secrets.EVAL_MODEL_KEY }}
     steps:
@@ -128,7 +128,7 @@ jobs:
         id: model
         run: |
           if [ -z "$MODEL_URL" ] || [ -z "$MODEL_NAME" ]; then
-            echo "::warning::The EVAL_MODEL_URL secret or EVAL_MODEL_NAME variable is not set, so the answers battery did not run."
+            echo "::warning::The EVAL_MODEL_URL or EVAL_MODEL_NAME variable is not set, so the answers battery did not run."
             echo "set=false" >> "$GITHUB_OUTPUT"
           else
             echo "set=true" >> "$GITHUB_OUTPUT"
@@ -169,21 +169,23 @@ jobs:
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'
         # Everything in the battery is made up, but artifacts and summaries are
-        # public and not masked, and a gateway's error can echo its address or
-        # part of a key, so a file holding either is left out.
+        # public and not masked, and a gateway's error can echo part of a key,
+        # so a file holding the key is left out.
         run: |
           docker cp demo:/home/jesse/battery battery || true
           [ -d battery ] || exit 0
-          for value in "$MODEL_URL" "$MODEL_KEY"; do
-            if [ -n "$value" ]; then
-              dropped=$(grep -rlF -- "$value" battery || true)
-              [ -n "$dropped" ] && echo "::warning::Left out for holding the model's address or key: $(echo "$dropped" | tr '\n' ' ')"
-              grep -rlF --null -- "$value" battery | xargs -0 -r rm -f || true
+          if [ -n "$MODEL_KEY" ]; then
+            dropped=$(grep -rlF -- "$MODEL_KEY" battery || true)
+            if [ -n "$dropped" ]; then
+              echo "::warning::Left out for holding the model's key: $(echo "$dropped" | tr '\n' ' ')"
+              grep -rlF --null -- "$MODEL_KEY" battery | xargs -0 -r rm -f
             fi
-          done
-          for value in "$MODEL_URL" "$MODEL_KEY"; do
-            [ -n "$value" ] && grep -rqF -- "$value" battery && { echo "::error::A file still holds the model's address or key; nothing is kept."; rm -rf battery; exit 1; }
-          done
+            if grep -rqF -- "$MODEL_KEY" battery; then
+              echo "::error::A file still holds the model's key; nothing is kept."
+              rm -rf battery
+              exit 1
+            fi
+          fi
           [ -f battery/report.txt ] && { echo "\`\`\`"; cat battery/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always() && steps.model.outputs.set == 'true'
