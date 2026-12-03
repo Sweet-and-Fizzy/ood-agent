@@ -1,6 +1,6 @@
 # Settings
 
-The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting the app does not understand turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. Users get a change the next time their per-user server starts, or after "Restart Web Server".
+The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting with a value the app can't use turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. A setting the app doesn't know is ignored and logged as `ood-agent: settings: ignored unknown setting <name>`, except at the top level and in `model`, `tools`, `servers`, `limits`, `approvals`, `prompt` and `storage`, where a misspelled key could drop a restriction or a setting that matters, so it turns the app off. With `strict: true`, any unknown setting turns the app off. Users get a change the next time their per-user server starts, or after "Restart Web Server".
 
 ```yaml
 enabled: true
@@ -12,6 +12,7 @@ model:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | off | Must be `true` for the app to run |
+| `strict` | `false` | `true` turns the app off for any setting it doesn't know, instead of logging and ignoring those in `ui`, `context` and `ood_api` |
 | `model.base_url` | | The chat completions endpoint, ending before `/chat/completions`. It must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on the portal host on a port below 1024, or on any port with `model.local_http` |
 | `model.local_http` | `false` | `true` allows http to `localhost`, `127.x.x.x` or `[::1]` on any port, such as vLLM's 8000 or Ollama's 11434, for `model.base_url` and `approvals.injection_base_url`. https in front of the model, or a port below 1024, is preferred; set this only on a host where no other user can take that port. It is refused when neither address is http to this host |
 | `model.name` | | The model name sent with each request |
