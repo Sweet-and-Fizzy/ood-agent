@@ -22,13 +22,14 @@ export function isConversationId(id: string): boolean {
 }
 
 /**
- * The store directory: ~/.config/ondemand/ood-agent/<portal>/<host>, where
- * <host> is the site's storage.host_name or else the host's short name.
+ * The store directory: ~/<portal>/data/sys/ood-agent/<host>, where Open
+ * OnDemand's own apps keep their users' data, and <host> is the site's
+ * storage.host_name or else the host's short name.
  */
 export function defaultRoot(hostName?: string, env = process.env, home = homedir()): string {
   const portal = env.OOD_PORTAL && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(env.OOD_PORTAL) ? env.OOD_PORTAL : 'ondemand';
   const host = hostName ?? hostname().split('.')[0] ?? 'localhost';
-  return join(home, '.config', 'ondemand', 'ood-agent', portal, host);
+  return join(home, portal, 'data', 'sys', 'ood-agent', host);
 }
 
 function now(): string {

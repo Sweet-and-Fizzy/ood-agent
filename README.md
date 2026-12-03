@@ -75,7 +75,7 @@ A container with Open OnDemand, a Slurm cluster, the assistant and a made-up use
 ## Requirements
 
 - Open OnDemand 4.1 or later, whose packages bring the Node 22 the assistant runs on.
-- ood-api v0.6.0 or later, installed as a system app. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
+- ood-api v0.6.1 or later, installed as a system app. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway. The [model probe](docs/models.md#checking-a-model-before-turning-it-on) checks one before you turn the assistant on.
 - For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.1.0 or later; see [More tool servers](docs/tool-servers.md).
 
