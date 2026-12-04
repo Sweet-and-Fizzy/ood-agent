@@ -78,7 +78,14 @@ export interface Config {
 export interface Connectable {
   name: string;
   display: string;
-  url: string;
+  /** Where to get a token to paste; a sign-in has none. */
+  url?: string;
+  /** A pasted token, or a sign-in at the provider. */
+  sign_in?: 'token' | 'oauth';
+  /** How a sign-in comes back: to the portal, or as a code the user pastes. */
+  callback?: 'portal' | 'paste';
+  /** Who the provider says signed in; for the page only. */
+  account?: string;
   /** The site's note for the Connect dialog. */
   note?: string;
   connected: boolean;
@@ -306,7 +313,29 @@ export const api = {
 
   /** The user's account for a tool server. The server never sends the token back, only whether one is held. */
   connect: {
-    status: (name: string) => request<{ available: boolean; connected: boolean; verified?: boolean; url: string; display: string }>('GET', `api/connect/${encodeURIComponent(name)}`),
+    status: (name: string) =>
+      request<{ available: boolean; connected: boolean; verified?: boolean; url?: string; display: string; account?: string; pending?: boolean }>('GET', `api/connect/${encodeURIComponent(name)}`),
+    /** Starts a sign-in: the provider's address to open, and how it comes back. */
+    start: (name: string) => request<{ url: string; callback: 'portal' | 'paste' }>('POST', `api/connect/${encodeURIComponent(name)}/start`),
+    /**
+     * Sends the code a provider showed, with the state of the sign-in it
+     * answers. A sign-in another window's connect or disconnect overtook
+     * answers superseded; a refused code rejects with an ApiError.
+     */
+    async code(name: string, code: string, state: string): Promise<{ connected: true; account?: string } | { superseded: true; connected: boolean; verified: boolean }> {
+      const response = await fetch(at(`api/connect/${encodeURIComponent(name)}`), {
+        method: 'PUT',
+        headers: { ...(await profileHeaders()), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, state }),
+      });
+      if (response.status === 409) {
+        const body = (await response.clone().json().catch(() => ({}))) as { connected?: unknown; verified?: unknown };
+        if (typeof body.connected === 'boolean') return { superseded: true, connected: body.connected, verified: body.verified === true };
+      }
+      if (!response.ok) throw await failure(response);
+      const body = (await response.json().catch(() => ({}))) as { account?: unknown };
+      return { connected: true, ...(typeof body.account === 'string' ? { account: body.account } : {}) };
+    },
     /**
      * Sends a token to check and hold. A token that works but is not the
      * signed-in user's answers with its warning, to send again with

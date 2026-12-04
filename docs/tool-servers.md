@@ -86,3 +86,37 @@ servers:
 `check`, when set, runs the server's command with those arguments, and the token reaches it the same way as it reaches the server, so with `fd` the check also gets `--token-fd 3` after them. With `expect_user`, the default, `--expect-user` and the user's name come after the arguments too; set it to `false` for a check that doesn't take that flag, as in the example, where the check can only say the token works. The check exits 0 when the token works and is that user's, 3 when it works but is someone else's (its last line of output is the warning shown to the user), and anything else when it does not work (its last line is the reason shown). A server that cannot run without a token, as many that take one from the environment can't, gets `required: true`: it is not started until the user connects, and the model tells a user who asks something only it could answer to use Connect. Without `required`, a server is started without a token, as xdmod-mcp is for XDMoD's public views, and one that fails to start is named to the model as unavailable. Without `check`, a pasted token is kept unchecked: the page says it could not be checked, and a wrong token shows up only when the service refuses it during an answer. `connect.note` adds a sentence to the dialog, such as a service's limit on tokens per account.
 
 The first release's form, `kind: xdmod` with `check_args`, still works, with a check that reads the token on standard input.
+
+## Sign in with a provider
+
+A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with Globus in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it.
+
+```yaml
+servers:
+  globus:
+    command: /opt/globus-mcp/bin/serve
+    display: Globus
+    connect:
+      sign_in: oauth
+      oauth:
+        authorize_url: https://auth.globus.org/v2/oauth2/authorize
+        token_url: https://auth.globus.org/v2/oauth2/token
+        revoke_url: https://auth.globus.org/v2/oauth2/token/revoke
+        client_id: 0123abcd-…
+        scopes: [openid, email, urn:globus:auth:scope:transfer.api.globus.org:all]
+        callback: portal
+        redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/globus/callback
+        token: transfer.api.globus.org
+      pass_as: {env: GLOBUS_TRANSFER_TOKEN}
+      required: true
+```
+
+Register the assistant with the provider as a public client, one that has no secret, with `redirect_uri` as its only redirect address, exactly as it is here; a site that uses both callbacks registers a client for each. The sign-in uses PKCE, so a code is useless without the verifier of the sign-in that asked for it. With `callback: portal` the provider sends the browser back to the assistant's own callback, whose path must end with `/api/connect/<name>/callback`, and the dialog notices on its own once the user has signed in. With `callback: paste` the provider shows the user a code to paste into the dialog instead, which suits a provider that will not send the browser back to the portal's address; Globus's page for this is `https://auth.globus.org/v2/web/auth-code`. The dialog tells the user to paste the code only there.
+
+The page says who the provider says signed in, from the `id_token` when `openid` is among the scopes. That name is shown to the user and never compared with the Unix user, since a provider's accounts need not match the cluster's; the service the server reaches decides what the token may do. `issuer`, when set, refuses a sign-in that comes back naming another provider, and, with `callback: portal`, one that comes back without naming its provider, so set it only for a provider that sends `iss`, as Keycloak does.
+
+`token` picks, for a provider that gives one token per service, the one the server gets; unset, it gets the main one. Only that token is kept. An access token lasts as long as the provider says. Once it has ended and cannot be renewed, the page offers Sign in again, the model is told the server is not connected, and a `required` server is not started; to sign in as someone else before then, the user disconnects first. With `refresh: true` the assistant also keeps the refresh token, asked for with `access_type=offline` as Globus and Google expect, and renews the access token before it starts a server, so a sign-in lasts until the per-user server stops or the provider ends it. An OIDC provider that hands out refresh tokens only for the `offline_access` scope gets it from `scopes`, which may list it only with `refresh: true`. Keycloak gives a refresh token without it, one that lasts as long as the user's Keycloak session; with it, an offline session that lasts for weeks by default. A refresh token is a longer-lived credential than an access token, so a site turns this on only when its users would otherwise sign in too often. Without it, a refresh token the provider sends anyway is dropped but not revoked, since revoking Keycloak's ends the access token beside it. Keycloak's access tokens last five minutes by default, so a Keycloak site either sets `refresh: true` or gives the client a longer access token lifespan in its realm. When tokens last less than an answer can take, `turn_seconds` plus a minute, every server start renews them, and the log says so. A renewal that fails because the provider cannot be reached is tried again a minute later; meanwhile a token that has ended is not given.
+
+The provider sends the browser back to the callback from its own site, so the portal's sign-in cookie must come with a top-level visit from another site. A cookie with `SameSite=Lax`, `None`, or no `SameSite` at all works; a portal whose session cookie is `SameSite=Strict` sends the callback to its own login instead, and that site uses `callback: paste`. Like Open OnDemand itself, the callback trusts every page served from the portal's address, including interactive apps under `/rnode/` and `/node/`; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
+
+Everything from a sign-in is kept the way a pasted token is: only in the per-user server's memory, given to its own server alone, and gone when the per-user server stops. With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the per-user server when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire.

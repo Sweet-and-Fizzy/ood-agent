@@ -10,6 +10,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 - Any tool server can have Connect, and several can at once, each with its own button and token. `connect.sign_in: token` replaces `kind`, `connect.pass_as` gives the token on descriptor 3 or in one environment variable, and `connect.check` is optional, so a server that takes its token from the environment needs no wrapper. A token kept unchecked, or one the check said is someone else's, is shown as not confirmed. `connect.required` keeps a server that cannot run without a token from starting until the user connects, and has the model suggest Connect. A server that prints its token has it replaced in its answers and standard error. `connect.note` adds a sentence to the dialog. The first release's `kind: xdmod` and `check_args` still work.
 - `servers.<name>.prompt` gives the model notes about a server's tools, only in runs that offer it.
+- `connect.sign_in: oauth` lets a user connect a server by signing in at its provider, such as Globus or a site's Keycloak, instead of pasting a token. The provider sends the browser back to the assistant, or shows a code to paste. The dialog says who signed in, and Disconnect, or the assistant stopping, gives the tokens back when the provider takes them. `oauth.refresh: true` keeps a sign-in going past its access token.
 
 ### Changed
 

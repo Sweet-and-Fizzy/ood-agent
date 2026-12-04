@@ -212,3 +212,25 @@ test('no piece of the token is in a check\'s message, even cut at the output cap
     assert.deepEqual(fragments(token, message), [], `pieces of ${token.slice(0, 9)} are in its message`);
   }
 });
+
+test('a signed-in token past its end is not given, and nothing is cleared, so a running answer hears Connect rather than that its connection changed', async () => {
+  const { command } = fakeToolsCommand('xdmod');
+  const oauth = { authorize_url: 'https://p.example/a', token_url: 'https://127.0.0.1:1/t', client_id: 'c', scopes: ['openid'], callback: 'paste', redirect_uri: 'https://p.example/code' };
+  const loaded = interpret({
+    enabled: true,
+    model: { base_url: 'https://m', name: 'm' },
+    servers: { svc: { command, args: ['serve'], display: 'Service', connect: { sign_in: 'oauth', oauth, pass_as: { env: 'SVC_TOKEN' }, required: true } } },
+  });
+  if (!loaded.ok) throw new Error(loaded.reason);
+  const connections = new Connections();
+  const start = startServerFor(loaded.settings, connections, 10_000, () => Promise.reject(new Error('no')), { HOME: '/tmp', PATH: process.env.PATH });
+  const expired = Date.now() - 1000;
+  connections.setCredentialIf('svc', { tokens: { main: { secret: 'old', expiresAt: expired } }, verified: false, main: 'main' }, connections.generation('svc'));
+  const generation = connections.generation('svc');
+  await assert.rejects(start('svc'), /not connected/);
+  assert.equal(connections.generation('svc'), generation, 'not a change to the connection');
+  // A refresh token that cannot be used now, as when the provider cannot be reached, is kept.
+  connections.setCredentialIf('svc', { tokens: { main: { secret: 'old', expiresAt: expired, refresh: 'r' } }, verified: false, main: 'main' }, connections.generation('svc'));
+  await assert.rejects(start('svc'), /not connected/);
+  assert.equal(connections.credential('svc')!.tokens.main!.refresh, 'r', 'a refresh token that could not be used now is kept');
+});
