@@ -22,6 +22,10 @@ servers:
 
 **Environment.** ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
 
+**Notes for the model.** A server's `prompt` is told to the model, after the line naming the server's tools, in runs that offer that server, as notes from the site's settings. Use it for how to use the tools, such as "search before answering a how-to question, and cite the page you used". It comes before the site's policies from `agents.d`, which stay the only instructions the model is told to follow as policy. Each server's prompt is at most 8 KB and all of them together at most 16 KB, since every run carries them.
+
+**Each server runs as the user.** Every server is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api.
+
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
 **What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
@@ -57,3 +61,28 @@ The token is kept only in the memory of the user's per-user server. It is never 
 Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`; see [SECURITY.md](../SECURITY.md#before-turning-it-on). A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
 XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. The page tells users to treat the token like a password, since anyone who has it can use XDMoD as them. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
+
+## Connect for other servers
+
+Any server can have `connect`, and each one gets its own Connect button and its own token. A token connected for one server is never given to another. The page addresses each server's connection at `api/connect/<name>`. A page from the first release, still open in a browser, can connect only while the site has a single server with `connect`.
+
+Settings for a server that takes a token from its environment, as most MCP servers do, look like this:
+
+```yaml
+servers:
+  docs:
+    command: /opt/docs-mcp/bin/serve
+    display: Research Computing docs
+    connect:
+      sign_in: token
+      url: https://docs.example.edu/account/tokens
+      pass_as: {env: DOCS_API_KEY}
+      check: [whoami]
+      expect_user: false
+```
+
+`pass_as` says how the server gets the token. `fd`, the default, writes it to descriptor 3 and adds `--token-fd 3` to the server's arguments, as xdmod-mcp expects. `{env: NAME}` puts it in that one variable, which can't be one the server always gets or one its `env` passes through. Descriptor 3 is the safer of the two, since a variable is in the server's environment for as long as it runs and is passed on to anything it starts, so prefer it when the server takes it. A token is never put in a server's arguments, which any user on the host can see. A server that prints its token, such as in an error about a refused key, has it replaced with `[token]` in its answers and in its standard error before they reach the model, the conversation or the log.
+
+`check`, when set, runs the server's command with those arguments, and the token reaches it the same way as it reaches the server, so with `fd` the check also gets `--token-fd 3` after them. With `expect_user`, the default, `--expect-user` and the user's name come after the arguments too; set it to `false` for a check that doesn't take that flag, as in the example, where the check can only say the token works. The check exits 0 when the token works and is that user's, 3 when it works but is someone else's (its last line of output is the warning shown to the user), and anything else when it does not work (its last line is the reason shown). A server that cannot run without a token, as many that take one from the environment can't, gets `required: true`: it is not started until the user connects, and the model tells a user who asks something only it could answer to use Connect. Without `required`, a server is started without a token, as xdmod-mcp is for XDMoD's public views, and one that fails to start is named to the model as unavailable. Without `check`, a pasted token is kept unchecked: the page says it could not be checked, and a wrong token shows up only when the service refuses it during an answer. `connect.note` adds a sentence to the dialog, such as a service's limit on tokens per account.
+
+The first release's form, `kind: xdmod` with `check_args`, still works, with a check that reads the token on standard input.

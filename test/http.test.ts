@@ -314,7 +314,7 @@ test('one user can have only so many turns running at once', async () => {
 /** The harness's settings with an XDMoD server whose check is the fake check. */
 function withXdmod(h: Harness): { settings: Settings; argsLog: string } {
   const { command, argsLog } = fakeCheckCommand();
-  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token', '--config', '/site.toml'], url: 'https://xdmod.example.edu/' } };
+  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, url: 'https://xdmod.example.edu/', pass_as: { fd: true as const }, check: ['check-token', '--config', '/site.toml'], check_stdin: true, expect_user: true, required: false } };
   return { settings: { ...h.settings, servers: { xdmod } }, argsLog };
 }
 
@@ -325,6 +325,42 @@ function put(url: string, origin: string | undefined, body: unknown): Promise<Re
     body: JSON.stringify(body),
   });
 }
+
+test('each connectable server has its own route and token, and connect/xdmod reaches a sole server named otherwise', async () => {
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const server = (display: string) => ({ command, args: ['serve'], env: [], display, connect: { sign_in: 'token' as const, url: `https://${display.toLowerCase()}.example.edu/`, pass_as: { fd: true as const }, check: ['check-token'], check_stdin: true, expect_user: true, required: false } });
+  const two = { ...h.settings, servers: { xd: server('XDMoD'), data: server('Dataverse') } };
+  const { url, origin, server: app } = await serve(h, undefined, two);
+  try {
+    const config = (await (await fetch(`${url}/api/config`)).json()) as { connects: { name: string; display: string; connected: boolean }[] };
+    assert.deepEqual(config.connects.map((c) => [c.name, c.display, c.connected]), [['xd', 'XDMoD', false], ['data', 'Dataverse', false]]);
+    const put = (name: string, token: string) => fetch(`${url}/api/connect/${name}`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+    assert.equal((await put('data', 't0k-ok')).status, 200);
+    assert.equal(h.connections.get('data'), 't0k-ok');
+    assert.equal(h.connections.connected('xd'), false, 'one server\'s token is not another\'s');
+    assert.equal((await fetch(`${url}/api/connect/xdmod`)).status, 404, 'with two servers, connect/xdmod names no server');
+    assert.equal((await fetch(`${url}/api/connect/nope`)).status, 404);
+    const config2 = (await (await fetch(`${url}/api/config`)).json()) as { connect?: unknown };
+    assert.equal(config2.connect, undefined, 'with two servers the old page, which can only send to connect/xdmod, offers none');
+    const empty = await put('data', ' ');
+    assert.match(((await empty.json()) as { error: string }).error, /Dataverse/);
+  } finally {
+    app.close();
+    await h.close();
+  }
+  const h2 = await harness();
+  const one = await serve(h2, undefined, { ...h2.settings, servers: { xd: server('XDMoD') } });
+  try {
+    const old = (await (await fetch(`${one.url}/api/connect/xdmod`)).json()) as { display: string };
+    assert.equal(old.display, 'XDMoD', 'the first release\'s address reaches the one connectable server');
+    const config = (await (await fetch(`${one.url}/api/config`)).json()) as { connect?: { display: string } };
+    assert.equal(config.connect?.display, 'XDMoD', 'the first release\'s config field is still sent');
+  } finally {
+    one.server.close();
+    await h2.close();
+  }
+});
 
 test('the connect route checks a token, holds it, reports it, and forgets it', async () => {
   const h = await harness();
@@ -342,7 +378,7 @@ test('the connect route checks a token, holds it, reports it, and forgets it', a
   try {
     const before = await fetch(`${url}/api/connect/xdmod`);
     assert.equal(before.status, 200);
-    assert.deepEqual(JSON.parse(await text(before)), { available: true, connected: false, url: 'https://xdmod.example.edu/', display: 'XDMoD' });
+    assert.deepEqual(JSON.parse(await text(before)), { available: true, connected: false, verified: false, url: 'https://xdmod.example.edu/', display: 'XDMoD' });
     const config = JSON.parse(await text(await fetch(`${url}/api/config`))) as { connect?: unknown };
     assert.deepEqual(config.connect, { display: 'XDMoD', url: 'https://xdmod.example.edu/', connected: false });
 
@@ -367,12 +403,12 @@ test('the connect route checks a token, holds it, reports it, and forgets it', a
     assert.equal(h.connections.connected('xdmod'), false);
     const accepted = await put(url, origin, { token: 't0k-warn', accept_warning: true });
     assert.equal(accepted.status, 200);
-    assert.deepEqual(JSON.parse(await text(accepted)), { connected: true });
+    assert.deepEqual(JSON.parse(await text(accepted)), { connected: true, verified: false }, 'a token the check said is someone else\'s is not verified');
     assert.equal(h.connections.get('xdmod'), 't0k-warn');
 
     const ok = await put(url, origin, { token: '  t0k-ok\n' });
     assert.equal(ok.status, 200);
-    assert.deepEqual(JSON.parse(await text(ok)), { connected: true });
+    assert.deepEqual(JSON.parse(await text(ok)), { connected: true, verified: true });
     assert.equal(h.connections.get('xdmod'), 't0k-ok', 'the token is trimmed');
     assert.match(readFileSync(argsLog, 'utf8'), /--expect-user alice\n/);
     const now = await fetch(`${url}/api/connect/xdmod`);
@@ -401,7 +437,7 @@ test('the connect route refuses changes from other sites, and is not there witho
     assert.equal((await put(url, undefined, { token: 't0k-ok' })).status, 403);
     assert.equal((await put(url, 'https://evil.example', { token: 't0k-ok' })).status, 403);
     assert.equal(h.connections.connected('xdmod'), false);
-    h.connections.set('xdmod', 't0k-ok');
+    h.connections.set('xdmod', 't0k-ok', true);
     assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE' })).status, 403);
     assert.equal(h.connections.connected('xdmod'), true);
     assert.equal((await fetch(`${url}/api/connect/xdmod`, { method: 'DELETE', headers: { origin: 'https://evil.example' } })).status, 403);
@@ -453,7 +489,7 @@ test('no piece of a token the check echoes reaches the response or the log', asy
 
 /** Waits until the fake check has been started `count` times. */
 async function checksStarted(argsLog: string, count: number): Promise<void> {
-  while (readFileSync(argsLog, 'utf8').split('\n').filter(Boolean).length < count) await new Promise((r) => setTimeout(r, 10));
+  while (readFileSync(argsLog, 'utf8').split('\n').filter((line) => line && !line.startsWith('via=')).length < count) await new Promise((r) => setTimeout(r, 10));
 }
 
 test('a disconnect while a token is being checked wins, and the PUT says it was not used', async () => {
@@ -546,6 +582,60 @@ test('the page\'s profile header picks that profile\'s settings, and anything el
     assert.equal(await nameWith({}), 'Research Assistant');
     assert.equal(await nameWith({ 'X-OOD-Profile': 'nonesuch' }), 'Research Assistant');
     assert.equal(await nameWith({ 'X-OOD-Profile': '../classroom' }), 'Research Assistant');
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
+test('a server without a check keeps a token unchecked and says so', async () => {
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const svc = { command, args: ['serve'], env: [], display: 'Service', connect: { sign_in: 'token' as const, url: 'https://svc.example.edu/', pass_as: { env: 'SVC_TOKEN' }, check_stdin: false, expect_user: true, required: false } };
+  const { url, origin, server } = await serve(h, undefined, { ...h.settings, servers: { svc } });
+  try {
+    const put = await fetch(`${url}/api/connect/svc`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ token: 'anything' }) });
+    assert.deepEqual(await put.json(), { connected: true, verified: false });
+    assert.equal(h.connections.get('svc'), 'anything');
+    assert.equal(h.connections.verified('svc'), false);
+    const config = (await (await fetch(`${url}/api/config`)).json()) as { connects: { connected: boolean; verified: boolean }[] };
+    assert.deepEqual(config.connects.map((c) => [c.connected, c.verified]), [[true, false]]);
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
+test('connect/xdmod and the old config field are only for a site with one connectable server, and not in a profile that leaves it out', async () => {
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const xd = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, url: 'https://xdmod.example.edu/', pass_as: { fd: true as const }, check: ['check-token'], check_stdin: true, expect_user: true, required: false } };
+  const site: Settings = { ...h.settings, servers: { xd }, profiles: { classroom: { servers_off: ['xd'] } } };
+  const app = createApp({
+    base: BASE,
+    publicDir: '/nonexistent',
+    state: {
+      enabled: true,
+      settings: site,
+      store: h.store,
+      runner: h.runner,
+      connections: h.connections,
+      probe: h.startServer,
+      profiled: (name) => (name === 'classroom' ? { settings: forProfile(site, name), runner: h.runner, profile: name } : { settings: site, runner: h.runner }),
+    },
+    username: 'alice',
+  });
+  const server = createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}`;
+  try {
+    const classroom = { 'X-OOD-Profile': 'classroom' };
+    assert.equal((await fetch(`${url}/api/connect/xdmod`)).status, 200);
+    assert.equal((await fetch(`${url}/api/connect/xdmod`, { headers: classroom })).status, 404, 'a profile without the server has no old address for it');
+    assert.equal((await fetch(`${url}/api/connect/xd`, { headers: classroom })).status, 404);
+    const config = (await (await fetch(`${url}/api/config`, { headers: classroom })).json()) as { connect?: unknown; connects: unknown[] };
+    assert.equal(config.connect, undefined);
+    assert.deepEqual(config.connects, []);
   } finally {
     server.close();
     await h.close();

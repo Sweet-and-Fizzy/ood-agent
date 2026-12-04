@@ -137,7 +137,7 @@ const runPosts = (state: Tracked) => state.posts.filter((p) => p.url.endsWith('/
 /** The harness's settings with an XDMoD server to connect, whose check is the fake check. */
 function withXdmod(h: Harness): Settings {
   const { command } = fakeCheckCommand();
-  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token'], url: 'https://xdmod.example.edu/' } };
+  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, url: 'https://xdmod.example.edu/', pass_as: { fd: true as const }, check: ['check-token'], check_stdin: true, expect_user: true, required: false, note: 'XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.' } };
   return { ...h.settings, servers: { xdmod } };
 }
 
@@ -989,8 +989,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('connect: a modal dialog, focus in the token field', (await dialog.evaluate((d) => d.matches(':modal'))) && (await focused(page))?.tag === 'input');
     check('connect: the field is a labelled password field without autocomplete',
       (await field.getAttribute('type')) === 'password' && (await field.getAttribute('autocomplete')) === 'off' && (await dialog.getByLabel('XDMoD API token').count()) === 1);
-    check('connect: the dialog says what connecting allows, the one-token rule, the password rule and the restart rule',
-      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /in Jupyter/.test(text) && /like a password/.test(text) && /only until it restarts/.test(text), text.slice(0, 400));
+    check('connect: the dialog says what connecting allows, the site note, the password rule and the restart rule',
+      /your own XDMoD account/.test(text) && /one API token per account/.test(text) && /in Jupyter/.test(text) && /like a password/.test(text) && /only until it restarts/.test(text), text.slice(0, 400));
     const link = dialog.locator('a');
     check('connect: it links to XDMoD in a new tab, without an opener or referrer',
       (await link.getAttribute('href')) === 'https://xdmod.example.edu/' && (await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')) === 'noopener noreferrer');
@@ -1097,6 +1097,60 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await axe(page, 'connect dialog, superseded');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
+
+    // A second server to connect, added to the config the page reads.
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { connects?: unknown[] };
+      body.connects = [...(body.connects ?? []), { name: 'data', display: 'Dataverse', url: 'https://dataverse.example.edu/', connected: false }];
+      await route.fulfill({ response, json: body });
+    });
+    const dataSent: string[] = [];
+    await page.route('**/api/connect/data', async (route) => {
+      dataSent.push(`${route.request().method()} ${route.request().postData() ?? ''}`);
+      await route.fulfill(route.request().method() === 'GET'
+        ? { json: { available: true, connected: false, url: 'https://dataverse.example.edu/', display: 'Dataverse' } }
+        : { json: { connected: true, verified: false } });
+    });
+    await page.reload();
+    const data = page.locator('.connect-open[data-server="data"]');
+    await data.waitFor();
+    check('connect: each server to connect has its own button', (await page.locator('.connect-open').count()) === 2 && (await data.getAttribute('aria-label')) === 'Connect Dataverse');
+    await data.click();
+    check('connect: the dialog is for the server whose button was pressed, without another server\'s note',
+      ((await dialog.locator('h3').textContent()) ?? '') === 'Connect Dataverse' && !/Jupyter/.test((await dialog.textContent()) ?? ''));
+    await field.fill('t0k-data');
+    await dialog.locator('button[type="submit"]').click();
+    await data.and(page.locator('[data-connected]')).waitFor();
+    check('connect: the token goes to that server alone, and only its button says connected',
+      dataSent.some((line) => line.startsWith('PUT') && line.includes('t0k-data')) && (await opener.first().getAttribute('aria-label')) === 'Connect XDMoD' && (await data.getAttribute('aria-label')) === 'Dataverse connected');
+    check('connect: a token kept unchecked is announced as saved but not checked', /not confirmed as yours/.test((await page.locator('.live').textContent()) ?? ''));
+    check('connect: focus returns to the button of the server just connected', (await focused(page))?.cls.includes('connect-open') === true
+      && (await page.evaluate(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return (e as HTMLElement | null)?.dataset.server; })) === 'data');
+    // A slow disconnect for Dataverse, closed while it runs, leaves XDMoD's dialog free to use.
+    let releaseData = (): void => {};
+    const heldData = new Promise<void>((resolve) => { releaseData = resolve; });
+    await page.unroute('**/api/connect/data');
+    await page.route('**/api/connect/data', async (route) => {
+      if (route.request().method() === 'DELETE') await heldData;
+      await route.fulfill(route.request().method() === 'DELETE' ? { status: 204 } : { json: { connected: true } });
+    });
+    await data.click();
+    check('disconnect: the dialog says a token kept unchecked was not checked', /not confirmed as yours/.test((await dialog.textContent()) ?? ''));
+    await dialog.locator('button.danger').click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    await opener.first().click();
+    const xdSubmit = dialog.locator('button[type="submit"]');
+    check('connect: another server\'s dialog is not held up by a disconnect still running for the first',
+      ((await dialog.locator('h3').textContent()) ?? '') === 'Connect XDMoD' && !(await xdSubmit.isDisabled()));
+    releaseData();
+    await page.waitForTimeout(200);
+    check('connect: the first server\'s disconnect, when it ends, leaves the other dialog open', await isOpen());
+    await page.keyboard.press('Escape');
+    await page.unroute('**/api/config');
+    await page.unroute('**/api/connect/data');
+    await page.reload();
   });
 
   await section('answer actions', async () => {

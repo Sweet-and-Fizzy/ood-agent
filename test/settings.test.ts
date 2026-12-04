@@ -325,15 +325,48 @@ test('a site file without servers still loads, and servers default to none', () 
 test('an XDMoD server with connect loads', () => {
   const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: {
     command: '/opt/xdmod-mcp/bin/xdmod-mcp', args: ['serve', '--config', '/etc/xdmod-mcp/site.toml'],
-    display: 'XDMoD', connect: { kind: 'xdmod', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
+    display: 'XDMoD', connect: { kind: 'token', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
   assert.ok(r.ok); assert.equal(r.settings.servers.xdmod?.display, 'XDMoD');
+});
+
+test('several servers may have connect, and the first release\'s xdmod kind still loads with its note', () => {
+  const connect = (kind: string) => ({ kind, check_args: ['check'], url: 'https://x.example.edu/' });
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: {
+    xdmod: { command: '/x', display: 'XDMoD', connect: connect('xdmod') },
+    data: { command: '/d', display: 'Dataverse', connect: { ...connect('token'), note: 'One token per account.' } },
+  } });
+  assert.ok(r.ok);
+  assert.equal(r.settings.servers.xdmod?.connect?.sign_in, 'token');
+  assert.match(r.settings.servers.xdmod?.connect?.note ?? '', /one API token per account/);
+  assert.equal(r.settings.servers.data?.connect?.note, 'One token per account.');
+  const quiet = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'XDMoD', connect: { ...connect('xdmod'), note: '' } } } });
+  assert.ok(quiet.ok); assert.equal(quiet.settings.servers.xdmod?.connect?.note, undefined, 'an empty note shows none');
+});
+
+test('a server prompt loads, and one too long, or all of them together too long, turns the app off', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const ok = interpret({ ...base, servers: { docs: { command: '/x', display: 'Docs', prompt: '  Search before answering.  ' } } });
+  assert.ok(ok.ok); assert.equal(ok.settings.servers.docs?.prompt, 'Search before answering.');
+  const long = interpret({ ...base, servers: { docs: { command: '/x', display: 'Docs', prompt: 'x'.repeat(8 * 1024 + 1) } } });
+  assert.ok(!long.ok); assert.match(long.reason, /servers\.docs\.prompt is over/);
+  const each = 'x'.repeat(6 * 1024);
+  const many = interpret({ ...base, servers: { a: { command: '/x', display: 'A', prompt: each }, b: { command: '/x', display: 'B', prompt: each }, c: { command: '/x', display: 'C', prompt: each } } });
+  assert.ok(!many.ok); assert.match(many.reason, /prompts come to over/);
 });
 
 for (const [label, server, reason] of [
   ['an unknown key', { command: '/x', display: 'X', comand: '/y' }, /servers\.xdmod\.comand/],
   ['a relative command', { command: 'x', display: 'X' }, /absolute/],
   ['an OOD_API_ variable', { command: '/x', display: 'X', env: ['OOD_API_LOCAL'] }, /OOD_API_/],
-  ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'xdmod', check_args: ['c'], url: 'http://x/' } }, /https/],
+  ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'token', check_args: ['c'], url: 'http://x/' } }, /https/],
+  ['a connect without a check', { command: '/x', display: 'X', connect: { kind: 'token', url: 'https://x/' } }, /check_args/],
+  ['a credential in a variable the server always gets', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'HOME' } } }, /pass_as\.env/],
+  ['a credential in a variable that tells a program what to load', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'LD_PRELOAD' } } }, /what to load/],
+  ['a credential in a variable the server passes through', { command: '/x', display: 'X', env: ['SVC_TOKEN'], connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'SVC_TOKEN' } } }, /sets to the user's credential/],
+  ['check_args with pass_as env', { command: '/x', display: 'X', connect: { kind: 'token', check_args: ['c'], url: 'https://x/', pass_as: { env: 'SVC_TOKEN' } } }, /use check with pass_as env/],
+  ['both kind and sign_in', { command: '/x', display: 'X', connect: { kind: 'token', sign_in: 'token', check_args: ['c'], url: 'https://x/' } }, /use sign_in, not kind/],
+  ['an oauth sign-in, not yet supported', { command: '/x', display: 'X', connect: { sign_in: 'oauth', url: 'https://x/' } }, /sign_in must be token/],
+  ['an unknown connect kind', { command: '/x', display: 'X', connect: { kind: 'oauth', check_args: ['c'], url: 'https://x/' } }, /kind must be token/],
 ] as const) {
   test(`a server with ${label} turns the app off`, () => {
     const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: server } });

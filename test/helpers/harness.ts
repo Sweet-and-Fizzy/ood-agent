@@ -26,6 +26,8 @@ export interface FakeServer {
   exitAtStart?: boolean;
   /** The server has a `connect` section, so it is given the Connections token. */
   connect?: boolean;
+  /** Its connect says the server cannot run without a token. */
+  required?: boolean;
   /** The server's `charts` setting. */
   charts?: { origin: string };
   /** Served by the fake's usage_chart as structuredContent.chart. */
@@ -99,7 +101,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     serverSettings[name] = {
       command: made.command,
       display: fake.display,
-      ...(fake.connect ? { connect: { kind: 'xdmod', check_args: ['check'], url: 'https://xdmod.example.edu/' } } : {}),
+      ...(fake.connect ? { connect: fake.required ? { sign_in: 'token', check: ['check'], url: 'https://xdmod.example.edu/', required: true } : { kind: 'token', check_args: ['check'], url: 'https://xdmod.example.edu/' } } : {}),
       ...(fake.charts ? { charts: fake.charts } : {}),
     };
   }

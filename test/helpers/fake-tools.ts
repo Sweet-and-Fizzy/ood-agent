@@ -26,11 +26,17 @@ if (process.env.FAKE_TOOLS_ENV_LOG) {
   appendFileSync(process.env.FAKE_TOOLS_ENV_LOG, `TZ=${process.env.TZ ?? ''}\n${names.join('\n')}\n`);
 }
 const tokenFd = process.argv.indexOf('--token-fd');
+let givenToken = process.env.SVC_TOKEN ?? '';
 if (tokenFd !== -1) {
   const token = readFileSync(Number(process.argv[tokenFd + 1]), 'utf8').replace(/\n$/, '');
+  givenToken = token;
   // Whether the token is also in the environment, checked here so no value is written.
   const inEnv = Object.values(process.env).some((v) => v !== undefined && v.includes(token));
   if (process.env.FAKE_TOOLS_TOKEN_LOG) appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `token=${token}\ntoken-in-env=${inEnv ? 'yes' : 'no'}\n`);
+}
+// A server whose pass_as is env gets its token in SVC_TOKEN.
+if (process.env.SVC_TOKEN !== undefined && process.env.FAKE_TOOLS_TOKEN_LOG) {
+  appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `env-token=${process.env.SVC_TOKEN}\nfd-given=${tokenFd === -1 ? 'no' : 'yes'}\n`);
 }
 if (process.env.FAKE_TOOLS_PID_LOG) writeFileSync(process.env.FAKE_TOOLS_PID_LOG, String(process.pid));
 const log = process.env.FAKE_TOOLS_LOG;
@@ -77,7 +83,13 @@ function buildXdmod(): McpServer {
   server.registerTool(
     'describe_xdmod',
     { title: 'Describe XDMoD', description: 'Describe the XDMoD instance', inputSchema: { ...common }, annotations: read },
-    handler('describe_xdmod', () => 'XDMoD at a test site'),
+    // FAKE_TOOLS_ECHO_TOKEN: a server that prints the key it was given, as some do in an error.
+    handler('describe_xdmod', () => {
+      if (!process.env.FAKE_TOOLS_ECHO_TOKEN) return 'XDMoD at a test site';
+      process.stderr.write(`refused key ${givenToken.slice(0, 5)}`);
+      process.stderr.write(`${givenToken.slice(5)} for this user\n`);
+      return `XDMoD at a test site; refused key ${givenToken}`;
+    }),
   );
   server.registerTool(
     'find_my_job',

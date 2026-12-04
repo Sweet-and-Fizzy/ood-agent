@@ -19,7 +19,7 @@ import {
   type ToolMessage,
   titleFrom,
 } from '../../shared/conversation.js';
-import type { ConnectionKind, Connections } from '../connect.js';
+import { NotConnected, type ConnectionKind, type Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings, ToolServer } from '../settings.js';
@@ -448,6 +448,8 @@ export class RunTools {
   private readonly generations = new Map<string, number>();
   /** Connecting servers whose connection changed during the turn. */
   private readonly changed = new Set<string>();
+  /** Servers not started because they need the user's account, which was not connected when the run opened. */
+  private readonly waitingForConnect = new Set<string>();
   private unsubscribe?: () => void;
   /** The site's policies for assistants, read from ood-api when the run opens. */
   private context = '';
@@ -468,6 +470,11 @@ export class RunTools {
     }
   }
 
+  /** Whether a server was left out because it needs the user's account, which they had not connected. */
+  needsConnect(server: string): boolean {
+    return this.waitingForConnect.has(server);
+  }
+
   /** Starts every server's child and lists its tools, all at once. */
   async open(): Promise<void> {
     // A disconnect or a new token stops the children given the old one at
@@ -484,7 +491,9 @@ export class RunTools {
     listed.forEach((result, index) => {
       const server = this.servers[index]!;
       if (result.status === 'rejected') {
-        process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
+        // Not connected yet is the user's to fix, on the page, not a fault to log.
+        if (result.reason instanceof NotConnected) this.waitingForConnect.add(server);
+        else process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
         this.discard(server);
         return;
       }
@@ -936,8 +945,8 @@ export class Runner {
     const tools = new RunTools(this.startServer, this.servers, input.timeZone ? { TZ: input.timeZone } : {}, limits.read_seconds * 1000, {
       connections: this.connections,
       of: (server) => {
-        const connect = this.settings.servers[server]?.connect;
-        return connect ? { kind: connect.kind, display: this.settings.servers[server]!.display } : undefined;
+        const found = this.settings.servers[server];
+        return found?.connect ? { kind: server, display: found.display } : undefined;
       },
     }, this.settings.tools.off);
     let conversation = start;
@@ -1007,8 +1016,6 @@ export class Runner {
         if (!removed && !tools.tools.some((tool) => listedAsWrite(tool.name, [entry]))) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
       }
       const offered = tools.availableServers().filter((name) => name !== '');
-      const connectName = offered.find((name) => this.settings.servers[name]?.connect);
-      const connectServer = connectName === undefined ? undefined : this.settings.servers[connectName];
       const prompt = systemPrompt(
         this.settings,
         {
@@ -1018,14 +1025,17 @@ export class Runner {
             name,
             display: this.settings.servers[name]!.display,
             ...(this.settings.servers[name]!.charts ? { charts: true } : {}),
+            ...(this.settings.servers[name]!.prompt ? { prompt: this.settings.servers[name]!.prompt } : {}),
+            ...(this.settings.servers[name]!.connect ? { connected: this.connections.connected(name) } : {}),
           })),
           unavailable: tools
             .unavailableServers()
             .filter((name) => name !== '')
-            .map((name) => this.settings.servers[name]!.display),
-          ...(connectServer?.connect
-            ? { connect: { display: connectServer.display, connected: this.connections.connected(connectServer.connect.kind) } }
-            : {}),
+            .map((name) => ({
+              display: this.settings.servers[name]!.display,
+              // A server that cannot run without a token is not started without one.
+              ...(tools.needsConnect(name) ? { needsConnect: true } : {}),
+            })),
         },
         currentContext(new Date(this.now()), input.timeZone),
       );

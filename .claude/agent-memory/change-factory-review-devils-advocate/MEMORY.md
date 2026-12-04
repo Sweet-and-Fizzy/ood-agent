@@ -1,0 +1,1 @@
+- [ood-agent design gaps](pattern_ood_agent_design_gaps.md) — recurring Connect/OAuth design misses (onChange kills turns, profile header, same-site, token TTL)
