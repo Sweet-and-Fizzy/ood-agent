@@ -815,7 +815,7 @@ test('a tools.writes entry that matches no offered tool is logged once per run',
 
 test('the XDMoD child gets TZ and the token, and the ood-api child gets neither the token nor a changed environment', async () => {
   const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
-  h.connections.set('xdmod', 't0k');
+  h.connections.set('xdmod', 't0k', true);
   const oodEnv = join(h.store.root, 'ood-api-env.log');
   const oodArgv = join(h.store.root, 'ood-api-argv.log');
   const oodToken = join(h.store.root, 'ood-api-token.log');
@@ -854,7 +854,7 @@ test('an extra server\'s tool is shown with its own words and the server\'s disp
 
 test('a new token stops a running turn\'s XDMoD child, which is not started again in that turn, and a run started after gets the new token', async () => {
   const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
-  h.connections.set('xdmod', 't0k1');
+  h.connections.set('xdmod', 't0k1', true);
   const other = h.store.create().id;
   // Run A reads, slowly; the token changes during the read, and A then reads again.
   h.model.push(
@@ -866,7 +866,7 @@ test('a new token stops a running turn\'s XDMoD child, which is not started agai
   );
   const a = h.say('run A');
   while (!h.calls('xdmod').includes('received describe_xdmod {"delay_ms":1500}')) await new Promise((r) => setTimeout(r, 20));
-  h.connections.set('xdmod', 't0k2');
+  h.connections.set('xdmod', 't0k2', true);
   const done = await a;
   assert.equal(text(done), 'A done.');
   const b = await h.run({ threadId: other, messages: [{ id: 'mb', role: 'user', content: 'run B' }] });
@@ -884,7 +884,7 @@ test('a new token stops a running turn\'s XDMoD child, which is not started agai
 
 test('a disconnect stops a running turn\'s XDMoD child, and ood-api\'s tools carry on', async () => {
   const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
-  h.connections.set('xdmod', 't0k1');
+  h.connections.set('xdmod', 't0k1', true);
   h.model.push(
     { toolCalls: [{ name: 'xdmod__describe_xdmod', arguments: '{"delay_ms":1500}' }] },
     { toolCalls: [{ name: 'list_jobs', arguments: '{}' }, { name: 'xdmod__describe_xdmod', arguments: '{}' }] },
@@ -911,7 +911,7 @@ function counted(): { child: ToolChild; kills: () => number } {
 
 test('RunTools stops only the children of a connection that changed, and stops listening once closed', async () => {
   const connections = new Connections();
-  connections.set('xdmod', 't0k-a');
+  connections.set('xdmod', 't0k-a', true);
   const started: string[] = [];
   const made: Record<string, ReturnType<typeof counted>> = {};
   const start: StartServer = async (name) => {
@@ -919,10 +919,10 @@ test('RunTools stops only the children of a connection that changed, and stops l
     made[name] = counted();
     return made[name].child;
   };
-  const of = (server: string) => (server === 'xdmod' ? { kind: 'xdmod' as const, display: 'XDMoD' } : undefined);
+  const of = (server: string) => (server === 'xdmod' ? { kind: 'xdmod', display: 'XDMoD' } : undefined);
   const tools = new RunTools(start, ['', 'xdmod', 'plain'], {}, 1000, { connections, of });
   await tools.open();
-  connections.set('xdmod', 't0k-b');
+  connections.set('xdmod', 't0k-b', true);
   assert.equal(made.xdmod!.kills(), 1);
   assert.equal(made['']!.kills() + made.plain!.kills(), 0);
   await assert.rejects(tools.idle('xdmod'), /XDMoD connection changed during this answer/);
@@ -936,9 +936,9 @@ test('RunTools stops only the children of a connection that changed, and stops l
 
 test('RunTools does not start a child again with a token other than the one its turn started with', async () => {
   const connections = new Connections();
-  connections.set('xdmod', 't0k-a');
+  connections.set('xdmod', 't0k-a', true);
   // Connections that never say they changed, so only the turn's own record of the token can tell.
-  const quiet = { generation: (kind: 'xdmod') => connections.generation(kind), onChange: () => () => {} } as unknown as Connections;
+  const quiet = { generation: (kind: string) => connections.generation(kind), onChange: () => () => {} } as unknown as Connections;
   const started: string[] = [];
   const start: StartServer = async (name) => (started.push(name), counted().child);
   const tools = new RunTools(start, ['xdmod'], {}, 1000, { connections: quiet, of: () => ({ kind: 'xdmod', display: 'XDMoD' }) });
@@ -946,7 +946,7 @@ test('RunTools does not start a child again with a token other than the one its 
   tools.discard('xdmod');
   assert.ok(await tools.idle('xdmod'), 'with the same token, a gone child is started again');
   tools.discard('xdmod');
-  connections.set('xdmod', 't0k-b');
+  connections.set('xdmod', 't0k-b', true);
   await assert.rejects(tools.idle('xdmod'), /XDMoD connection changed/);
   assert.deepEqual(started, ['xdmod', 'xdmod']);
   tools.close();
@@ -960,7 +960,7 @@ test('the prompt names an available extra server and says when the user has not 
   await h.say('hi');
   assert.match(systemText(h), /Tools whose names start with xdmod__ answer from XDMoD\./);
   assert.match(systemText(h), /The user has not connected their XDMoD account/);
-  h.connections.set('xdmod', 't0k');
+  h.connections.set('xdmod', 't0k', true);
   await h.say('again');
   const second = String(h.model.received[1]!.messages[0]!.content);
   assert.match(second, /Tools whose names start with xdmod__ answer from XDMoD\./);
@@ -975,6 +975,17 @@ test('the prompt says a server that did not start is unavailable, and nothing of
   const prompt = systemText(h);
   assert.match(prompt, /This site also has XDMoD, but it is unavailable right now\. If the user asks something only XDMoD could answer, tell them XDMoD is unavailable right now and to try again later\./);
   assert.doesNotMatch(prompt, /xdmod__|has not connected|Connect XDMoD/);
+  await h.close();
+});
+
+test('a server that needs a token is not started until the user connects, and the model is told to suggest Connect', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true, required: true } } });
+  h.model.push({ text: 'one' });
+  await h.say('hi');
+  const prompt = systemText(h);
+  assert.match(prompt, /This site also has XDMoD, but it needs the user's XDMoD account, which they have not connected\. If the user asks something only XDMoD could answer, tell them to use Connect XDMoD on this page\./);
+  assert.doesNotMatch(prompt, /xdmod__|unavailable right now/);
+  assert.ok(!existsSync(h.servers.xdmod!.envLog), 'not started without a token');
   await h.close();
 });
 

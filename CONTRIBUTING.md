@@ -26,6 +26,8 @@ The integration tests run the agent against ood-api's real stdio helper. Point `
 
 The XDMoD integration tests run xdmod-mcp's real server against a test XDMoD. Set `OOD_AGENT_TEST_XDMOD` to the `xdmod-mcp` command and `OOD_AGENT_TEST_XDMOD_CONFIG` to its site file; the server is started with `--insecure`, for a test XDMoD with a self-signed certificate. The connected tests also need `OOD_AGENT_TEST_XDMOD_TOKEN_COMMAND`, the path of a single executable, run with no arguments, that prints a fresh token for a test account that is not yours. The tests keep the token in memory and never print it. With `OOD_AGENT_TEST_API` set too, ood-api's real helper runs beside it.
 
+The Keycloak integration test signs in to a real Keycloak as a browser would, through its login form and back to the app's callback, then checks that the token reaches the server, is renewed, and is revoked on disconnect. Set `OOD_AGENT_TEST_KEYCLOAK` to a realm's address, such as `http://127.0.0.1:18180/realms/hpc` for a throwaway `quay.io/keycloak/keycloak` container in `start-dev` mode. The realm needs a public client, `ood-agent` or the name in `OOD_AGENT_TEST_KEYCLOAK_CLIENT`, with PKCE method S256 and `OOD_AGENT_TEST_KEYCLOAK_REDIRECT` as its redirect URI, and a test user, `OOD_AGENT_TEST_KEYCLOAK_USER`, whose password is in the file `OOD_AGENT_TEST_KEYCLOAK_PASSWORD_FILE`.
+
 To run the server locally:
 
 ```sh

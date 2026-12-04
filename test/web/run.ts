@@ -137,7 +137,7 @@ const runPosts = (state: Tracked) => state.posts.filter((p) => p.url.endsWith('/
 /** The harness's settings with an XDMoD server to connect, whose check is the fake check. */
 function withXdmod(h: Harness): Settings {
   const { command } = fakeCheckCommand();
-  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { kind: 'xdmod' as const, check_args: ['check-token'], url: 'https://xdmod.example.edu/' } };
+  const xdmod = { command, args: ['serve'], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, url: 'https://xdmod.example.edu/', pass_as: { fd: true as const }, check: ['check-token'], check_stdin: true, expect_user: true, required: false, note: 'XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.' } };
   return { ...h.settings, servers: { xdmod } };
 }
 
@@ -1074,8 +1074,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('connect: a modal dialog, focus in the token field', (await dialog.evaluate((d) => d.matches(':modal'))) && (await focused(page))?.tag === 'input');
     check('connect: the field is a labelled password field without autocomplete',
       (await field.getAttribute('type')) === 'password' && (await field.getAttribute('autocomplete')) === 'off' && (await dialog.getByLabel('XDMoD API token').count()) === 1);
-    check('connect: the dialog says what connecting allows, the one-token rule, the password rule and the restart rule',
-      /your own jobs and usage/.test(text) && /one API token per account/.test(text) && /in Jupyter/.test(text) && /like a password/.test(text) && /only until it restarts/.test(text), text.slice(0, 400));
+    check('connect: the dialog says what connecting allows, the site note, the password rule and the restart rule',
+      /your own XDMoD account/.test(text) && /one API token per account/.test(text) && /in Jupyter/.test(text) && /like a password/.test(text) && /only until it restarts/.test(text), text.slice(0, 400));
     const link = dialog.locator('a');
     check('connect: it links to XDMoD in a new tab, without an opener or referrer',
       (await link.getAttribute('href')) === 'https://xdmod.example.edu/' && (await link.getAttribute('target')) === '_blank' && (await link.getAttribute('rel')) === 'noopener noreferrer');
@@ -1182,6 +1182,174 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await axe(page, 'connect dialog, superseded');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
+
+    // A second server to connect, added to the config the page reads.
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { connects?: unknown[] };
+      body.connects = [...(body.connects ?? []), { name: 'data', display: 'Dataverse', url: 'https://dataverse.example.edu/', connected: false }];
+      await route.fulfill({ response, json: body });
+    });
+    const dataSent: string[] = [];
+    await page.route('**/api/connect/data', async (route) => {
+      dataSent.push(`${route.request().method()} ${route.request().postData() ?? ''}`);
+      await route.fulfill(route.request().method() === 'GET'
+        ? { json: { available: true, connected: false, url: 'https://dataverse.example.edu/', display: 'Dataverse' } }
+        : { json: { connected: true, verified: false } });
+    });
+    await page.reload();
+    const data = page.locator('.connect-open[data-server="data"]');
+    await data.waitFor();
+    check('connect: each server to connect has its own button', (await page.locator('.connect-open').count()) === 2 && (await data.getAttribute('aria-label')) === 'Connect Dataverse');
+    await data.click();
+    check('connect: the dialog is for the server whose button was pressed, without another server\'s note',
+      ((await dialog.locator('h3').textContent()) ?? '') === 'Connect Dataverse' && !/Jupyter/.test((await dialog.textContent()) ?? ''));
+    await field.fill('t0k-data');
+    await dialog.locator('button[type="submit"]').click();
+    await data.and(page.locator('[data-connected]')).waitFor();
+    check('connect: the token goes to that server alone, and only its button says connected',
+      dataSent.some((line) => line.startsWith('PUT') && line.includes('t0k-data')) && (await opener.first().getAttribute('aria-label')) === 'Connect XDMoD' && (await data.getAttribute('aria-label')) === 'Dataverse connected');
+    check('connect: a token kept unchecked is announced as saved but not checked', /not confirmed as yours/.test((await page.locator('.live').textContent()) ?? ''));
+    check('connect: focus returns to the button of the server just connected', (await focused(page))?.cls.includes('connect-open') === true
+      && (await page.evaluate(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return (e as HTMLElement | null)?.dataset.server; })) === 'data');
+    // A slow disconnect for Dataverse, closed while it runs, leaves XDMoD's dialog free to use.
+    let releaseData = (): void => {};
+    const heldData = new Promise<void>((resolve) => { releaseData = resolve; });
+    await page.unroute('**/api/connect/data');
+    await page.route('**/api/connect/data', async (route) => {
+      if (route.request().method() === 'DELETE') await heldData;
+      await route.fulfill(route.request().method() === 'DELETE' ? { status: 204 } : { json: { connected: true } });
+    });
+    await data.click();
+    check('disconnect: the dialog says a token kept unchecked was not checked', /not confirmed as yours/.test((await dialog.textContent()) ?? ''));
+    await dialog.locator('button.danger').click();
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    await opener.first().click();
+    const xdSubmit = dialog.locator('button[type="submit"]');
+    check('connect: another server\'s dialog is not held up by a disconnect still running for the first',
+      ((await dialog.locator('h3').textContent()) ?? '') === 'Connect XDMoD' && !(await xdSubmit.isDisabled()));
+    releaseData();
+    await page.waitForTimeout(200);
+    check('connect: the first server\'s disconnect, when it ends, leaves the other dialog open', await isOpen());
+    await page.keyboard.press('Escape');
+    await page.unroute('**/api/config');
+    await page.unroute('**/api/connect/data');
+    await page.reload();
+  });
+
+  await section('connect: sign-in', async () => {
+    const dialog = page.locator('dialog.connect');
+    const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
+    let callback: 'portal' | 'paste' = 'portal';
+    let status: { connected: boolean; pending: boolean; account?: string } = { connected: false, pending: false };
+    const sent: string[] = [];
+    let starts = 0;
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { connects?: unknown[] };
+      body.connects = [{ name: 'globus', display: 'Globus', sign_in: 'oauth', callback, connected: false }];
+      await route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/connect/globus/start', async (route) => {
+      starts += 1;
+      sent.push('start');
+      // As the server does: a sign-in is under way from its start.
+      if (!status.connected) status = { connected: false, pending: true };
+      await route.fulfill({ json: { url: `https://auth.example.org/authorize?client_id=c&state=s-${starts}`, callback } });
+    });
+    await page.route('**/api/connect/globus', async (route) => {
+      const method = route.request().method();
+      sent.push(`${method} ${route.request().postData() ?? ''}`.trim());
+      if (method === 'PUT' && (route.request().postData() ?? '').includes('"bad code"')) return route.fulfill({ status: 422, json: { error: 'Paste the code Globus showed, as it shows it.' } });
+      if (method === 'PUT') return route.fulfill({ json: { connected: true, verified: false, account: 'alice@example.edu' } });
+      if (method === 'DELETE') return route.fulfill({ status: 204 });
+      await route.fulfill({ json: { available: true, display: 'Globus', sign_in: 'oauth', verified: false, ...status } });
+    });
+    await page.reload();
+    const opener = page.locator('.connect-open[data-server="globus"]');
+    await opener.waitFor();
+    check('sign-in: the bar offers Connect Globus', (await opener.getAttribute('aria-label')) === 'Connect Globus');
+    await opener.click();
+    const startButton = dialog.locator('button.signin-start');
+    check('sign-in: the dialog offers Sign in with Globus, focused, and no token field',
+      ((await startButton.textContent()) ?? '').trim() === 'Sign in with Globus' && (await focused(page))?.cls.includes('signin-start') === true && (await dialog.locator('input').count()) === 0);
+    check('sign-in: the dialog says the sign-in lasts until the assistant restarts', /only until it restarts/.test((await dialog.textContent()) ?? ''));
+    await axe(page, 'sign-in dialog');
+    await startButton.click();
+    const link = dialog.locator('a.signin-link');
+    await link.waitFor();
+    check('sign-in: Continue to Globus opens the provider in a new tab, without an opener or referrer, and has focus',
+      (await link.getAttribute('href')) === 'https://auth.example.org/authorize?client_id=c&state=s-1' && (await link.getAttribute('target')) === '_blank'
+        && (await link.getAttribute('rel')) === 'noopener noreferrer' && (await focused(page))?.tag === 'a');
+    check('sign-in: it can also be done in this tab', (await dialog.locator('a.signin-here').getAttribute('href')) === 'https://auth.example.org/authorize?client_id=c&state=s-1');
+    check('sign-in: nothing opened the provider by itself', page.context().pages().length === 1);
+    await axe(page, 'sign-in dialog, waiting');
+    status = { connected: true, pending: false, account: 'alice@example.edu' };
+    await opener.and(page.locator('[data-connected]')).waitFor({ timeout: 5000 });
+    check('sign-in: once the other tab finishes, the dialog closes and says who signed in',
+      !(await isOpen()) && /Globus connected as alice@example\.edu/.test((await page.locator('.live').textContent()) ?? '') && (await opener.getAttribute('aria-label')) === 'Globus connected');
+    await opener.click();
+    const connectedText = (await dialog.textContent()) ?? '';
+    check('sign-in: the connected dialog names the account and does not speak of a token',
+      /Signed in to Globus as alice@example\.edu/.test(connectedText) && /removes the sign-in/.test(connectedText) && !/token/i.test(connectedText), connectedText.slice(0, 300));
+    await dialog.locator('button.danger').click();
+    await opener.and(page.locator(':not([data-connected])')).waitFor();
+
+    // A sign-in used up without connecting, such as one refused at the provider.
+    status = { connected: false, pending: false };
+    await opener.click();
+    await dialog.locator('button.signin-start').click();
+    await link.waitFor();
+    status = { connected: false, pending: false };
+    await dialog.locator('.connect-message').waitFor({ timeout: 5000 });
+    check('sign-in: a sign-in that ends without connecting says so and offers Sign in again',
+      /ended without connecting/.test((await dialog.locator('.connect-message').textContent()) ?? '') && (await dialog.locator('button.signin-start').count()) === 1);
+    await page.keyboard.press('Escape');
+
+    // Opened again while a sign-in from before is still under way in the provider's tab.
+    status = { connected: false, pending: true };
+    const startsBefore = starts;
+    await opener.click();
+    await dialog.locator('button.signin-again').waitFor();
+    check('sign-in: a sign-in still under way elsewhere is waited for, not replaced',
+      /under way in another tab/.test((await dialog.textContent()) ?? '') && starts === startsBefore && (await dialog.locator('button.signin-start').count()) === 0);
+    await axe(page, 'sign-in dialog, under way elsewhere');
+    status = { connected: true, pending: false, account: 'alice@example.edu' };
+    await opener.and(page.locator('[data-connected]')).waitFor({ timeout: 5000 });
+    check('sign-in: and when it finishes there, the dialog closes', !(await isOpen()));
+    await opener.click();
+    await dialog.locator('button.danger').click();
+    await opener.and(page.locator(':not([data-connected])')).waitFor();
+    status = { connected: false, pending: false };
+
+    // A provider that shows a code to paste.
+    callback = 'paste';
+    sent.length = 0;
+    starts = 0;
+    await page.reload();
+    await opener.click();
+    await dialog.locator('button.signin-start').click();
+    const code = dialog.locator('input.connect-code');
+    await code.waitFor();
+    check('sign-in: with a code to paste, the dialog has a labelled field for it beside the link',
+      (await dialog.getByLabel('Code from Globus').count()) === 1 && (await link.count()) === 1);
+    await axe(page, 'sign-in dialog, paste');
+    await code.fill('bad code');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator('.connect-message').waitFor();
+    check('sign-in: a code that is not one is refused, and the same sign-in takes the next paste',
+      /as it shows it/.test((await dialog.locator('.connect-message').textContent()) ?? '') && (await code.count()) === 1 && (await code.inputValue()) === '');
+    await code.fill('the-code');
+    await dialog.locator('button[type="submit"]').click();
+    await opener.and(page.locator('[data-connected]')).waitFor();
+    check('sign-in: the code goes back with the state of the sign-in it answers',
+      sent.includes(`PUT ${JSON.stringify({ code: 'the-code', state: 's-1' })}`), sent.join(' | '));
+    check('sign-in: the pasted code connects and says who signed in', /Globus connected as alice/.test((await page.locator('.live').textContent()) ?? ''));
+    await page.unroute('**/api/config');
+    await page.unroute('**/api/connect/globus/start');
+    await page.unroute('**/api/connect/globus');
+    await page.reload();
   });
 
   await section('answer actions', async () => {
@@ -1297,8 +1465,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
   const csp = state.errors.filter((e) => e.startsWith('CSP violation') || e.includes('Content Security Policy'));
   check('csp: no Content-Security-Policy violations on the page', csp.length === 0, csp.join(' | '));
   // The 404 and 409 answers are the ones the stale-card, 409 and connect checks
-  // provoke, and the 400 is the refused token.
-  const unexpected = state.errors.filter((e) => !/status of (400|404|409)/.test(e));
+  // provoke, the 400 is the refused token, and the 422 the mistyped sign-in code.
+  const unexpected = state.errors.filter((e) => !/status of (400|404|409|422)/.test(e));
   check('page: no console errors or page errors beyond the refusals provoked above', unexpected.length === 0, unexpected.join(' | '));
   await context.close().catch(() => {});
 }

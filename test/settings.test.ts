@@ -325,15 +325,67 @@ test('a site file without servers still loads, and servers default to none', () 
 test('an XDMoD server with connect loads', () => {
   const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: {
     command: '/opt/xdmod-mcp/bin/xdmod-mcp', args: ['serve', '--config', '/etc/xdmod-mcp/site.toml'],
-    display: 'XDMoD', connect: { kind: 'xdmod', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
+    display: 'XDMoD', connect: { kind: 'token', check_args: ['check-token', '--config', '/etc/xdmod-mcp/site.toml'], url: 'https://xdmod.example.edu/' } } } });
   assert.ok(r.ok); assert.equal(r.settings.servers.xdmod?.display, 'XDMoD');
 });
+
+test('several servers may have connect, and the first release\'s xdmod kind still loads with its note', () => {
+  const connect = (kind: string) => ({ kind, check_args: ['check'], url: 'https://x.example.edu/' });
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: {
+    xdmod: { command: '/x', display: 'XDMoD', connect: connect('xdmod') },
+    data: { command: '/d', display: 'Dataverse', connect: { ...connect('token'), note: 'One token per account.' } },
+  } });
+  assert.ok(r.ok);
+  assert.equal(r.settings.servers.xdmod?.connect?.sign_in, 'token');
+  assert.match(r.settings.servers.xdmod?.connect?.note ?? '', /one API token per account/);
+  assert.equal(r.settings.servers.data?.connect?.note, 'One token per account.');
+  const quiet = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'XDMoD', connect: { ...connect('xdmod'), note: '' } } } });
+  assert.ok(quiet.ok); assert.equal(quiet.settings.servers.xdmod?.connect?.note, undefined, 'an empty note shows none');
+});
+
+test('a server prompt loads, and one too long, or all of them together too long, turns the app off', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const ok = interpret({ ...base, servers: { docs: { command: '/x', display: 'Docs', prompt: '  Search before answering.  ' } } });
+  assert.ok(ok.ok); assert.equal(ok.settings.servers.docs?.prompt, 'Search before answering.');
+  const long = interpret({ ...base, servers: { docs: { command: '/x', display: 'Docs', prompt: 'x'.repeat(8 * 1024 + 1) } } });
+  assert.ok(!long.ok); assert.match(long.reason, /servers\.docs\.prompt is over/);
+  const each = 'x'.repeat(6 * 1024);
+  const many = interpret({ ...base, servers: { a: { command: '/x', display: 'A', prompt: each }, b: { command: '/x', display: 'B', prompt: each }, c: { command: '/x', display: 'C', prompt: each } } });
+  assert.ok(!many.ok); assert.match(many.reason, /prompts come to over/);
+});
+
+
+/** Good oauth settings for a server named xdmod, for the cases below to spoil one at a time. */
+const OAUTH = {
+  authorize_url: 'https://p.example/authorize',
+  token_url: 'https://p.example/token',
+  client_id: 'client-1',
+  scopes: ['openid'],
+  redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback',
+};
 
 for (const [label, server, reason] of [
   ['an unknown key', { command: '/x', display: 'X', comand: '/y' }, /servers\.xdmod\.comand/],
   ['a relative command', { command: 'x', display: 'X' }, /absolute/],
   ['an OOD_API_ variable', { command: '/x', display: 'X', env: ['OOD_API_LOCAL'] }, /OOD_API_/],
-  ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'xdmod', check_args: ['c'], url: 'http://x/' } }, /https/],
+  ['an http connect url', { command: '/x', display: 'X', connect: { kind: 'token', check_args: ['c'], url: 'http://x/' } }, /https/],
+  ['a connect without a check', { command: '/x', display: 'X', connect: { kind: 'token', url: 'https://x/' } }, /check_args/],
+  ['a credential in a variable the server always gets', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'HOME' } } }, /pass_as\.env/],
+  ['a credential in a variable that tells a program what to load', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'LD_PRELOAD' } } }, /what to load/],
+  ['a credential in a variable the server passes through', { command: '/x', display: 'X', env: ['SVC_TOKEN'], connect: { sign_in: 'token', url: 'https://x/', pass_as: { env: 'SVC_TOKEN' } } }, /sets to the user's credential/],
+  ['check_args with pass_as env', { command: '/x', display: 'X', connect: { kind: 'token', check_args: ['c'], url: 'https://x/', pass_as: { env: 'SVC_TOKEN' } } }, /use check with pass_as env/],
+  ['both kind and sign_in', { command: '/x', display: 'X', connect: { kind: 'token', sign_in: 'token', check_args: ['c'], url: 'https://x/' } }, /use sign_in, not kind/],
+  ['an oauth sign-in with a pasted token url', { command: '/x', display: 'X', connect: { sign_in: 'oauth', url: 'https://x/', oauth: {} } }, /url is for a pasted token/],
+  ['an unknown connect kind', { command: '/x', display: 'X', connect: { kind: 'oauth', check_args: ['c'], url: 'https://x/' } }, /kind must be token/],
+  ['an oauth sign-in with a check', { command: '/x', display: 'X', connect: { sign_in: 'oauth', check: ['c'], oauth: {} } }, /check is for a pasted token/],
+  ['oauth settings on a pasted token', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', oauth: {} } }, /oauth is for sign_in: oauth/],
+  ['an oauth sign-in over http', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, token_url: 'http://p.example/token' } } }, /token_url must be an https address/],
+  ['an oauth callback that is not this server\'s', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/other/callback' } } }, /must end with \/api\/connect\/xdmod\/callback/],
+  ['an unknown oauth callback', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, callback: 'popup' } } }, /callback must be portal or paste/],
+  ['offline_access among the scopes', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: ['openid', 'offline_access'] } } }, /refresh: true/],
+  ['no scopes', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: [] } } }, /at least one scope/],
+  ['a scope with a space', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: ['openid email'] } } }, /list each scope/],
+  ['an unknown oauth setting', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, client_secret: 's' } } }, /unknown setting .*client_secret/],
 ] as const) {
   test(`a server with ${label} turns the app off`, () => {
     const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: server } });
@@ -472,4 +524,24 @@ test('tools.off is read like tools.writes', () => {
   assert.ok(loaded.ok);
   assert.deepEqual(loaded.settings.tools.off, ['submit_job']);
   assert.equal(interpret({ ...minimal, tools: { off: ['other__x'] } }).ok, false);
+});
+
+test('oauth settings are read with portal as the callback, and offline_access only with refresh', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const loaded = interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, refresh: true, token: 'transfer.example.org' } } } } });
+  if (!loaded.ok) throw new Error(loaded.reason);
+  const connect = loaded.settings.servers.xdmod!.connect!;
+  assert.equal(connect.sign_in, 'oauth');
+  assert.equal(connect.oauth?.callback, 'portal');
+  assert.deepEqual(connect.oauth?.scopes, ['openid'], 'refresh adds no scope; access_type=offline asks for it');
+  assert.ok(interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: ['openid', 'offline_access'], refresh: true } } } } }).ok, 'a provider that wants the offline_access scope gets it with refresh');
+  assert.equal(connect.oauth?.token, 'transfer.example.org');
+  assert.equal(connect.url, undefined);
+  const paste = interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, callback: 'paste', redirect_uri: 'https://auth.example.org/code' } } } } });
+  assert.ok(paste.ok, 'a pasted code comes back to the provider\'s own page');
+  assert.ok(!interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, token_url: 'http://127.0.0.1:8080/token' } } } } }).ok, 'http to this host outside development is refused');
+  assert.ok(interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, token_url: 'http://127.0.0.1:8080/token' } } } } }, true).ok, 'and allowed in development, for a test provider');
+  const local = (redirect_uri: string) => interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, redirect_uri } } } } }).ok;
+  assert.ok(local('http://localhost:8080/pun/sys/ood-agent/api/connect/xdmod/callback'), 'a portal at http://localhost, such as the try-it image, may be the callback');
+  assert.ok(!local('http://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback'), 'but no other plain http one');
 });

@@ -77,7 +77,7 @@ async function site(): Promise<Site> {
         command: XDMOD,
         args: ['serve', '--config', CONFIG, '--insecure'],
         display: 'XDMoD',
-        connect: { kind: 'xdmod', check_args: ['check-token', '--config', CONFIG, '--insecure'], url: 'https://localhost:9007' },
+        connect: { kind: 'token', check_args: ['check-token', '--config', CONFIG, '--insecure'], url: 'https://localhost:9007' },
       },
     },
   }, true); // development: a fake model on a high loopback port
@@ -186,7 +186,7 @@ test('after connecting, a new run offers find_my_job and runs it as a read, and 
   const s = await site();
   try {
     const token = await mintToken();
-    s.connections.set('xdmod', token);
+    s.connections.set('xdmod', token, true);
     s.model.push(
       { toolCalls: [{ name: 'xdmod__find_my_job', arguments: JSON.stringify({ cluster: 'robertson', job_id: '999999999' }), id: 'call_1' }] },
       { toolCalls: [{ name: OOD_API_READ, arguments: oodApiRead(s), id: 'call_2' }] },

@@ -22,6 +22,10 @@ servers:
 
 **Environment.** ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
 
+**Notes for the model.** A server's `prompt` is told to the model, after the line naming the server's tools, in runs that offer that server, as notes from the site's settings. Use it for how to use the tools, such as "search before answering a how-to question, and cite the page you used". It comes before the site's policies from `agents.d`, which stay the only instructions the model is told to follow as policy. Each server's prompt is at most 8 KB and all of them together at most 16 KB, since every run carries them.
+
+**Each server runs as the user.** Every server is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api.
+
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
 **What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
@@ -57,3 +61,62 @@ The token is kept only in the memory of the user's per-user server. It is never 
 Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`; see [SECURITY.md](../SECURITY.md#before-turning-it-on). A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
 XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. The page tells users to treat the token like a password, since anyone who has it can use XDMoD as them. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
+
+## Connect for other servers
+
+Any server can have `connect`, and each one gets its own Connect button and its own token. A token connected for one server is never given to another. The page addresses each server's connection at `api/connect/<name>`. A page from the first release, still open in a browser, can connect only while the site has a single server with `connect`.
+
+Settings for a server that takes a token from its environment, as most MCP servers do, look like this:
+
+```yaml
+servers:
+  docs:
+    command: /opt/docs-mcp/bin/serve
+    display: Research Computing docs
+    connect:
+      sign_in: token
+      url: https://docs.example.edu/account/tokens
+      pass_as: {env: DOCS_API_KEY}
+      check: [whoami]
+      expect_user: false
+```
+
+`pass_as` says how the server gets the token. `fd`, the default, writes it to descriptor 3 and adds `--token-fd 3` to the server's arguments, as xdmod-mcp expects. `{env: NAME}` puts it in that one variable, which can't be one the server always gets or one its `env` passes through. Descriptor 3 is the safer of the two, since a variable is in the server's environment for as long as it runs and is passed on to anything it starts, so prefer it when the server takes it. A token is never put in a server's arguments, which any user on the host can see. A server that prints its token, such as in an error about a refused key, has it replaced with `[token]` in its answers and in its standard error before they reach the model, the conversation or the log.
+
+`check`, when set, runs the server's command with those arguments, and the token reaches it the same way as it reaches the server, so with `fd` the check also gets `--token-fd 3` after them. With `expect_user`, the default, `--expect-user` and the user's name come after the arguments too; set it to `false` for a check that doesn't take that flag, as in the example, where the check can only say the token works. The check exits 0 when the token works and is that user's, 3 when it works but is someone else's (its last line of output is the warning shown to the user), and anything else when it does not work (its last line is the reason shown). A server that cannot run without a token, as many that take one from the environment can't, gets `required: true`: it is not started until the user connects, and the model tells a user who asks something only it could answer to use Connect. Without `required`, a server is started without a token, as xdmod-mcp is for XDMoD's public views, and one that fails to start is named to the model as unavailable. Without `check`, a pasted token is kept unchecked: the page says it could not be checked, and a wrong token shows up only when the service refuses it during an answer. `connect.note` adds a sentence to the dialog, such as a service's limit on tokens per account.
+
+The first release's form, `kind: xdmod` with `check_args`, still works, with a check that reads the token on standard input.
+
+## Sign in with a provider
+
+A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with Globus in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it.
+
+```yaml
+servers:
+  globus:
+    command: /opt/globus-mcp/bin/serve
+    display: Globus
+    connect:
+      sign_in: oauth
+      oauth:
+        authorize_url: https://auth.globus.org/v2/oauth2/authorize
+        token_url: https://auth.globus.org/v2/oauth2/token
+        revoke_url: https://auth.globus.org/v2/oauth2/token/revoke
+        client_id: 0123abcd-…
+        scopes: [openid, email, urn:globus:auth:scope:transfer.api.globus.org:all]
+        callback: portal
+        redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/globus/callback
+        token: transfer.api.globus.org
+      pass_as: {env: GLOBUS_TRANSFER_TOKEN}
+      required: true
+```
+
+Register the assistant with the provider as a public client, one that has no secret, with `redirect_uri` as its only redirect address, exactly as it is here; a site that uses both callbacks registers a client for each. The sign-in uses PKCE, so a code is useless without the verifier of the sign-in that asked for it. With `callback: portal` the provider sends the browser back to the assistant's own callback, whose path must end with `/api/connect/<name>/callback`, and the dialog notices on its own once the user has signed in. With `callback: paste` the provider shows the user a code to paste into the dialog instead, which suits a provider that will not send the browser back to the portal's address; Globus's page for this is `https://auth.globus.org/v2/web/auth-code`. The dialog tells the user to paste the code only there.
+
+The page says who the provider says signed in, from the `id_token` when `openid` is among the scopes. That name is shown to the user and never compared with the Unix user, since a provider's accounts need not match the cluster's; the service the server reaches decides what the token may do. `issuer`, when set, refuses a sign-in that comes back naming another provider, and, with `callback: portal`, one that comes back without naming its provider, so set it only for a provider that sends `iss`, as Keycloak does.
+
+`token` picks, for a provider that gives one token per service, the one the server gets; unset, it gets the main one. Only that token is kept. An access token lasts as long as the provider says. Once it has ended and cannot be renewed, the page offers Sign in again, the model is told the server is not connected, and a `required` server is not started; to sign in as someone else before then, the user disconnects first. With `refresh: true` the assistant also keeps the refresh token, asked for with `access_type=offline` as Globus and Google expect, and renews the access token before it starts a server, so a sign-in lasts until the per-user server stops or the provider ends it. An OIDC provider that hands out refresh tokens only for the `offline_access` scope gets it from `scopes`, which may list it only with `refresh: true`. Keycloak gives a refresh token without it, one that lasts as long as the user's Keycloak session; with it, an offline session that lasts for weeks by default. A refresh token is a longer-lived credential than an access token, so a site turns this on only when its users would otherwise sign in too often. Without it, a refresh token the provider sends anyway is dropped but not revoked, since revoking Keycloak's ends the access token beside it. Keycloak's access tokens last five minutes by default, so a Keycloak site either sets `refresh: true` or gives the client a longer access token lifespan in its realm. When tokens last less than an answer can take, `turn_seconds` plus a minute, every server start renews them, and the log says so. A renewal that fails because the provider cannot be reached is tried again a minute later; meanwhile a token that has ended is not given.
+
+The provider sends the browser back to the callback from its own site, so the portal's sign-in cookie must come with a top-level visit from another site. A cookie with `SameSite=Lax`, `None`, or no `SameSite` at all works; a portal whose session cookie is `SameSite=Strict` sends the callback to its own login instead, and that site uses `callback: paste`. Like Open OnDemand itself, the callback trusts every page served from the portal's address, including interactive apps under `/rnode/` and `/node/`; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
+
+Everything from a sign-in is kept the way a pasted token is: only in the per-user server's memory, given to its own server alone, and gone when the per-user server stops. With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the per-user server when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire.

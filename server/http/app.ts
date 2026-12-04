@@ -9,8 +9,9 @@ import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
 import { Refusal, readRunInput, regenerateRefusal, type Runner, type StartServer } from '../agent/run.js';
-import { checkToken, type Connections } from '../connect.js';
-import { PROFILE_NAME, type Settings, type ToolServer } from '../settings.js';
+import { checkToken, connectedFor, type Connections, type Credential } from '../connect.js';
+import { SignIns, SignInError, exchange, giveBack, revoke, type Attempt } from '../oauth.js';
+import { PROFILE_NAME, type OAuth, type Settings, type ToolServer } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
 import { LockTimeout } from '../store/locks.js';
 import type { ToolChild } from '../tools/child.js';
@@ -73,7 +74,7 @@ export interface AppOptions {
   publicDir: string;
   state: AppState;
   heartbeatMs?: number;
-  /** The Unix user an XDMoD token must belong to; the process's own by default. */
+  /** The Unix user a connected token must belong to; the process's own by default. */
   username?: string;
 }
 
@@ -182,21 +183,42 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-/** The one server the site gave a `connect` section, if any. */
-function connectServer(settings: Settings): (ToolServer & { connect: NonNullable<ToolServer['connect']> }) | undefined {
-  return Object.values(settings.servers).find((s): s is ToolServer & { connect: NonNullable<ToolServer['connect']> } => s.connect !== undefined);
+type Connectable = ToolServer & { connect: NonNullable<ToolServer['connect']> };
+
+/** The servers the site gave a `connect` section, by name. */
+function connectServers(settings: Settings): [string, Connectable][] {
+  return Object.entries(settings.servers).filter((entry): entry is [string, Connectable] => entry[1].connect !== undefined);
+}
+
+/**
+ * The one connectable server the first release's page knew, which it
+ * addressed as connect/xdmod whatever the server was called: only when the
+ * site has exactly one, and the profile in use keeps it.
+ */
+function legacyServer(site: Settings, settings: Settings): [string, Connectable] | undefined {
+  const all = connectServers(site);
+  if (all.length !== 1 || all[0]![1].connect.sign_in !== 'token') return undefined;
+  return connectServers(settings).find(([name]) => name === all[0]![0]);
+}
+
+/** The server a connect path names, from the settings the profile in use leaves. */
+function connectServer(site: Settings, settings: Settings, name: string): [string, Connectable] | undefined {
+  const named = connectServers(settings).find(([server]) => server === name);
+  if (named) return named;
+  if (name !== 'xdmod' || Object.hasOwn(site.servers, 'xdmod')) return undefined;
+  return legacyServer(site, settings);
 }
 
 /** A connect body's token, trimmed, or the reason it is refused. The reason never quotes the token. */
-function readToken(body: unknown): { token: string; acceptWarning: boolean } | { error: string } {
+function readToken(body: unknown, display: string): { token: string; acceptWarning: boolean } | { error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'the body must be an object' };
   const { token, accept_warning: acceptWarning } = body as { token?: unknown; accept_warning?: unknown };
   if (typeof token !== 'string') return { error: 'token must be text' };
   if (acceptWarning !== undefined && typeof acceptWarning !== 'boolean') return { error: 'accept_warning must be true or false' };
   const trimmed = token.trim();
-  if (trimmed === '') return { error: 'Paste your XDMoD API token.' };
-  if (Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES) return { error: `That is longer than an XDMoD API token, which is at most ${MAX_TOKEN_BYTES} characters.` };
-  if (/[^\x21-\x7e]/.test(trimmed)) return { error: 'That is not an XDMoD API token: a token has no spaces or special characters.' };
+  if (trimmed === '') return { error: `Paste your ${display} token.` };
+  if (Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES) return { error: `That is longer than a token can be here, which is at most ${MAX_TOKEN_BYTES} characters.` };
+  if (/[^\x21-\x7e]/.test(trimmed)) return { error: `That is not a ${display} token: a token has no spaces or special characters.` };
   return { token: trimmed, acceptWarning: acceptWarning === true };
 }
 
@@ -263,7 +285,8 @@ export function createApp(options: AppOptions): RequestListener & {
     }
     const { settings } = profiled(state, req);
     const ui = settings.ui;
-    const connecting = connectServer(settings);
+    const connecting = connectServers(settings);
+    const legacy = legacyServer(state.settings, settings);
     return {
       enabled: true,
       name: ui.name,
@@ -274,7 +297,19 @@ export function createApp(options: AppOptions): RequestListener & {
       ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
       ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
-      ...(connecting ? { connect: { display: connecting.display, url: connecting.connect.url, connected: state.connections.connected(connecting.connect.kind) } } : {}),
+      connects: connecting.map(([name, server]) => ({
+        name,
+        display: server.display,
+        ...(server.connect.url ? { url: server.connect.url } : {}),
+        sign_in: server.connect.sign_in,
+        ...(server.connect.oauth ? { callback: server.connect.oauth.callback } : {}),
+        ...(server.connect.note ? { note: server.connect.note } : {}),
+        connected: isConnected(state.connections, name, server),
+        verified: state.connections.verified(name),
+        ...(state.connections.account(name) ? { account: state.connections.account(name) } : {}),
+      })),
+      // The first release's page reads this one, and sends to connect/xdmod; kept for a release.
+      ...(legacy ? { connect: { display: legacy[1].display, url: legacy[1].connect.url, connected: state.connections.connected(legacy[0]) } } : {}),
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
   };
@@ -357,47 +392,227 @@ export function createApp(options: AppOptions): RequestListener & {
     }
   };
 
-  // The user's XDMoD token: checked, then held only in Connections. No answer
+  // A user's token for a server: checked, then held only in Connections. No answer
   // and no log line carries it, only whether one is connected.
-  const connect = async (state: Extract<AppState, { enabled: true }>, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const connect = async (state: Extract<AppState, { enabled: true }>, name: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const { settings } = profiled(state, req);
-    const server = connectServer(settings);
-    if (!server) throw new HttpError(404, 'Not Found');
-    const kind = server.connect.kind;
+    const found = connectServer(state.settings, settings, name);
+    if (!found) throw new HttpError(404, 'Not Found');
+    const [kind, server] = found;
+    const oauth = server.connect.oauth;
     if (method === 'GET') {
-      return send(res, 200, { available: true, connected: state.connections.connected(kind), url: server.connect.url, display: server.display });
+      return send(res, 200, {
+        available: true,
+        connected: isConnected(state.connections, kind, server),
+        verified: state.connections.verified(kind),
+        ...(server.connect.url ? { url: server.connect.url } : {}),
+        display: server.display,
+        sign_in: server.connect.sign_in,
+        ...(state.connections.account(kind) ? { account: state.connections.account(kind) } : {}),
+        // Pending until the sign-in ends either way, also while its code is traded.
+        ...(oauth ? { pending: signIns.pending(kind) || (finishing.get(kind) ?? 0) > 0 } : {}),
+      });
     }
     if (method === 'DELETE') {
+      const held = state.connections.credential(kind);
+      signIns.drop(kind);
       state.connections.clear(kind);
+      if (oauth && held) revoke(oauth, held);
       return send(res, 204);
     }
     if (method !== 'PUT') throw new HttpError(405, 'method not allowed');
-    const input = readToken(await readJson(req));
+    if (oauth) {
+      // The code the provider showed, pasted, with the state of the sign-in it answers.
+      if (oauth.callback !== 'paste') throw new HttpError(405, 'this server signs in by coming back to the portal');
+      const body = await readJson(req);
+      const pasted = typeof (body as { code?: unknown })?.code === 'string' ? (body as { code: string }).code.trim() : '';
+      // The provider's whole address, or code=…, pasted by mistake: the code is in it.
+      const code = /(?:^|[?&#])code=([^&#\s]+)/.exec(pasted)?.[1] ?? pasted;
+      const signInState = typeof (body as { state?: unknown })?.state === 'string' ? (body as { state: string }).state : '';
+      // 422, unlike the refusals below, leaves the sign-in under way, so the user can paste again.
+      if (code === '' || code.length > 2048 || /[^\x21-\x7e]/.test(code)) return send(res, 422, { error: `Paste the code ${server.display} showed, as it shows it.` });
+      const attempt = signIns.take(signInState, kind);
+      if (!attempt) return send(res, 400, { error: `That sign-in has expired or was replaced. Start again with Sign in with ${server.display}.` });
+      return finishSignIn(state, kind, server, oauth, attempt, code, undefined, (status, out) => send(res, status, out));
+    }
+    const input = readToken(await readJson(req), server.display);
     if ('error' in input) return send(res, 400, { error: input.error });
     // A disconnect, or another token, while this one is checked wins over it.
     const generation = state.connections.generation(kind);
+    // Without a check the token is kept as it is, and said to be unchecked.
+    if (!server.connect.check) {
+      if (!state.connections.setIf(kind, input.token, generation, false)) return send(res, 409, superseded(server, kind));
+      return send(res, 200, { connected: true, verified: false });
+    }
     const result = await checkToken(server, input.token, options.username ?? userInfo().username, settings.limits.read_seconds * 1000);
     if (result.status !== 'ok') process.stderr.write(`ood-agent: ${kind} token check ${result.status}: ${result.message}\n`);
     if (result.status === 'error') return send(res, 400, { error: result.message });
     if (result.status === 'warning' && !input.acceptWarning) return send(res, 409, { warning: result.message });
-    if (!state.connections.setIf(kind, input.token, generation)) {
-      return send(res, 409, {
-        error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
-        connected: state.connections.connected(kind),
-      });
-    }
-    return send(res, 200, { connected: true });
+    // A token the check said is someone else's, connected anyway, is not verified.
+    const verified = result.status === 'ok';
+    if (!state.connections.setIf(kind, input.token, generation, verified)) return send(res, 409, superseded(server, kind));
+    return send(res, 200, { connected: true, verified });
   };
+
+  const isConnected = (connections: Connections, kind: string, server: ToolServer): boolean => connectedFor(server, connections, kind);
+
+  /** What a sign-in overtaken by another window's connect or disconnect answers. */
+  const signInSuperseded = (server: ToolServer, kind: string) => ({
+    ...superseded(server, kind),
+    error: `${server.display} was connected or disconnected in another window during this sign-in, so it was not used.`,
+  });
+
+  /** Sign-ins under way, in this per-user server's memory only. */
+  const signIns = new SignIns();
+  /** How many sign-ins per server are trading their code now. */
+  const finishing = new Map<string, number>();
+
+  /**
+   * Trades a sign-in's code for tokens and keeps them, unless the connection
+   * changed meanwhile, such as by a disconnect, in which case they go back.
+   */
+  const finishSignIn = async (
+    state: Extract<AppState, { enabled: true }>, kind: string, server: ToolServer, oauth: OAuth, attempt: Attempt, code: string, iss: string | undefined,
+    answer: (status: number, body: Record<string, unknown>) => void,
+  ): Promise<void> => {
+    let credential: Credential;
+    finishing.set(kind, (finishing.get(kind) ?? 0) + 1);
+    try {
+      credential = await exchange(oauth, attempt, code, iss);
+    } catch (error) {
+      const message = error instanceof SignInError ? error.message : 'the sign-in could not be finished';
+      process.stderr.write(`ood-agent: ${kind} sign-in failed: ${message}\n`);
+      return answer(400, { error: `${server.display}: ${message}. Start again with Sign in with ${server.display}.` });
+    } finally {
+      const left = (finishing.get(kind) ?? 1) - 1;
+      if (left > 0) finishing.set(kind, left);
+      else finishing.delete(kind);
+    }
+    // Against the connection as it was when this sign-in began, so one that
+    // another window connected or disconnected meanwhile is not overwritten.
+    // The loser's tokens are nobody's, so they go back, as giveBack allows for
+    // a provider whose sign-ins share a session. So does an ended sign-in this
+    // one replaces.
+    const previous = state.connections.credential(kind);
+    if (!state.connections.setCredentialIf(kind, credential, attempt.generation)) {
+      void giveBack(oauth, credential);
+      return answer(409, signInSuperseded(server, kind));
+    }
+    if (previous) void giveBack(oauth, previous);
+    return answer(200, { connected: true, verified: false, ...(credential.account ? { account: credential.account } : {}) });
+  };
+
+  const start = (state: Extract<AppState, { enabled: true }>, name: string, req: IncomingMessage, res: ServerResponse): void => {
+    const { settings, profile } = profiled(state, req);
+    const found = connectServer(state.settings, settings, name);
+    const oauth = found?.[1].connect.oauth;
+    if (!found || !oauth) throw new HttpError(404, 'Not Found');
+    const [kind, server] = found;
+    if (isConnected(state.connections, kind, server)) return send(res, 409, { error: `${server.display} is already connected. Disconnect it first to sign in again.` });
+    return send(res, 200, { url: signIns.start(kind, profile, oauth, Date.now(), state.connections.generation(kind)), callback: oauth.callback }, { 'cache-control': 'no-store' });
+  };
+
+  /** How a sign-in that came back to the portal ended, as the page after it says. */
+  type Outcome = 'connected' | 'expired' | 'refused' | 'failed' | 'superseded' | 'unavailable' | 'nothing';
+  const OUTCOMES: Outcome[] = ['connected', 'expired', 'refused', 'failed', 'superseded', 'unavailable', 'nothing'];
+
+  /** A small page of plain text, which nothing else may frame, cache or refer from. */
+  const textPage = (res: ServerResponse, status: number, text: string): void => {
+    const escaped = text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+    res.writeHead(status, {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(`<!doctype html><meta charset="utf-8"><title>Assistant</title><p>${escaped}</p><p><a href="${base}/">Back to the assistant</a></p>`);
+  };
+
+  /** Only a top-level visit, as a browser makes coming back from a provider. */
+  const isVisit = (req: IncomingMessage): boolean => {
+    const mode = req.headers['sec-fetch-mode'];
+    const dest = req.headers['sec-fetch-dest'];
+    return (req.method ?? 'GET') === 'GET' && (mode === undefined || mode === 'navigate') && (dest === undefined || dest === 'document');
+  };
+
+  /**
+   * Where the provider sends the browser back. It is a top-level visit from
+   * another site, so it is one of the two routes checkSite does not guard: it
+   * does nothing but finish a sign-in under way whose state it brings, and the
+   * code is useless without that sign-in's verifier. The profile is the
+   * sign-in's, since the visit carries none. Every answer is a redirect to the
+   * page that says how it went, so the address that holds the code never
+   * becomes a page or a back-button entry.
+   */
+  const callback = async (name: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!isVisit(req)) return textPage(res, 403, 'This page is only for coming back from signing in.');
+    const done = (outcome: Outcome): void => {
+      res.writeHead(303, { location: `${base}/api/connect/${name}/signed-in?result=${outcome}`, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+      res.end();
+    };
+    const state = options.state;
+    if (!state.enabled) return done('unavailable');
+    const query = new URL(req.url ?? '', 'http://x').searchParams;
+    const attempt = signIns.take(query.get('state') ?? '', name);
+    if (!attempt) return done('expired');
+    const { settings } = state.profiled ? state.profiled(attempt.profile) : { settings: state.settings };
+    const found = connectServer(state.settings, settings, name);
+    const oauth = found?.[1].connect.oauth;
+    if (!found || !oauth || oauth.callback !== 'portal') return done('nothing');
+    if (query.get('error')) {
+      process.stderr.write(`ood-agent: ${name} sign-in refused at the provider: ${(query.get('error') ?? '').replace(/[^\w.-]/g, '').slice(0, 64)}\n`);
+      return done('refused');
+    }
+    const code = query.get('code') ?? '';
+    if (code === '' || code.length > 2048) return done('failed');
+    await finishSignIn(state, found[0], found[1], oauth, attempt, code, query.get('iss') ?? undefined, (status) =>
+      done(status === 200 ? 'connected' : status === 409 ? 'superseded' : 'failed'),
+    );
+  };
+
+  /** The page after a sign-in came back: fixed words for how it went, and the account when connected. */
+  const signedIn = (name: string, req: IncomingMessage, res: ServerResponse): void => {
+    if (!isVisit(req)) return textPage(res, 403, 'This page is only for coming back from signing in.');
+    const state = options.state;
+    const server = state.enabled ? state.settings.servers[name] : undefined;
+    const display = server?.display ?? 'The service';
+    const result = new URL(req.url ?? '', 'http://x').searchParams.get('result') as Outcome | null;
+    let outcome: Outcome = result && OUTCOMES.includes(result) ? result : 'failed';
+    // The address alone is anyone's to write, so success is said only when it is so.
+    if (outcome === 'connected' && !(state.enabled && server && isConnected(state.connections, name, server))) outcome = 'failed';
+    const account = state.enabled && outcome === 'connected' ? state.connections.account(name) : undefined;
+    const again = 'Go back to the assistant and start again.';
+    const text: Record<Outcome, string> = {
+      connected: `${display} is connected${account ? ` as ${account}` : ''}. You can close this tab and go back to the assistant.`,
+      expired: `This sign-in has expired, was replaced, or was already used. ${again}`,
+      refused: `${display} did not sign you in. ${again}`,
+      failed: `The sign-in to ${display} could not be finished. ${again}`,
+      superseded: `${display} was connected or disconnected in another window during this sign-in, so it was not used.`,
+      unavailable: 'The assistant is not available at this site.',
+      nothing: 'There is nothing to sign in to here.',
+    };
+    return textPage(res, outcome === 'connected' ? 200 : 400, text[outcome]);
+  };
+
+  const superseded = (server: ToolServer, kind: string) => ({
+    error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
+    connected: options.state.enabled ? isConnected(options.state.connections, kind, server) : false,
+    verified: options.state.enabled ? options.state.connections.verified(kind) : false,
+  });
 
   const api = async (path: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
+    const callbackOf = /^connect\/([a-z][a-z0-9]{0,15})\/(callback|signed-in)$/.exec(path);
+    if (callbackOf) return callbackOf[2] === 'callback' ? callback(callbackOf[1]!, req, res) : signedIn(callbackOf[1]!, req, res);
     checkSite(req, method !== 'GET' && method !== 'HEAD');
     if (path === 'config' && method === 'GET') return send(res, 200, await config(req));
 
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
     const parts = path.split('/');
-    if (path === 'connect/xdmod') return connect(state, method, req, res);
+    if (parts[0] === 'connect' && parts.length === 2 && parts[1] !== '') return connect(state, parts[1]!, method, req, res);
+    if (parts[0] === 'connect' && parts.length === 3 && parts[2] === 'start' && method === 'POST') return start(state, parts[1]!, req, res);
     if (parts[0] !== 'threads') throw new HttpError(404, 'Not Found');
 
     if (parts.length === 1) {
