@@ -126,13 +126,13 @@ async function open(browser: Browser, url: string, options: Parameters<Browser['
   });
   page.on('request', (request) => {
     if (request.method() !== 'GET') state.posts.push({ url: request.url(), body: request.postData() });
-    if (request.method() === 'POST' && /\/runs$/.test(request.url())) runRequests++;
+    if (request.method() === 'POST' && request.url().endsWith('/runs')) runRequests++;
   });
   await page.goto(url);
   return { context, page, state };
 }
 
-const runPosts = (state: Tracked) => state.posts.filter((p) => /\/runs$/.test(p.url)).map((p) => JSON.parse(p.body ?? '{}') as { resume?: Array<{ status: string; payload?: { approve: boolean } }>; messages: unknown[] });
+const runPosts = (state: Tracked) => state.posts.filter((p) => p.url.endsWith('/runs')).map((p) => JSON.parse(p.body ?? '{}') as { resume?: Array<{ status: string; payload?: { approve: boolean } }>; messages: unknown[] });
 
 /** The harness's settings with an XDMoD server to connect, whose check is the fake check. */
 function withXdmod(h: Harness): Settings {
@@ -982,7 +982,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const dialog = page.locator('dialog.connect');
     const field = dialog.locator('input');
     const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
-    const puts = () => state.posts.filter((p) => /\/api\/connect\/xdmod$/.test(p.url));
+    const puts = () => state.posts.filter((p) => p.url.endsWith('/api/connect/xdmod'));
     check('connect: the bar offers Connect XDMoD when a server to connect is configured', (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
     await opener.click();
     const text = (await dialog.textContent()) ?? '';
@@ -1064,7 +1064,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await dialog.locator('button[type="submit"]').click();
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
-    const late = page.waitForResponse((r) => /\/api\/connect\/xdmod$/.test(r.url()) && r.request().method() === 'PUT');
+    const late = page.waitForResponse((r) => r.url().endsWith('/api/connect/xdmod') && r.request().method() === 'PUT');
     release();
     check('connect: the held check answered with its warning', (await late).status() === 409);
     await page.unroute('**/api/connect/xdmod');
@@ -1609,7 +1609,7 @@ async function answerShown(page: Page, text: string): Promise<string> {
 
 /** How many times the page fetched the chart module, which carries Plot and d3. */
 const chartModuleLoads = (page: Page): Promise<number> =>
-  page.evaluate(() => performance.getEntriesByType('resource').filter((e) => /\/assets\/chart\.js$/.test(new URL(e.name).pathname)).length);
+  page.evaluate(() => performance.getEntriesByType('resource').filter((e) => new URL(e.name).pathname.endsWith('/assets/chart.js')).length);
 const chartDefined = (page: Page): Promise<boolean> => page.evaluate(() => customElements.get('oa-chart') !== undefined);
 
 /** The chart entries in the answers, each with the call that sent its chart and the message it follows. */

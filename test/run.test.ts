@@ -1150,7 +1150,7 @@ test('a chart from an opted-in server is sent as an activity and stored on the t
     assert.equal(activity?.activityType, 'xdmod-chart');
     assert.equal(activity?.messageId, toolCallIds(events)[0], 'keyed by the tool call');
     assert.deepEqual(activity?.content.instance, { name: 'XDMoD', url: ORIGIN });
-    assert.equal((activity?.content.chart.categories as unknown[]).length, 2);
+    assert.equal((activity?.content.chart.categories as unknown[] | undefined)?.length, 2);
     assert.equal(activity?.content.chart.link, `${ORIGIN}/#main_tab_panel:usage_explorer`, 'a link on the instance stays');
     const tool = storedTool(h);
     assert.deepEqual(tool.chart, activity?.content.chart);

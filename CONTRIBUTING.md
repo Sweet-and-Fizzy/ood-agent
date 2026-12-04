@@ -17,6 +17,7 @@ npm run build          # build/server.cjs and the page into public/
 npm test               # unit tests, with a fake model and a fake tool helper
 npm run test:web       # the page in headless Chromium, with axe-core's accessibility checks
 npx tsc --noEmit
+npm run lint           # oxlint, ESLint's correctness rules; CI fails on any warning
 ```
 
 A change to the page should leave every axe check in `npm run test:web` at zero violations, and a new screen or dialog gets an axe check of its own.

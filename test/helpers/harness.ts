@@ -84,7 +84,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
   const checkModel = options.checkEndpoint ? await startFakeModel() : undefined;
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
-  const approvals = { injection_check: 'off', ...((settingsOverrides.approvals as Record<string, unknown> | undefined) ?? {}) };
+  const approvals = { injection_check: 'off', ...(settingsOverrides.approvals as Record<string, unknown> | undefined) };
   const servers: Record<string, ServerLogs> = {};
   const serverSettings: Record<string, unknown> = {};
   for (const [name, fake] of Object.entries(options.servers ?? {})) {
