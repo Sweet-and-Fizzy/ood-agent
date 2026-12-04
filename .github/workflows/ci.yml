@@ -19,6 +19,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
+      - run: npm run lint
       - run: npm test
 
   # The run loop against ood-api's real stdio helper.
