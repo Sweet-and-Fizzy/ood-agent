@@ -12,7 +12,7 @@ import './conversations.js';
 import { icon } from './icons.js';
 import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
-import { loadChart, type AgentThread } from './thread.js';
+import { isMac, loadChart, type AgentThread } from './thread.js';
 import { plainText, setToolResults } from './markdown.js';
 import { argText, chartFrom, chartLabels, itemsFrom, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
 
@@ -1458,7 +1458,29 @@ export class AgentChat extends LitElement {
     else this.find<HTMLElement>('.list-toggle')?.focus();
   }
 
+  /** The conversation's questions, oldest first, kept as one array while the items are the same. */
+  private questions(): string[] {
+    if (this.questionsOf !== this.items) {
+      this.questionsOf = this.items;
+      const list = this.items.flatMap((item) => (item.kind === 'user' && item.text.trim() !== '' ? [item.text] : []));
+      // The same array while the questions are the same, so a streaming answer does not redraw the message box.
+      if (list.length !== this.questionList.length || list.some((text, i) => text !== this.questionList[i])) this.questionList = list;
+    }
+    return this.questionList;
+  }
+
+  private questionsOf: Item[] | null = null;
+  private questionList: string[] = [];
+
   private onKeydown(event: KeyboardEvent): void {
+    // Previous and next question, from anywhere in the assistant: Command+Option on a Mac, as in VS Code; elsewhere
+    // Alt+Shift, since Control+Alt with an arrow turns the screen on many PCs and moves through tables in screen readers.
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && event.altKey && !event.ctrlKey && (isMac() ? event.metaKey && !event.shiftKey : event.shiftKey && !event.metaKey)
+        && !event.defaultPrevented && !event.isComposing && !this.find('dialog[open]')) {
+      event.preventDefault();
+      this.thread?.goToQuestion(event.key === 'ArrowUp' ? -1 : 1);
+      return;
+    }
     if (event.key !== 'Escape' || event.defaultPrevented || this.find('dialog[open]')) return;
     const fromComposer = event.composedPath().some((node) => node instanceof Element && node.localName === 'ood-agent-composer');
     if (this.listOpen && this.narrow) void this.toggleList(false);
@@ -1542,9 +1564,13 @@ export class AgentChat extends LitElement {
               @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
-              @oa-to-end=${() => this.composer?.focusInput({ preventScroll: true })}></ood-agent-thread>
+              @oa-to-end=${() => this.composer?.focusInput({ preventScroll: true })}
+              @oa-ask-again=${(event: CustomEvent<{ text: string }>) => this.composer?.recall(event.detail.text)}
+              @oa-announce=${(event: CustomEvent<{ text: string }>) => this.announce(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
               <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''} .config=${this.config}
+                .history=${this.questions()}
+                @oa-announce=${(event: CustomEvent<{ text: string }>) => this.announce(event.detail.text)}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
     // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.

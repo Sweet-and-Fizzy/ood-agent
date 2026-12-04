@@ -1,5 +1,11 @@
-// The message box. Emits oa-send { text } and oa-stop. It stays open while
-// approvals wait; only a running answer holds it.
+// The message box. Emits oa-send { text }, oa-stop and oa-announce { text }. It
+// stays open while approvals wait; only a running answer holds it.
+//
+// Up in the empty box brings back the conversation's last question, and
+// again the one before, as a shell or Slack does; Down goes the other way,
+// back to the empty box. Only while the question brought back is unchanged
+// and the caret is on its first line (for Up) or last (for Down), so editing
+// a message keeps the arrows for moving in it.
 import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { icon } from './icons.js';
 import type { Config } from './api.js';
@@ -11,6 +17,7 @@ export class AgentComposer extends LitElement {
     waiting: { attribute: false },
     notice: { attribute: false },
     config: { attribute: false },
+    history: { attribute: false },
   };
 
   declare busy: boolean;
@@ -18,7 +25,11 @@ export class AgentComposer extends LitElement {
   declare notice: string;
   /** The site's disclaimer and links, from its settings. */
   declare config: Pick<Config, 'disclaimer' | 'supportUrl' | 'privacyUrl'> | null;
+  /** The conversation's questions, oldest first, for Up and Down to bring back. */
+  declare history: string[];
   private refocus = false;
+  /** Which question Up or Down brought back, while it is unchanged in the box. */
+  private recalled: number | null = null;
 
   constructor() {
     super();
@@ -26,6 +37,7 @@ export class AgentComposer extends LitElement {
     this.waiting = false;
     this.notice = '';
     this.config = null;
+    this.history = [];
   }
 
   override createRenderRoot(): HTMLElement {
@@ -58,9 +70,27 @@ export class AgentComposer extends LitElement {
     input.style.height = `${input.scrollHeight}px`;
   }
 
+  /**
+   * Puts text in the box to change and send again, with the caret at its
+   * end. It replaces what was there as typing would, so Undo brings a draft
+   * back.
+   */
+  recall(text: string): void {
+    const input = this.input;
+    if (!input) return;
+    this.recalled = null;
+    input.focus();
+    input.select();
+    // insertText keeps the change on the box's undo stack; where it is not supported, the value is set.
+    if (!document.execCommand('insertText', false, text) || input.value !== text) this.setValue(text);
+    else this.grow();
+    input.setSelectionRange(text.length, text.length);
+  }
+
   private send(): void {
     const text = this.value.trim();
     if (text === '' || this.busy) return;
+    this.recalled = null;
     this.setValue('');
     this.dispatchEvent(new CustomEvent('oa-send', { detail: { text }, bubbles: true }));
   }
@@ -71,7 +101,57 @@ export class AgentComposer extends LitElement {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       this.send();
+      return;
     }
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.isComposing && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (this.step(event.key === 'ArrowUp' ? -1 : 1)) event.preventDefault();
+    }
+  }
+
+  /** Moves through the history for Up or Down; says whether it did, so the key does nothing else. */
+  private step(direction: -1 | 1): boolean {
+    const input = this.input;
+    const history = this.history;
+    if (!input || history.length === 0) return false;
+    const value = input.value;
+    const browsing = this.recalled !== null && value === history[this.recalled];
+    if (!browsing) {
+      this.recalled = null;
+      // Only an empty box starts it, and only with Up.
+      if (value !== '' || direction > 0) return false;
+      return this.show(history.length - 1);
+    }
+    // Within a question of several lines, the arrows move the caret until it reaches the first or last.
+    const caret = input.selectionStart ?? 0;
+    if (direction < 0 && value.lastIndexOf('\n', caret - 1) !== -1) return false;
+    if (direction > 0 && value.indexOf('\n', input.selectionEnd ?? caret) !== -1) return false;
+    const next = this.recalled! + direction;
+    if (next < 0) {
+      this.say(t('question_first'));
+      return true;
+    }
+    if (next >= history.length) {
+      this.recalled = null;
+      this.setValue('');
+      this.say(t('recall_cleared'));
+      return true;
+    }
+    return this.show(next);
+  }
+
+  private show(index: number): boolean {
+    const text = this.history[index]!;
+    this.recalled = index;
+    this.setValue(text);
+    this.input?.setSelectionRange(text.length, text.length);
+    // A screen reader does not read a value set by the page, so the question is said.
+    const flat = text.trim().replace(/\s+/g, ' ');
+    this.say(t('recalled', { n: index + 1, total: this.history.length, text: flat.length > 80 ? `${flat.slice(0, 80)}…` : flat }));
+    return true;
+  }
+
+  private say(text: string): void {
+    this.dispatchEvent(new CustomEvent('oa-announce', { detail: { text }, bubbles: true }));
   }
 
   // Send and Stop take turns. If the one that is leaving has focus, the
@@ -96,7 +176,7 @@ export class AgentComposer extends LitElement {
   }
 
   override render() {
-    const hint = this.busy ? t('input_running') : this.waiting ? t('input_waiting') : t('input_hint');
+    const hint = this.busy ? t('input_running') : this.waiting ? t('input_waiting') : t(this.history.length > 0 ? 'input_hint_recall' : 'input_hint');
     return html`
       <form class="composer" @submit=${(event: Event) => { event.preventDefault(); this.send(); }}>
         <div class="composer-box">

@@ -3,6 +3,7 @@
 //
 //   oa-starter { text }    oa-decide { interrupt, approve }    oa-copy { item }
 //   oa-pane { PaneItem }    oa-rate { item, rating }    oa-retry    oa-to-end
+//   oa-ask-again { text }   oa-announce { text }
 //
 // It also places the view, as the ACCESS full-screen client does. A question
 // just sent scrolls to the top of the view and stays there while its answer
@@ -53,6 +54,11 @@ type Anchor = ({ kind: 'question'; before: number } | { kind: 'card'; id: string
   /** The view has reached it once, so later corrections are instant. */
   arrived: boolean;
 };
+
+/** Whether the shortcuts use Command, as on a Mac, rather than Control. */
+export function isMac(): boolean {
+  return /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+}
 
 function scrollBehavior(): ScrollBehavior {
   return window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
@@ -117,6 +123,7 @@ export class AgentThread extends LitElement {
     scheme: { attribute: false },
     widget: { attribute: false },
     atEnd: { state: true },
+    scrolls: { state: true },
   };
 
   /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
@@ -158,6 +165,8 @@ export class AgentThread extends LitElement {
   declare widget: boolean;
   /** The view is at the end, so Scroll to bottom is not offered. */
   declare atEnd: boolean;
+  /** The messages are taller than the view, so moving between questions means something. */
+  declare scrolls: boolean;
   private mode: Mode = 'follow';
   private anchor: Anchor | null = null;
   private anchorBehavior: ScrollBehavior = 'auto';
@@ -203,6 +212,7 @@ export class AgentThread extends LitElement {
     this.scheme = 'light';
     this.widget = false;
     this.atEnd = true;
+    this.scrolls = false;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -218,15 +228,21 @@ export class AgentThread extends LitElement {
       const atEnd = this.measure();
       if (this.draggingScrollbar || Date.now() < this.userScrollUntil) this.mode = atEnd ? 'follow' : 'free';
     }, { passive: true });
-    this.addEventListener('wheel', () => { this.userScrollUntil = Date.now() + 300; }, { passive: true });
+    this.addEventListener('wheel', () => { this.userScrollUntil = Date.now() + 300; this.questionAt = null; }, { passive: true });
     // Long enough to cover the momentum scroll after the finger lifts.
-    this.addEventListener('touchmove', () => { this.userScrollUntil = Date.now() + 1000; }, { passive: true });
+    this.addEventListener('touchmove', () => { this.userScrollUntil = Date.now() + 1000; this.questionAt = null; }, { passive: true });
     this.addEventListener('keydown', (event) => {
-      if (SCROLL_KEYS.has(event.key) && !isTextEntry(event.target)) this.userScrollUntil = Date.now() + 600;
+      if (SCROLL_KEYS.has(event.key) && !isTextEntry(event.target)) {
+        this.userScrollUntil = Date.now() + 600;
+        this.questionAt = null;
+      }
     });
     // Only the scrollbar itself, not a click on a message or a button.
     this.addEventListener('pointerdown', (event) => {
-      if (event.target === this) this.draggingScrollbar = true;
+      if (event.target === this) {
+        this.draggingScrollbar = true;
+        this.questionAt = null;
+      }
     });
     window.addEventListener('pointerup', this.onPointerUp);
     // The reader moving focus (Tab to a button below, a click) makes the
@@ -328,6 +344,7 @@ export class AgentThread extends LitElement {
   anchorQuestion(retry = false): void {
     this.mode = 'anchor';
     this.anchor = { kind: 'question', before: this.questions().length - (retry ? 1 : 0), placed: false, arrived: false };
+    this.questionAt = null;
     this.anchorBehavior = scrollBehavior();
     this.userScrollUntil = 0;
   }
@@ -342,6 +359,7 @@ export class AgentThread extends LitElement {
   }
 
   private scrollToBottom(): void {
+    this.questionAt = null;
     this.mode = 'follow';
     this.scrollTo({ top: this.scrollHeight, behavior: scrollBehavior() });
     // The button goes away at the end, so focus goes to the message box.
@@ -351,7 +369,51 @@ export class AgentThread extends LitElement {
   private measure(): boolean {
     const atEnd = this.scrollHeight - this.scrollTop - this.clientHeight <= AT_END_PX;
     if (atEnd !== this.atEnd) this.atEnd = atEnd;
+    const scrolls = this.scrollHeight - this.clientHeight > AT_END_PX;
+    if (scrolls !== this.scrolls) this.scrolls = scrolls;
     return atEnd;
+  }
+
+  /**
+   * The question Previous or Next last went to, while the view stays where
+   * they put it; the next step goes from it, so presses during a smooth
+   * scroll, or at a question too near the end to reach the top, still each
+   * move one. The reader scrolling, a new question or the way to the end
+   * forget it.
+   */
+  private questionAt: number | null = null;
+
+  /**
+   * Brings the question before or after the current one to the top of the
+   * view, as far as the view can scroll, and says which it is. The view is
+   * then the reader's, as after any scroll of theirs. Returns whether there
+   * was one to go to.
+   */
+  goToQuestion(step: -1 | 1): boolean {
+    const questions = this.questions();
+    const max = this.scrollHeight - this.clientHeight;
+    // Where each would put the view, which cannot scroll past its end.
+    const tops = questions.map((question) => Math.min(Math.max(0, this.topOf(question)), max));
+    let index: number;
+    if (this.questionAt !== null && this.questionAt < questions.length) index = this.questionAt + step;
+    else {
+      const here = this.scrollTop;
+      index = step < 0 ? tops.findLastIndex((top) => top < here - 4) : tops.findIndex((top) => top > here + 4);
+    }
+    const question = questions[index];
+    if (index < 0 || !question) {
+      this.emit('oa-announce', { text: t(step < 0 ? 'question_first' : 'question_last') });
+      return false;
+    }
+    this.questionAt = index;
+    this.anchor = null;
+    this.mode = 'free';
+    this.userScrollUntil = 0;
+    this.scrollTo({ top: tops[index]!, behavior: scrollBehavior() });
+    const text = (question.querySelector('p')?.textContent ?? '').trim().replace(/\s+/g, ' ');
+    const start = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+    this.emit('oa-announce', { text: t('question_at', { n: index + 1, total: questions.length, text: start }) });
+    return true;
   }
 
   private questions(): HTMLElement[] {
@@ -513,10 +575,37 @@ export class AgentThread extends LitElement {
         ${this.error ? html`<div class="error" role="alert">${icon('alert')}<span>${this.error}</span></div>` : nothing}
       </div>
       <div class="spacer" aria-hidden="true"></div>
-      ${this.atEnd || this.items.length === 0 ? nothing : html`
-        <div class="to-end">
-          <button type="button" class="btn icon-btn" aria-label=${t('scroll_to_end')} title=${t('scroll_to_end')} @click=${() => this.scrollToBottom()}>${icon('down')}</button>
-        </div>`}`;
+      ${this.floating()}`;
+  }
+
+  /**
+   * Previous and next question, when there are two to move between and the
+   * view scrolls, and the way to the end when away from it. While Previous
+   * and Next show, the way to the end keeps its place even when it is not
+   * offered, so no button moves under the pointer between presses.
+   */
+  private floating() {
+    const questions = this.items.filter((item) => item.kind === 'user').length;
+    const between = questions >= 2 && this.scrolls;
+    const toEnd = !this.atEnd && this.items.length > 0;
+    if (!between && !toEnd) return nothing;
+    const mac = isMac();
+    const keys = (arrow: string) => t(mac ? 'question_keys_mac' : 'question_keys', { arrow });
+    return html`
+      <div class="to-end">
+        <div class="floating">
+          ${between ? html`
+            <div class="question-nav" role="group" aria-label=${t('question_nav')}>
+              <button type="button" class="btn icon-btn question-prev" aria-label=${t('question_prev')} title=${`${t('question_prev')} (${keys('↑')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowUp' : 'Alt+Shift+ArrowUp'}
+                      @click=${() => this.goToQuestion(-1)}>${icon('up')}</button>
+              <button type="button" class="btn icon-btn question-next" aria-label=${t('question_next')} title=${`${t('question_next')} (${keys('↓')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowDown' : 'Alt+Shift+ArrowDown'}
+                      @click=${() => this.goToQuestion(1)}>${icon('down')}</button>
+            </div>` : nothing}
+          ${toEnd ? html`
+            <button type="button" class="btn icon-btn scroll-end" aria-label=${t('scroll_to_end')} title=${t('scroll_to_end')} @click=${() => this.scrollToBottom()}>${icon('end')}</button>`
+            : html`<span class="scroll-end-slot" aria-hidden="true"></span>`}
+        </div>
+      </div>`;
   }
 
   private welcome() {
@@ -539,6 +628,8 @@ export class AgentThread extends LitElement {
       <article class="msg msg-user" data-mid=${item.id}>
         <h2 class="vh">${t('you')}</h2>
         <p>${item.text}</p>
+        <button type="button" class="btn ghost icon-btn ask-again" aria-label=${t('ask_again')} title=${t('ask_again')}
+                @click=${() => this.emit('oa-ask-again', { text: item.text })}>${icon('edit')}</button>
       </article>`;
   }
 
