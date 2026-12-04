@@ -135,6 +135,7 @@ export class AgentChat extends LitElement {
     connectWarned: { state: true },
     connectBusy: { state: true },
     connectName: { state: true },
+    connectSignIn: { state: true },
     scheme: { state: true },
   };
 
@@ -177,6 +178,8 @@ export class AgentChat extends LitElement {
   declare connectBusy: boolean;
   /** The tool server the Connect dialog is for. */
   declare connectName: string;
+  /** A sign-in started from the dialog: the provider's address, its state, and how it comes back. */
+  declare connectSignIn: { url: string; state: string; callback: 'portal' | 'paste' } | undefined;
   /** The colour scheme in use, which charts draw their series for. */
   declare scheme: 'light' | 'dark';
 
@@ -226,6 +229,7 @@ export class AgentChat extends LitElement {
     this.connectWarned = false;
     this.connectBusy = false;
     this.connectName = '';
+    this.connectSignIn = undefined;
     this.scheme = 'light';
   }
 
@@ -237,14 +241,28 @@ export class AgentChat extends LitElement {
     super.connectedCallback();
     if (!this.widget) this.listShown = readListShown();
     this.schemeQuery.addEventListener('change', this.retheme);
+    window.addEventListener('focus', this.recheckSignIns);
     void this.load();
   }
+
+  // Back from the provider's tab: a sign-in finished there while no dialog
+  // waited shows on the bar without a reload.
+  private readonly recheckSignIns = (): void => {
+    for (const entry of this.config?.connects ?? []) {
+      if (entry.sign_in !== 'oauth' || entry.connected) continue;
+      api.connect.status(entry.name).then((status) => {
+        if (status.connected) this.setConnected(entry.name, true, false, status.account);
+      }, () => {});
+    }
+  };
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     clearTimeout(this.thankTimer);
     this.schemeQuery.removeEventListener('change', this.retheme);
+    window.removeEventListener('focus', this.recheckSignIns);
     this.stopPolling();
+    this.stopWaiting();
     this.run?.controller.abort();
   }
 
@@ -537,9 +555,11 @@ export class AgentChat extends LitElement {
     return this.config?.connects?.find((entry) => entry.name === this.connectName);
   }
 
-  private setConnected(name: string, connected: boolean, verified: boolean): void {
+  private setConnected(name: string, connected: boolean, verified: boolean, account?: string): void {
     const connects = this.config?.connects;
-    if (this.config && connects) this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified } : entry)) };
+    if (this.config && connects) {
+      this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified, account: connected ? account : undefined } : entry)) };
+    }
   }
 
   private async openConnect(name: string): Promise<void> {
@@ -550,9 +570,20 @@ export class AgentChat extends LitElement {
     dialog.showModal();
     // Another tab may have connected or disconnected since the page loaded.
     try {
+      const attempt = this.connectAttempt;
       const status = await api.connect.status(name);
-      if (dialog.open && this.connectName === name && (status.connected !== this.connecting?.connected || (status.verified ?? false) !== (this.connecting?.verified ?? false))) {
-        this.setConnected(name, status.connected, status.verified ?? false);
+      // A sign-in still under way in the provider's tab, from before a close or
+      // a reload: the dialog waits for it, rather than offering a new one that
+      // would replace it.
+      if (attempt === this.connectAttempt && !status.connected && status.pending && this.connecting?.sign_in === 'oauth' && this.connecting.callback === 'portal' && !this.connectSignIn) {
+        this.connectSignIn = { url: '', state: '', callback: 'portal' };
+        this.waitForSignIn(attempt, name);
+        await this.updateComplete;
+        this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
+        return;
+      }
+      if (dialog.open && this.connectName === name && (status.connected !== this.connecting?.connected || (status.verified ?? false) !== (this.connecting?.verified ?? false) || status.account !== this.connecting?.account)) {
+        this.setConnected(name, status.connected, status.verified ?? false, status.account);
         await this.updateComplete;
         this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
       }
@@ -580,11 +611,16 @@ export class AgentChat extends LitElement {
   // goes back to the bar's button.
   private async connectClosed(): Promise<void> {
     this.connectAttempt++;
+    // The provider's tab may still finish the sign-in; the bar learns of it when the dialog opens again.
+    this.connectSignIn = undefined;
+    this.stopWaiting();
     // A check or disconnect still under way answers to an attempt that is
     // over, so the next dialog, perhaps for another server, is not held up.
     this.connectBusy = false;
-    const field = this.find<HTMLInputElement>('.connect-token');
-    if (field) field.value = '';
+    for (const selector of ['.connect-token', '.connect-code']) {
+      const field = this.find<HTMLInputElement>(selector);
+      if (field) field.value = '';
+    }
     this.connectMessage = '';
     this.connectWarned = false;
     await this.updateComplete;
@@ -645,6 +681,126 @@ export class AgentChat extends LitElement {
     }
   }
 
+  // -- signing in at a provider ----------------------------------------------
+
+  /** The timer that asks the server whether the sign-in in the provider's tab has finished. */
+  private waiting: ReturnType<typeof setInterval> | undefined;
+  /** Bumped by every stop, so a check still answering for an earlier wait changes nothing. */
+  private waitSerial = 0;
+
+  private stopWaiting(): void {
+    this.waitSerial++;
+    clearInterval(this.waiting);
+    this.waiting = undefined;
+  }
+
+  // The provider's page is opened by a link the user follows, not by the
+  // page after the start call, which a browser would block as a pop-up.
+  private async startSignIn(): Promise<void> {
+    if (this.connectBusy) return;
+    const attempt = this.connectAttempt;
+    const name = this.connectName;
+    this.connectBusy = true;
+    this.connectMessage = '';
+    this.stopWaiting();
+    try {
+      const started = await api.connect.start(name);
+      if (attempt !== this.connectAttempt) return;
+      this.connectSignIn = { url: started.url, state: new URL(started.url).searchParams.get('state') ?? '', callback: started.callback };
+      if (started.callback === 'portal') this.waitForSignIn(attempt, name);
+    } catch (error) {
+      if (attempt === this.connectAttempt) this.connectMessage = (error as Error).message;
+    } finally {
+      if (attempt === this.connectAttempt) this.connectBusy = false;
+    }
+    await this.updateComplete;
+    if (attempt === this.connectAttempt) this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
+  }
+
+  /** Every 2 seconds while the dialog waits, for as long as a sign-in lasts. */
+  private waitForSignIn(attempt: number, name: string): void {
+    const until = Date.now() + 10 * 60 * 1000;
+    const serial = this.waitSerial;
+    let asking = false;
+    // This wait's own: neither closed, nor stopped for a new sign-in or an end.
+    const current = () => attempt === this.connectAttempt && serial === this.waitSerial;
+    this.waiting = setInterval(async () => {
+      if (asking) return;
+      if (!current() || Date.now() > until) {
+        if (current()) {
+          this.stopWaiting();
+          this.connectSignIn = undefined;
+          this.connectMessage = t('signin_expired');
+        }
+        return;
+      }
+      asking = true;
+      try {
+        const status = await api.connect.status(name);
+        if (!current()) return;
+        if (status.connected) {
+          this.stopWaiting();
+          this.signedIn(name, status.account);
+        } else if (!status.pending) {
+          // Used up without connecting: the provider's tab says why.
+          this.stopWaiting();
+          this.connectSignIn = undefined;
+          this.connectMessage = t('signin_failed', { name: this.connecting?.display ?? '' });
+          await this.updateComplete;
+          this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
+        }
+      } catch {
+        // Asked again on the next tick.
+      } finally {
+        asking = false;
+      }
+    }, 2000);
+  }
+
+  private signedIn(name: string, account: string | undefined): void {
+    const display = this.connecting?.display ?? '';
+    this.setConnected(name, true, false, account);
+    this.connectSignIn = undefined;
+    this.closeConnect();
+    this.say(account ? t('signin_done_as', { name: display, account }) : t('connect_done', { name: display }));
+  }
+
+  // The code is sent once; any answer empties the field.
+  private async submitCode(event: Event): Promise<void> {
+    event.preventDefault();
+    const field = this.find<HTMLInputElement>('.connect-code');
+    const signIn = this.connectSignIn;
+    if (!field || !signIn || this.connectBusy) return;
+    const attempt = this.connectAttempt;
+    const name = this.connectName;
+    this.connectBusy = true;
+    try {
+      const result = await api.connect.code(name, field.value, signIn.state);
+      field.value = '';
+      if ('superseded' in result) {
+        this.setConnected(name, result.connected, result.verified);
+        if (attempt !== this.connectAttempt) return;
+        this.connectSignIn = undefined;
+        this.connectMessage = t('signin_superseded', { name: this.connecting?.display ?? '' });
+      } else if (attempt === this.connectAttempt) {
+        this.signedIn(name, result.account);
+      } else {
+        this.setConnected(name, true, false, result.account);
+      }
+    } catch (error) {
+      field.value = '';
+      if (attempt !== this.connectAttempt) return;
+      // A code that was not one leaves the sign-in under way, to paste again;
+      // any other refusal used it up, so the next try starts again.
+      if (!(error instanceof ApiError && error.status === 422)) this.connectSignIn = undefined;
+      this.connectMessage = (error as Error).message;
+    } finally {
+      if (attempt === this.connectAttempt) this.connectBusy = false;
+    }
+    await this.updateComplete;
+    if (attempt === this.connectAttempt) this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
+  }
+
   private async disconnect(): Promise<void> {
     this.connectBusy = true;
     const name = this.connectName;
@@ -685,10 +841,13 @@ export class AgentChat extends LitElement {
       ? html`<div id="oa-connect-message" class="connect-message" role="alert" ?data-warning=${this.connectWarned}>
           ${icon('alert')}<p>${this.connectMessage}</p></div>`
       : nothing;
+    const oauth = connect.sign_in === 'oauth';
+    if (oauth && !connect.connected) return html`<dialog class="connect" aria-labelledby="oa-connect-title" @close=${this.connectClosed}>${this.signInContent(connect, message)}</dialog>`;
     const content = connect.connected ? html`
         <h3 id="oa-connect-title">${t('disconnect_title', { name })}</h3>
-        <p>${t('disconnect_body', { name })}</p>
-        ${connect.verified === false ? html`<p>${t('connect_unchecked')}</p>` : nothing}
+        ${oauth && connect.account ? html`<p>${t('signed_in_as', { name, account: connect.account })}</p>` : nothing}
+        <p>${oauth ? t('signout_body', { name }) : t('disconnect_body', { name })}</p>
+        ${!oauth && connect.verified === false ? html`<p>${t('connect_unchecked')}</p>` : nothing}
         ${message}
         <div class="confirm-actions">
           <button type="button" class="btn" autofocus @click=${this.closeConnect}>${t('close')}</button>
@@ -699,7 +858,7 @@ export class AgentChat extends LitElement {
           <p>${t('connect_allows', { name })}</p>
           ${connect.note ? html`<p>${connect.note}</p>` : nothing}
           <p>${t('connect_keep')}</p>
-          <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
+          ${connect.url ? html`<p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>` : nothing}
           <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
           <input id="oa-connect-token" class="connect-token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" autofocus
                  ?readonly=${this.connectBusy} @input=${this.connectEdited}
@@ -711,6 +870,66 @@ export class AgentChat extends LitElement {
           </div>
         </form>`;
     return html`<dialog class="connect" aria-labelledby="oa-connect-title" @close=${this.connectClosed}>${content}</dialog>`;
+  }
+
+  /**
+   * A server the user signs in to at its provider: first Sign in with X,
+   * then a link to the provider's page, and either a wait for it to come
+   * back to the portal or a field for the code it shows.
+   */
+  private signInContent(connect: Connectable, message: unknown) {
+    const name = connect.display;
+    const signIn = this.connectSignIn;
+    const intro = html`
+      <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
+      <p>${t('connect_allows', { name })}</p>
+      ${connect.note ? html`<p>${connect.note}</p>` : nothing}
+      <p>${t('signin_keep')}</p>`;
+    if (!signIn) {
+      return html`${intro}${message}
+        <div class="confirm-actions">
+          <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+          <button type="button" class="btn primary signin-start" autofocus ?disabled=${this.connectBusy} @click=${this.startSignIn}>${t('signin', { name })}</button>
+        </div>`;
+    }
+    const link = html`<p><a class="connect-link signin-link" href=${signIn.url} target="_blank" rel="noopener noreferrer" autofocus>${t('signin_continue', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>`;
+    const again = html`<button type="button" class="btn signin-again" ?autofocus=${signIn.url === ''} ?disabled=${this.connectBusy} @click=${this.startSignIn}>${t('signin_again')}</button>`;
+    // Waiting on a sign-in started before a close or reload, whose address this page no longer has.
+    if (signIn.url === '') {
+      return html`${intro}
+        <p>${t('signin_elsewhere', { name })}</p>
+        ${message}
+        <div class="confirm-actions">
+          <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+          ${again}
+        </div>`;
+    }
+    if (signIn.callback === 'portal') {
+      return html`${intro}
+        <p>${t('signin_portal', { name })}</p>
+        ${link}
+        <p><a class="signin-here" href=${signIn.url} rel="noreferrer">${t('signin_here')}</a></p>
+        ${message}
+        <div class="confirm-actions">
+          <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+          ${again}
+        </div>`;
+    }
+    return html`
+      <form class="connect-form" @submit=${this.submitCode}>
+        ${intro}
+        <p>${t('signin_paste', { name })}</p>
+        ${link}
+        <label class="connect-label" for="oa-connect-code">${t('signin_code', { name })}</label>
+        <input id="oa-connect-code" class="connect-code" type="text" required autocomplete="off" spellcheck="false" autocapitalize="off"
+               ?readonly=${this.connectBusy} aria-describedby=${this.connectMessage ? 'oa-connect-message' : nothing}>
+        ${message}
+        <div class="confirm-actions">
+          <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+          ${again}
+          <button type="submit" class="btn primary" ?disabled=${this.connectBusy}>${t('connect')}</button>
+        </div>
+      </form>`;
   }
 
   // -- runs ---------------------------------------------------------------

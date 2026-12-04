@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { Runner, SHUTDOWN, newRunnerShared } from './agent/run.js';
 import { Connections, startServerFor } from './connect.js';
+import { giveBack } from './oauth.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
 import { forProfile, loadSettings, readCheckKey, readModelKey, type Settings } from './settings.js';
@@ -103,5 +104,16 @@ process.on('SIGTERM', () => {
     await appState.runner.cutOff(await app.stopTurns(SHUTDOWN, 800));
     await appState.runner.settled();
   };
-  void stopping().finally(() => process.exit(0));
+  // Sign-ins end with the server that holds them: their tokens go back to the
+  // provider, as giveBack allows, so a refresh token does not outlive it
+  // there, as far as the second allows.
+  const signingOut = async (): Promise<void> => {
+    if (!appState.enabled) return;
+    const all = Object.entries(appState.settings.servers).flatMap(([name, server]) => {
+      const credential = appState.connections.credential(name);
+      return server.connect?.oauth && credential ? [giveBack(server.connect.oauth, credential)] : [];
+    });
+    await Promise.race([Promise.allSettled(all), new Promise((resolve) => setTimeout(resolve, 800))]);
+  };
+  void Promise.allSettled([stopping(), signingOut()]).finally(() => process.exit(0));
 });

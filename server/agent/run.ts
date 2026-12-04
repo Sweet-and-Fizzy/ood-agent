@@ -19,7 +19,7 @@ import {
   type ToolMessage,
   titleFrom,
 } from '../../shared/conversation.js';
-import { NotConnected, type ConnectionKind, type Connections } from '../connect.js';
+import { NotConnected, connectedFor, type ConnectionKind, type Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import type { Settings, ToolServer } from '../settings.js';
@@ -1026,7 +1026,7 @@ export class Runner {
             display: this.settings.servers[name]!.display,
             ...(this.settings.servers[name]!.charts ? { charts: true } : {}),
             ...(this.settings.servers[name]!.prompt ? { prompt: this.settings.servers[name]!.prompt } : {}),
-            ...(this.settings.servers[name]!.connect ? { connected: this.connections.connected(name) } : {}),
+            ...(this.settings.servers[name]!.connect ? { connected: connectedFor(this.settings.servers[name]!, this.connections, name) } : {}),
           })),
           unavailable: tools
             .unavailableServers()

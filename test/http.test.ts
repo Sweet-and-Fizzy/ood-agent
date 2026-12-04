@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createServer, type Server } from 'node:http';
+import { createServer, get, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import type { BaseEvent } from '@ag-ui/core';
@@ -12,6 +12,7 @@ import { forProfile, type Settings } from '../server/settings.js';
 import { randomId } from '../server/store/files.js';
 import { fakeCheckCommand } from './helpers/fake-check-command.js';
 import { harness, type Harness } from './helpers/harness.js';
+import { fakeProvider } from './helpers/fake-oauth.js';
 
 const BASE = '/pun/sys/ood-agent';
 
@@ -378,7 +379,7 @@ test('the connect route checks a token, holds it, reports it, and forgets it', a
   try {
     const before = await fetch(`${url}/api/connect/xdmod`);
     assert.equal(before.status, 200);
-    assert.deepEqual(JSON.parse(await text(before)), { available: true, connected: false, verified: false, url: 'https://xdmod.example.edu/', display: 'XDMoD' });
+    assert.deepEqual(JSON.parse(await text(before)), { available: true, connected: false, verified: false, url: 'https://xdmod.example.edu/', display: 'XDMoD', sign_in: 'token' });
     const config = JSON.parse(await text(await fetch(`${url}/api/config`))) as { connect?: unknown };
     assert.deepEqual(config.connect, { display: 'XDMoD', url: 'https://xdmod.example.edu/', connected: false });
 
@@ -639,5 +640,118 @@ test('connect/xdmod and the old config field are only for a site with one connec
   } finally {
     server.close();
     await h.close();
+  }
+});
+
+/** A top-level visit as a browser makes it, with exactly these headers; Node's fetch would add its own Sec-Fetch ones. */
+function visit(url: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: Record<string, string | string[] | undefined>; text: () => Promise<string> }> {
+  return new Promise((resolve, reject) => {
+    get(url, { headers }, (res) => {
+      let body = '';
+      res.on('data', (chunk: Buffer) => (body += chunk.toString('utf8')));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, text: async () => body }));
+    }).on('error', reject);
+  });
+}
+
+test('an oauth sign-in: start, the provider sends the browser back from another site with no profile, and the token is kept; disconnect revokes it', async () => {
+  const provider = await fakeProvider({ idToken: true });
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const oauth = {
+    authorize_url: `${provider.url}/authorize`, token_url: `${provider.url}/token`, revoke_url: `${provider.url}/revoke`, client_id: 'client-1',
+    scopes: ['openid'], callback: 'portal' as const, redirect_uri: `https://ondemand.example.edu${BASE}/api/connect/globus/callback`, refresh: false, shared_session: false,
+  };
+  const globus = { command, args: [], env: [], display: 'Globus', connect: { sign_in: 'oauth' as const, oauth, pass_as: { env: 'SVC_TOKEN' }, check_stdin: false, expect_user: false, required: true } };
+  const { url, origin, server } = await serve(h, undefined, { ...h.settings, servers: { globus } });
+  try {
+    const config = (await (await fetch(`${url}/api/config`)).json()) as { connects: { sign_in: string; callback: string }[]; connect?: unknown };
+    assert.deepEqual([config.connects[0]!.sign_in, config.connects[0]!.callback], ['oauth', 'portal']);
+    assert.equal(config.connect, undefined, 'the first release page cannot sign in, so it is not offered the old field');
+    const refused = await fetch(`${url}/api/connect/globus/start`, { method: 'POST', headers: { origin: 'https://evil.example', 'content-type': 'application/json' } });
+    assert.equal(refused.status, 403, 'starting a sign-in is guarded like any change');
+    const started = (await (await fetch(`${url}/api/connect/globus/start`, { method: 'POST', headers: { origin } })).json()) as { url: string };
+    assert.ok(started.url.startsWith(`${provider.url}/authorize?`));
+    assert.equal(((await (await fetch(`${url}/api/connect/globus`)).json()) as { pending: boolean }).pending, true);
+    const spoofed = await visit(`${url}/api/connect/globus/signed-in?result=connected`, { 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' });
+    assert.doesNotMatch(await spoofed.text(), /is connected/, 'a link that claims success is not believed');
+    const { code, state } = provider.approve(started.url);
+    const browser = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    // The callback answers with a redirect to the page that says how it went, which a browser follows.
+    const back = async (query: string, headers: Record<string, string> = browser) => {
+      const first = await visit(`${url}/api/connect/globus/callback?${query}`, headers);
+      if (first.status !== 303) return first;
+      const location = String(first.headers.location);
+      assert.ok(!/code|state=/.test(location), 'the page after carries neither code nor state');
+      assert.equal(first.headers['referrer-policy'], 'no-referrer');
+      return visit(new URL(location, origin).toString(), headers);
+    };
+    assert.equal((await back(`code=${code}&state=${state}`, { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'cors', 'sec-fetch-dest': 'empty' })).status, 403, 'only a top-level visit');
+    assert.equal((await back(`code=${code}&state=wrong`)).status, 400);
+    const done = await back(`code=${code}&state=${state}`);
+    assert.equal(done.status, 200);
+    assert.equal(done.headers['referrer-policy'], 'no-referrer');
+    assert.match(await done.text(), /Globus is connected as alice@example\.edu/);
+    assert.equal((await back(`code=${code}&state=${state}`)).status, 400, 'a state is used once');
+    const status = (await (await fetch(`${url}/api/connect/globus`)).json()) as { connected: boolean; verified: boolean; account: string; pending: boolean };
+    assert.deepEqual([status.connected, status.verified, status.account, status.pending], [true, false, 'alice@example.edu', false]);
+    assert.ok(h.connections.get('globus', 'auth.example.org')?.startsWith('access-'));
+    assert.equal((await fetch(`${url}/api/connect/globus/start`, { method: 'POST', headers: { origin } })).status, 409, 'no second sign-in over a connection that works');
+    assert.equal((await fetch(`${url}/api/connect/globus`, { method: 'DELETE', headers: { origin } })).status, 204);
+    assert.equal(h.connections.connected('globus'), false);
+    for (let i = 0; i < 50 && !provider.revoked.some((t) => t.startsWith('access-')); i++) await new Promise((r) => setTimeout(r, 10));
+    assert.ok(provider.revoked.some((t) => t.startsWith('access-')), 'disconnect revokes at the provider');
+  } finally {
+    server.close();
+    await h.close();
+    await provider.close();
+  }
+});
+
+test('an oauth sign-in by pasted code, and a disconnect while it is under way drops it', async () => {
+  const provider = await fakeProvider();
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const oauth = {
+    authorize_url: `${provider.url}/authorize`, token_url: `${provider.url}/token`, client_id: 'client-1',
+    scopes: ['openid'], callback: 'paste' as const, redirect_uri: `${provider.url}/auth-code`, refresh: false, shared_session: false,
+  };
+  const globus = { command, args: [], env: [], display: 'Globus', connect: { sign_in: 'oauth' as const, oauth, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: false } };
+  const { url, origin, server } = await serve(h, undefined, { ...h.settings, servers: { globus } });
+  const put = (body: unknown) => fetch(`${url}/api/connect/globus`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const start = async () => ((await (await fetch(`${url}/api/connect/globus/start`, { method: 'POST', headers: { origin } })).json()) as { url: string }).url;
+  try {
+    const first = provider.approve(await start());
+    await fetch(`${url}/api/connect/globus`, { method: 'DELETE', headers: { origin } });
+    assert.equal((await put(first)).status, 400, 'a disconnect drops the sign-in under way');
+    // A connect in another window after this sign-in began wins over it, even when the code comes back later.
+    const overtaken = provider.approve(await start());
+    h.connections.setCredentialIf('globus', { tokens: { main: { secret: 'other-window' } }, verified: false }, h.connections.generation('globus'));
+    const late = await put(overtaken);
+    assert.equal(late.status, 409);
+    assert.match(((await late.json()) as { error: string }).error, /during this sign-in/);
+    assert.equal(h.connections.get('globus', 'main'), 'other-window');
+    await fetch(`${url}/api/connect/globus`, { method: 'DELETE', headers: { origin } });
+    const second = provider.approve(await start());
+    assert.equal((await put({ code: 'two words', state: second.state })).status, 422, 'a code that is not one');
+    let release = (): void => {};
+    provider.hold = new Promise((resolve) => { release = resolve; });
+    const status = async () => (await (await fetch(`${url}/api/connect/globus`, { headers: { origin } })).json()) as { connected: boolean; pending: boolean };
+    // The provider's whole address pasted by mistake: the code is taken out of it.
+    const answering = put({ code: `${provider.url}/auth-code?state=${second.state}&code=${second.code}`, state: second.state });
+    for (let i = 0; i < 100 && provider.requests.length < 1; i++) await new Promise((r) => setTimeout(r, 10));
+    const during = await status();
+    assert.deepEqual([during.connected, during.pending], [false, true], 'a sign-in whose code is being traded is still pending');
+    release();
+    const answer = await answering;
+    assert.equal(answer.status, 200);
+    assert.deepEqual([(await status()).connected, (await status()).pending], [true, false]);
+    assert.equal(h.connections.connected('globus'), true);
+    const stray = await visit(`${url}/api/connect/globus/callback?code=x&state=y`);
+    assert.deepEqual([stray.status, String(stray.headers.location).endsWith('/signed-in?result=expired')], [303, true], 'a paste sign-in has no callback to come back to, and the code is not kept in the address');
+  } finally {
+    server.close();
+    await h.close();
+    await provider.close();
   }
 });

@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import type { StartServer } from './agent/run.js';
 import { BASE_ENV, type Settings, type ToolServer } from './settings.js';
+import { chosen, ensureFresh, usable } from './oauth.js';
 import { ToolChild } from './tools/child.js';
 
 /** A connection is named by the tool server it is for. */
@@ -18,8 +19,22 @@ const AGENT_ENV = BASE_ENV.filter((name) => name !== 'TZ');
  * pasted one, named `token`. `verified` says a check confirmed it.
  */
 export interface Credential {
-  tokens: Record<string, { secret: string; expiresAt?: number }>;
+  /** `renewFailedAt`: when renewing it last failed for a reason that may pass, such as the provider being down. */
+  tokens: Record<string, { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number }>;
   verified: boolean;
+  /** Who the provider says signed in, for the page; never checked against the Unix user. */
+  account?: string;
+  /** The name of the provider's main token, its resource server. */
+  main?: string;
+}
+
+/**
+ * Whether a server is connected, as the page and the model are told: a pasted
+ * token while held, and a sign-in only while it can still give a token.
+ */
+export function connectedFor(server: ToolServer, connections: Connections, kind: ConnectionKind): boolean {
+  const oauth = server.connect?.oauth;
+  return oauth ? usable(oauth, connections.credential(kind)) : connections.connected(kind);
 }
 
 /** The name a pasted token is kept under. */
@@ -32,9 +47,37 @@ export class Connections {
   readonly #generations = new Map<ConnectionKind, number>();
   readonly #listeners = new Set<(kind: ConnectionKind) => void>();
 
-  /** The secret the server is given. */
-  get(kind: ConnectionKind): string | undefined {
-    return this.#tokens.get(kind)?.tokens[PASTED]?.secret;
+  /** The secret the server is given: the pasted token, or the named one of a sign-in's tokens. */
+  get(kind: ConnectionKind, name: string = PASTED): string | undefined {
+    return this.#tokens.get(kind)?.tokens[name]?.secret;
+  }
+
+  /** The whole credential, for a sign-in's refresh and revoke. */
+  credential(kind: ConnectionKind): Credential | undefined {
+    return this.#tokens.get(kind);
+  }
+
+  account(kind: ConnectionKind): string | undefined {
+    return this.#tokens.get(kind)?.account;
+  }
+
+  /** Sets a whole credential only if nothing set or cleared the connection since `generation`. */
+  setCredentialIf(kind: ConnectionKind, credential: Credential, generation: number): boolean {
+    if (this.generation(kind) !== generation) return false;
+    this.#tokens.set(kind, credential);
+    this.#bump(kind);
+    return true;
+  }
+
+  /**
+   * Puts refreshed tokens in place of the ones they renew, without counting
+   * as a change: the same sign-in goes on, so answers already using it carry
+   * on. Only if the credential is still the one refreshed.
+   */
+  refreshed(kind: ConnectionKind, from: Credential, to: Credential): boolean {
+    if (this.#tokens.get(kind) !== from) return false;
+    this.#tokens.set(kind, to);
+    return true;
   }
 
   verified(kind: ConnectionKind): boolean {
@@ -130,7 +173,19 @@ export function startServerFor(
     if (name === '') return startOodApi(env);
     const server = settings.servers[name];
     if (!server) throw new Error(`there is no tool server ${name}`);
-    const token = server.connect ? connections.get(name) : undefined;
+    let token = server.connect ? connections.get(name) : undefined;
+    const oauth = server.connect?.oauth;
+    if (oauth) {
+      // A signed-in token is renewed before a child starts, so it lasts the answer where the provider allows.
+      await ensureFresh(name, oauth, connections, (settings.limits.turn_seconds + 60) * 1000);
+      const credential = connections.credential(name);
+      const held = credential?.tokens[chosen(oauth, credential)];
+      // An access token past its end is not given. Nothing is cleared, since
+      // that would tell the answer its connection changed: a sign-in with
+      // nothing to renew it simply reads as not connected (see usable), and a
+      // refresh token that could not be used just now is kept for the next try.
+      token = held && (held.expiresAt === undefined || held.expiresAt > Date.now()) ? held.secret : undefined;
+    }
     if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
     const childEnv = serverEnv(server, agentEnv, env);
     const tokenEnv = server.connect && 'env' in server.connect.pass_as ? server.connect.pass_as.env : undefined;

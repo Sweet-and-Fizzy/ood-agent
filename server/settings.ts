@@ -46,12 +46,42 @@ export interface Theme {
 /** How a connected credential reaches the server: on descriptor 3, or in one environment variable. */
 export type PassAs = { fd: true } | { env: string };
 
+/** A sign-in with an OAuth provider: the authorization code flow with PKCE, as a public client. */
+export interface OAuth {
+  authorize_url: string;
+  token_url: string;
+  revoke_url?: string;
+  client_id: string;
+  scopes: string[];
+  /** portal: the provider sends the browser back to the app. paste: the provider shows a code the user pastes. */
+  callback: 'portal' | 'paste';
+  /** Exactly as registered with the provider. */
+  redirect_uri: string;
+  /** Which of the provider's tokens the server gets, by resource server, such as Globus's transfer.api.globus.org; unset, the main one. */
+  token?: string;
+  /** Compared with the iss the provider sends back, when it sends one. */
+  issuer?: string;
+  /**
+   * Keep a refresh token, asked for with access_type=offline, plus the
+   * offline_access scope when the site lists it. It lives at the provider after
+   * the user's server stops, so it is the site's choice.
+   */
+  refresh: boolean;
+  /**
+   * The provider ties every sign-in of a user to this client to one session,
+   * as Keycloak does, so revoking a refresh token ends the others too. Then
+   * only Disconnect revokes refresh tokens; elsewhere they are only dropped.
+   */
+  shared_session: boolean;
+}
+
 /** A user's account for a tool server, connected on the page. */
 export interface Connect {
-  /** How the user gets the credential: pasting a token, for now. */
-  sign_in: 'token';
-  /** Where the user gets a token. */
-  url: string;
+  /** How the user gets the credential: pasting a token, or signing in with an OAuth provider. */
+  sign_in: 'token' | 'oauth';
+  /** Where the user gets a token; for a pasted token only. */
+  url?: string;
+  oauth?: OAuth;
   pass_as: PassAs;
   /** Arguments that run the server's command to check a credential; unset, a credential is kept unchecked. */
   check?: string[];
@@ -191,7 +221,7 @@ function fail(message: string): never {
 const GUARDED = new Set(['tools', 'approvals', 'servers', 'limits', 'model', 'prompt', 'storage']);
 
 // How this interpretation treats unknown keys, and what it has ignored.
-let reading = { strict: false, warnings: [] as string[] };
+let reading = { strict: false, warnings: [] as string[], development: false };
 
 /** An unknown key: ignored with a warning, or fatal when guarded or strict. */
 function unknown(where: string, guarded: boolean): void {
@@ -300,7 +330,8 @@ const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', '
 export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
 /** The most of all servers' prompts together, in bytes, since each run carries them. */
 export const MAX_SERVER_PROMPTS_BYTES = 16 * 1024;
-const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required'];
+const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required', 'oauth'];
+const OAUTH_KEYS = ['authorize_url', 'token_url', 'revoke_url', 'client_id', 'scopes', 'callback', 'redirect_uri', 'token', 'issuer', 'refresh', 'shared_session'];
 /** Variables a server always gets, which a credential may not take the place of. */
 export const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'TZ'];
 /** Variables that tell a loader or interpreter what code to run, which a user's token must never become. */
@@ -319,7 +350,57 @@ const LOADER_ENV = new RegExp(`^(${[
 /** What the Connect dialog told XDMoD users before a site could set its own note. */
 const XDMOD_NOTE = 'XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.';
 
-function connect(value: unknown, where: string): NonNullable<ToolServer['connect']> {
+/**
+ * An https address, or, in development only, http to this host, for a test
+ * provider. `browserLoopback` also allows http to this host outside
+ * development, for the redirect_uri alone: it is where the browser goes back
+ * to on its own machine, as for a portal at http://localhost (RFC 8252 8.3).
+ */
+function oauthUrl(value: unknown, where: string, browserLoopback = false): string {
+  const raw = text(value, where);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    fail(`${where} must be a URL`);
+  }
+  if (parsed.protocol === 'https:' || ((reading.development || browserLoopback) && parsed.protocol === 'http:' && loopback(parsed.hostname))) return raw;
+  fail(`${where} must be an https address`);
+}
+
+function oauthSettings(value: unknown, name: string, where: string): OAuth {
+  if (!isRecord(value)) fail(`${where} must be a mapping`);
+  for (const key of Object.keys(value)) {
+    if (!OAUTH_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
+  }
+  const callback = value.callback ?? 'portal';
+  if (callback !== 'portal' && callback !== 'paste') fail(`${where}.callback must be portal or paste`);
+  const redirect = oauthUrl(value.redirect_uri, `${where}.redirect_uri`, true);
+  // The provider sends the browser back to this server's own callback route, and nowhere else.
+  if (callback === 'portal' && !new URL(redirect).pathname.endsWith(`/api/connect/${name}/callback`)) {
+    fail(`${where}.redirect_uri must end with /api/connect/${name}/callback, this server's callback`);
+  }
+  const scopes = strings(value.scopes, `${where}.scopes`);
+  if (scopes.length === 0) fail(`${where}.scopes must list at least one scope`);
+  if (scopes.some((scope) => /\s/.test(scope))) fail(`${where}.scopes must not hold spaces; list each scope`);
+  const refresh = flag(value.refresh, `${where}.refresh`, false);
+  if (scopes.includes('offline_access') && !refresh) fail(`${where}: offline_access asks for a refresh token, so it needs refresh: true`);
+  return {
+    authorize_url: oauthUrl(value.authorize_url, `${where}.authorize_url`),
+    token_url: oauthUrl(value.token_url, `${where}.token_url`),
+    ...(value.revoke_url === undefined ? {} : { revoke_url: oauthUrl(value.revoke_url, `${where}.revoke_url`) }),
+    client_id: text(value.client_id, `${where}.client_id`),
+    scopes,
+    callback,
+    redirect_uri: redirect,
+    ...(value.token === undefined ? {} : { token: text(value.token, `${where}.token`) }),
+    ...(value.issuer === undefined ? {} : { issuer: text(value.issuer, `${where}.issuer`) }),
+    refresh,
+    shared_session: flag(value.shared_session, `${where}.shared_session`, false),
+  };
+}
+
+function connect(value: unknown, where: string, name: string): NonNullable<ToolServer['connect']> {
   if (!isRecord(value)) fail(`${where} must be a mapping`);
   for (const key of Object.keys(value)) {
     if (!CONNECT_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
@@ -329,7 +410,24 @@ function connect(value: unknown, where: string): NonNullable<ToolServer['connect
   const legacy = value.kind !== undefined;
   if (legacy && value.sign_in !== undefined) fail(`${where}: use sign_in, not kind`);
   if (legacy && value.kind !== 'token' && value.kind !== 'xdmod') fail(`${where}.kind must be token`);
-  if (!legacy && value.sign_in !== 'token') fail(`${where}.sign_in must be token`);
+  if (!legacy && value.sign_in !== 'token' && value.sign_in !== 'oauth') fail(`${where}.sign_in must be token or oauth`);
+  if (value.sign_in === 'oauth') {
+    for (const key of ['url', 'check', 'check_args', 'expect_user']) {
+      if (value[key] !== undefined) fail(`${where}.${key} is for a pasted token, not an oauth sign-in`);
+    }
+    if (value.note !== undefined && typeof value.note !== 'string') fail(`${where}.note must be text`);
+    const note = typeof value.note === 'string' ? value.note.trim() : undefined;
+    return {
+      sign_in: 'oauth',
+      oauth: oauthSettings(value.oauth, name, `${where}.oauth`),
+      pass_as: passing(value.pass_as, `${where}.pass_as`),
+      check_stdin: false,
+      expect_user: false,
+      required: flag(value.required, `${where}.required`, false),
+      ...(note ? { note } : {}),
+    };
+  }
+  if (value.oauth !== undefined) fail(`${where}.oauth is for sign_in: oauth`);
   if (value.check_args !== undefined && value.check !== undefined) fail(`${where}: use check, not check_args`);
   const checkStdin = value.check_args !== undefined || legacy;
   const checkArgs = value.check !== undefined || value.check_args !== undefined || legacy
@@ -409,7 +507,7 @@ function server(name: string, entry: unknown, where: string): ToolServer {
     }
   }
   const prompt = entry.prompt === undefined ? undefined : text(entry.prompt, `${where}.prompt`).trim();
-  const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`);
+  const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`, name);
   if (connecting && 'env' in connecting.pass_as && env.includes(connecting.pass_as.env)) {
     fail(`${where}.env passes ${connecting.pass_as.env} through, which connect.pass_as sets to the user's credential`);
   }
@@ -599,7 +697,7 @@ export function forProfile(settings: Settings, name: string | undefined): Settin
 export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV === 'development'): Loaded {
   try {
     if (!isRecord(raw)) fail('settings must be a mapping');
-    reading = { strict: flag(raw.strict, 'strict', false), warnings: [] };
+    reading = { strict: flag(raw.strict, 'strict', false), warnings: [], development };
     // An unknown top-level key could be a misspelled section, so it is fatal.
     for (const key of Object.keys(raw)) {
       if (!(key in KNOWN)) fail(`unknown setting ${key}`);
