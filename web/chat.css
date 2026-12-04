@@ -492,10 +492,27 @@ ood-agent-thread:focus-visible {
   margin: 0 auto;
 }
 
-.to-end .btn {
+.to-end .floating,
+.to-end .question-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+
+.to-end .floating {
   position: absolute;
-  right: var(--s-5);
+  inset-inline-end: var(--s-5);
   bottom: var(--s-3);
+}
+
+/* Holds the place of Scroll to bottom while it is not offered, so Previous and Next stay put. */
+.to-end .scroll-end-slot {
+  display: block;
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.to-end .btn {
   width: 2.75rem;
   height: 2.75rem;
   border-radius: 50%;
@@ -561,6 +578,31 @@ ood-agent-thread:focus-visible {
 
 .msg-user p {
   white-space: pre-wrap;
+}
+
+/* Ask again sits at the question's corner, shown on hover and on focus, and always where there is no hover. */
+.msg-user {
+  position: relative;
+}
+
+.msg-user .ask-again {
+  position: absolute;
+  inset-inline-start: calc(-1.75rem - var(--s-2));
+  bottom: 0;
+  width: 1.75rem;
+  min-height: 1.75rem;
+  opacity: 0;
+}
+
+.msg-user:hover .ask-again,
+.msg-user .ask-again:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-user .ask-again {
+    opacity: 1;
+  }
 }
 
 .msg-assistant {
