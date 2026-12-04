@@ -43,12 +43,35 @@ export interface Theme {
   text?: string;
 }
 
+/** How a connected credential reaches the server: on descriptor 3, or in one environment variable. */
+export type PassAs = { fd: true } | { env: string };
+
+/** A user's account for a tool server, connected on the page. */
+export interface Connect {
+  /** How the user gets the credential: pasting a token, for now. */
+  sign_in: 'token';
+  /** Where the user gets a token. */
+  url: string;
+  pass_as: PassAs;
+  /** Arguments that run the server's command to check a credential; unset, a credential is kept unchecked. */
+  check?: string[];
+  /** The first release's check_args read the token on standard input; check gets it as the server will. */
+  check_stdin: boolean;
+  /** Whether the check is given --expect-user and the user's name. */
+  expect_user: boolean;
+  /** The server cannot run without a credential, so it is not started until the user connects. */
+  required: boolean;
+  note?: string;
+}
+
 export interface ToolServer {
   command: string;
   args: string[];
   env: string[];
   display: string;
-  connect?: { kind: 'xdmod'; check_args: string[]; url: string };
+  connect?: Connect;
+  /** Instructions for the model about this server's tools, given only when they are offered. */
+  prompt?: string;
   /** Set when the server's charts may be shown; `origin` is the only origin its chart links may point at. */
   charts?: { origin: string };
   /**
@@ -272,20 +295,63 @@ function theme(value: unknown, where = 'ui.theme', guarded = false): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', 'egress'];
-const CONNECT_KEYS = ['kind', 'check_args', 'url'];
+const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
+/** The most of a server's prompt, in bytes. */
+export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
+/** The most of all servers' prompts together, in bytes, since each run carries them. */
+export const MAX_SERVER_PROMPTS_BYTES = 16 * 1024;
+const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required'];
+/** Variables a server always gets, which a credential may not take the place of. */
+export const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'TZ'];
+/** Variables that tell a loader or interpreter what code to run, which a user's token must never become. */
+const LOADER_ENV = /^(LD_|DYLD_|PYTHON|PERL5?|RUBY|NODE_|BASH_ENV$|ENV$|JAVA_TOOL_OPTIONS$|_JAVA_OPTIONS$|IFS$|SHELLOPTS$)/;
+/** What the Connect dialog told XDMoD users before a site could set its own note. */
+const XDMOD_NOTE = 'XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.';
 
 function connect(value: unknown, where: string): NonNullable<ToolServer['connect']> {
   if (!isRecord(value)) fail(`${where} must be a mapping`);
   for (const key of Object.keys(value)) {
     if (!CONNECT_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
   }
-  if (value.kind !== 'xdmod') fail(`${where}.kind must be xdmod`);
-  const checkArgs = strings(value.check_args, `${where}.check_args`);
-  if (checkArgs.length === 0) fail(`${where}.check_args must be a non-empty list of strings`);
+  // kind and check_args are the first release's names, xdmod its name for a
+  // pasted token; that form still needs its check and reads it on stdin.
+  const legacy = value.kind !== undefined;
+  if (legacy && value.sign_in !== undefined) fail(`${where}: use sign_in, not kind`);
+  if (legacy && value.kind !== 'token' && value.kind !== 'xdmod') fail(`${where}.kind must be token`);
+  if (!legacy && value.sign_in !== 'token') fail(`${where}.sign_in must be token`);
+  if (value.check_args !== undefined && value.check !== undefined) fail(`${where}: use check, not check_args`);
+  const checkStdin = value.check_args !== undefined || legacy;
+  const checkArgs = value.check !== undefined || value.check_args !== undefined || legacy
+    ? strings(value.check ?? value.check_args, `${where}.${value.check !== undefined ? 'check' : 'check_args'}`)
+    : undefined;
+  if (checkArgs !== undefined && checkArgs.length === 0) fail(`${where}.${value.check !== undefined ? 'check' : 'check_args'} must be a non-empty list of strings`);
+  const passAs = passing(value.pass_as, `${where}.pass_as`);
+  if (checkStdin && 'env' in passAs) fail(`${where}: check_args reads the token on standard input; use check with pass_as env`);
   const address = text(value.url, `${where}.url`);
   if (!/^https:\/\/[^\s\\]+$/i.test(address)) fail(`${where}.url must be an https address`);
-  return { kind: 'xdmod', check_args: checkArgs, url: address };
+  // An empty note shows none, even for the xdmod kind's default.
+  if (value.note !== undefined && typeof value.note !== 'string') fail(`${where}.note must be text`);
+  const note = value.note === undefined ? (value.kind === 'xdmod' ? XDMOD_NOTE : undefined) : value.note.trim();
+  return {
+    sign_in: 'token',
+    url: address,
+    pass_as: passAs,
+    ...(checkArgs ? { check: checkArgs } : {}),
+    check_stdin: checkStdin,
+    expect_user: flag(value.expect_user, `${where}.expect_user`, true),
+    required: flag(value.required, `${where}.required`, false),
+    ...(note ? { note } : {}),
+  };
+}
+
+function passing(value: unknown, where: string): PassAs {
+  if (value === undefined || value === 'fd') return { fd: true };
+  if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.env !== 'string') fail(`${where} must be fd or a mapping with env: NAME`);
+  const name = value.env;
+  if (!ENV_NAME.test(name) || name.startsWith('OOD_API_') || BASE_ENV.includes(name) || LOADER_ENV.test(name)) {
+    fail(`${where}.env must be an environment variable name, not one a server always gets, not one that tells a program what to load, and not start with OOD_API_ (${name})`);
+  }
+  return { env: name };
 }
 
 function charts(value: unknown, where: string): NonNullable<ToolServer['charts']> {
@@ -308,37 +374,45 @@ function servers(value: unknown): Record<string, ToolServer> {
   if (value === undefined) return {};
   if (!isRecord(value)) fail('servers must be a mapping');
   const result: Record<string, ToolServer> = {};
-  for (const [name, entry] of Object.entries(value)) {
-    const where = `servers.${name}`;
-    if (!SERVER_NAME.test(name) || name === 'ood') {
-      fail(`${where}: a server name is lowercase letters and digits, at most 16 characters, and not ood`);
-    }
-    if (!isRecord(entry)) fail(`${where} must be a mapping`);
-    for (const key of Object.keys(entry)) {
-      if (!SERVER_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
-    }
-    const command = text(entry.command, `${where}.command`);
-    if (!isAbsolute(command)) fail(`${where}.command must be an absolute path`);
-    const env = strings(entry.env, `${where}.env`);
-    for (const variable of env) {
-      if (!ENV_NAME.test(variable) || variable.startsWith('OOD_API_')) {
-        fail(`${where}.env names must be environment variable names and not start with OOD_API_ (${variable})`);
-      }
-    }
-    result[name] = {
-      command,
-      args: strings(entry.args, `${where}.args`),
-      env,
-      display: text(entry.display, `${where}.display`),
-      ...(entry.connect === undefined ? {} : { connect: connect(entry.connect, `${where}.connect`) }),
-      ...(entry.charts === undefined ? {} : { charts: charts(entry.charts, `${where}.charts`) }),
-      ...(entry.egress === undefined ? {} : { egress: flag(entry.egress, `${where}.egress`, false) }),
-    };
-  }
-  if (Object.values(result).filter((server) => server.connect !== undefined).length > 1) {
-    fail('at most one server may have connect');
-  }
+  for (const [name, entry] of Object.entries(value)) result[name] = server(name, entry, `servers.${name}`);
+  const prompts = Object.values(result).reduce((total, entry) => total + Buffer.byteLength(entry.prompt ?? ''), 0);
+  if (prompts > MAX_SERVER_PROMPTS_BYTES) fail(`the servers' prompts come to over ${MAX_SERVER_PROMPTS_BYTES} bytes together`);
   return result;
+}
+
+/** One entry of servers. */
+function server(name: string, entry: unknown, where: string): ToolServer {
+  if (!SERVER_NAME.test(name) || name === 'ood') {
+    fail(`${where}: a server name is lowercase letters and digits, at most 16 characters, and not ood`);
+  }
+  if (!isRecord(entry)) fail(`${where} must be a mapping`);
+  for (const key of Object.keys(entry)) {
+    if (!SERVER_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
+  }
+  const command = text(entry.command, `${where}.command`);
+  if (!isAbsolute(command)) fail(`${where}.command must be an absolute path`);
+  const env = strings(entry.env, `${where}.env`);
+  for (const variable of env) {
+    if (!ENV_NAME.test(variable) || variable.startsWith('OOD_API_')) {
+      fail(`${where}.env names must be environment variable names and not start with OOD_API_ (${variable})`);
+    }
+  }
+  const prompt = entry.prompt === undefined ? undefined : text(entry.prompt, `${where}.prompt`).trim();
+  const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`);
+  if (connecting && 'env' in connecting.pass_as && env.includes(connecting.pass_as.env)) {
+    fail(`${where}.env passes ${connecting.pass_as.env} through, which connect.pass_as sets to the user's credential`);
+  }
+  if (prompt !== undefined && Buffer.byteLength(prompt) > MAX_SERVER_PROMPT_BYTES) fail(`${where}.prompt is over ${MAX_SERVER_PROMPT_BYTES} bytes`);
+  return {
+    command,
+    args: strings(entry.args, `${where}.args`),
+    env,
+    display: text(entry.display, `${where}.display`),
+    ...(connecting ? { connect: connecting } : {}),
+    ...(entry.charts === undefined ? {} : { charts: charts(entry.charts, `${where}.charts`) }),
+    ...(entry.egress === undefined ? {} : { egress: flag(entry.egress, `${where}.egress`, false) }),
+    ...(prompt === undefined ? {} : { prompt }),
+  };
 }
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;

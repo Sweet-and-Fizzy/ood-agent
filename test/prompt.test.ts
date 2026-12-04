@@ -16,7 +16,7 @@ const withServers = interpret({
 if (!withServers.ok) throw new Error(withServers.reason);
 const context = { user: 'jesse', home: '/home/jesse', now, timeZone: 'America/New_York' };
 const sentence = 'Tools whose names start with xdmod__ answer from XDMoD.';
-const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only site-wide questions\. For questions about their own XDMoD jobs or usage, tell them to use Connect XDMoD on this page\./;
+const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to use Connect XDMoD on this page\./;
 
 test('the prompt names the user and their home directory', () => {
   const prompt = systemPrompt(loaded.settings, plain, { user: 'jesse', home: '/home/jesse', now });
@@ -69,9 +69,9 @@ test('an available extra server gets one sentence, and an unavailable one gets n
 
 test('the not-connected sentence appears only when the connect server is available and not connected', () => {
   const servers = [{ name: 'xdmod', display: 'XDMoD' }];
-  const off = systemPrompt(withServers.settings, { available: true, servers, connect: { display: 'XDMoD', connected: false } }, context);
+  const off = systemPrompt(withServers.settings, { available: true, servers: [{ ...servers[0]!, connected: false }] }, context);
   assert.match(off, notConnected);
-  const on = systemPrompt(withServers.settings, { available: true, servers, connect: { display: 'XDMoD', connected: true } }, context);
+  const on = systemPrompt(withServers.settings, { available: true, servers: [{ ...servers[0]!, connected: true }] }, context);
   assert.doesNotMatch(on, /has not connected/);
   assert.ok(on.includes(sentence));
   const none = systemPrompt(withServers.settings, { available: true, servers }, context);
@@ -86,4 +86,12 @@ test('the chart line is present only when a server offered in the run has charts
   const plainServer = systemPrompt(withServers.settings, { available: true, servers: [{ name: 'xdmod', display: 'XDMoD' }] }, context);
   assert.ok(!plainServer.includes(line));
   assert.ok(!systemPrompt(loaded.settings, plain, context).includes(line));
+});
+
+test('a server prompt is given only with its server, labelled as notes, before the site\'s policies', () => {
+  const servers = [{ name: 'docs', display: 'Docs', prompt: 'Cite the page you used.' }];
+  const withDocs = systemPrompt(withServers.settings, { available: true, servers, siteContext: 'Scratch is purged.' }, context);
+  assert.ok(withDocs.includes("Notes about Docs's tools, from this site's settings:\n\nCite the page you used."));
+  assert.ok(withDocs.indexOf('Cite the page') < withDocs.indexOf('Scratch is purged.'));
+  assert.doesNotMatch(systemPrompt(withServers.settings, { available: true, servers: [] }, context), /Cite the page/);
 });

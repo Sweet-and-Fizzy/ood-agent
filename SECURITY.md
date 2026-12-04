@@ -10,7 +10,7 @@ So before setting `enabled: true`, decide whether every page that can appear on 
 
 One case deserves a closer look. A site that has removed the shell and the Job Composer and confined the Dashboard's file browser, and then enables job submission in ood-api for the assistant, gives pages on the portal's address back the ability to submit jobs.
 
-The same holds for Connect XDMoD, which a page on the portal's address can reach as the user. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
+The same holds for Connect, for XDMoD or any other server, which a page on the portal's address can reach as the user. A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
 
 ## What runs as the user
 
@@ -42,7 +42,7 @@ Answers are rendered as Markdown with no images, no styles and no script. Links 
 
 The assistant runs as the user, so any key it can read, the user can read too. A model key is read only from a file under `~/.config/ondemand/`, such as `~/.config/ondemand/ood-agent/key`, which must be a regular file owned by the user and readable only by them. Neither the file nor any directory between the home directory and it may be a symbolic link, and its real path must be under the real path of `~/.config/ondemand`. ood-api's file tools refuse everything under `~/.config/ondemand`, so the model cannot read the key through them. The same rules hold for the injection check's key. A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host.
 
-An XDMoD token pasted into Connect XDMoD is kept only in the memory of the user's per-user server. It is never written to disk, a conversation, the log or a response, the model never sees it, and it reaches xdmod-mcp on an inherited pipe rather than its arguments or environment. It is gone when the per-user server stops.
+A token pasted into Connect, for XDMoD or any other server, is kept only in the memory of the user's per-user server. It is never written to disk, a conversation, the log or a response, the model never sees it, and it reaches only its own server, never in its arguments. By default it goes on an inherited pipe. A site can instead set a server up to get it in one environment variable, where it stays for as long as that server runs and passes to anything the server starts, so a pipe is preferred wherever the server takes one. A server that prints its token has it replaced in its answers and its standard error, so it does not reach the model, a conversation or the log; a server that encodes or transforms it first is beyond that, which is one more reason to add only servers the site trusts. It is gone when the per-user server stops. Every tool server runs as the user, so add only servers the site trusts as it trusts ood-api.
 
 ## Conversations
 

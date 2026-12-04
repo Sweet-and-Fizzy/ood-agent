@@ -73,7 +73,7 @@ export interface AppOptions {
   publicDir: string;
   state: AppState;
   heartbeatMs?: number;
-  /** The Unix user an XDMoD token must belong to; the process's own by default. */
+  /** The Unix user a connected token must belong to; the process's own by default. */
   username?: string;
 }
 
@@ -182,21 +182,42 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-/** The one server the site gave a `connect` section, if any. */
-function connectServer(settings: Settings): (ToolServer & { connect: NonNullable<ToolServer['connect']> }) | undefined {
-  return Object.values(settings.servers).find((s): s is ToolServer & { connect: NonNullable<ToolServer['connect']> } => s.connect !== undefined);
+type Connectable = ToolServer & { connect: NonNullable<ToolServer['connect']> };
+
+/** The servers the site gave a `connect` section, by name. */
+function connectServers(settings: Settings): [string, Connectable][] {
+  return Object.entries(settings.servers).filter((entry): entry is [string, Connectable] => entry[1].connect !== undefined);
+}
+
+/**
+ * The one connectable server the first release's page knew, which it
+ * addressed as connect/xdmod whatever the server was called: only when the
+ * site has exactly one, and the profile in use keeps it.
+ */
+function legacyServer(site: Settings, settings: Settings): [string, Connectable] | undefined {
+  const all = connectServers(site);
+  if (all.length !== 1) return undefined;
+  return connectServers(settings).find(([name]) => name === all[0]![0]);
+}
+
+/** The server a connect path names, from the settings the profile in use leaves. */
+function connectServer(site: Settings, settings: Settings, name: string): [string, Connectable] | undefined {
+  const named = connectServers(settings).find(([server]) => server === name);
+  if (named) return named;
+  if (name !== 'xdmod' || Object.hasOwn(site.servers, 'xdmod')) return undefined;
+  return legacyServer(site, settings);
 }
 
 /** A connect body's token, trimmed, or the reason it is refused. The reason never quotes the token. */
-function readToken(body: unknown): { token: string; acceptWarning: boolean } | { error: string } {
+function readToken(body: unknown, display: string): { token: string; acceptWarning: boolean } | { error: string } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'the body must be an object' };
   const { token, accept_warning: acceptWarning } = body as { token?: unknown; accept_warning?: unknown };
   if (typeof token !== 'string') return { error: 'token must be text' };
   if (acceptWarning !== undefined && typeof acceptWarning !== 'boolean') return { error: 'accept_warning must be true or false' };
   const trimmed = token.trim();
-  if (trimmed === '') return { error: 'Paste your XDMoD API token.' };
-  if (Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES) return { error: `That is longer than an XDMoD API token, which is at most ${MAX_TOKEN_BYTES} characters.` };
-  if (/[^\x21-\x7e]/.test(trimmed)) return { error: 'That is not an XDMoD API token: a token has no spaces or special characters.' };
+  if (trimmed === '') return { error: `Paste your ${display} token.` };
+  if (Buffer.byteLength(trimmed, 'utf8') > MAX_TOKEN_BYTES) return { error: `That is longer than a token can be here, which is at most ${MAX_TOKEN_BYTES} characters.` };
+  if (/[^\x21-\x7e]/.test(trimmed)) return { error: `That is not a ${display} token: a token has no spaces or special characters.` };
   return { token: trimmed, acceptWarning: acceptWarning === true };
 }
 
@@ -263,7 +284,8 @@ export function createApp(options: AppOptions): RequestListener & {
     }
     const { settings } = profiled(state, req);
     const ui = settings.ui;
-    const connecting = connectServer(settings);
+    const connecting = connectServers(settings);
+    const legacy = legacyServer(state.settings, settings);
     return {
       enabled: true,
       name: ui.name,
@@ -274,7 +296,16 @@ export function createApp(options: AppOptions): RequestListener & {
       ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
       ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
-      ...(connecting ? { connect: { display: connecting.display, url: connecting.connect.url, connected: state.connections.connected(connecting.connect.kind) } } : {}),
+      connects: connecting.map(([name, server]) => ({
+        name,
+        display: server.display,
+        url: server.connect.url,
+        ...(server.connect.note ? { note: server.connect.note } : {}),
+        connected: state.connections.connected(name),
+        verified: state.connections.verified(name),
+      })),
+      // The first release's page reads this one, and sends to connect/xdmod; kept for a release.
+      ...(legacy ? { connect: { display: legacy[1].display, url: legacy[1].connect.url, connected: state.connections.connected(legacy[0]) } } : {}),
       capabilities: { humanInTheLoop: { interrupts: true, approveWithEdits: false } },
     };
   };
@@ -357,37 +388,45 @@ export function createApp(options: AppOptions): RequestListener & {
     }
   };
 
-  // The user's XDMoD token: checked, then held only in Connections. No answer
+  // A user's token for a server: checked, then held only in Connections. No answer
   // and no log line carries it, only whether one is connected.
-  const connect = async (state: Extract<AppState, { enabled: true }>, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
+  const connect = async (state: Extract<AppState, { enabled: true }>, name: string, method: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const { settings } = profiled(state, req);
-    const server = connectServer(settings);
-    if (!server) throw new HttpError(404, 'Not Found');
-    const kind = server.connect.kind;
+    const found = connectServer(state.settings, settings, name);
+    if (!found) throw new HttpError(404, 'Not Found');
+    const [kind, server] = found;
     if (method === 'GET') {
-      return send(res, 200, { available: true, connected: state.connections.connected(kind), url: server.connect.url, display: server.display });
+      return send(res, 200, { available: true, connected: state.connections.connected(kind), verified: state.connections.verified(kind), url: server.connect.url, display: server.display });
     }
     if (method === 'DELETE') {
       state.connections.clear(kind);
       return send(res, 204);
     }
     if (method !== 'PUT') throw new HttpError(405, 'method not allowed');
-    const input = readToken(await readJson(req));
+    const input = readToken(await readJson(req), server.display);
     if ('error' in input) return send(res, 400, { error: input.error });
     // A disconnect, or another token, while this one is checked wins over it.
     const generation = state.connections.generation(kind);
+    // Without a check the token is kept as it is, and said to be unchecked.
+    if (!server.connect.check) {
+      if (!state.connections.setIf(kind, input.token, generation, false)) return send(res, 409, superseded(server, kind));
+      return send(res, 200, { connected: true, verified: false });
+    }
     const result = await checkToken(server, input.token, options.username ?? userInfo().username, settings.limits.read_seconds * 1000);
     if (result.status !== 'ok') process.stderr.write(`ood-agent: ${kind} token check ${result.status}: ${result.message}\n`);
     if (result.status === 'error') return send(res, 400, { error: result.message });
     if (result.status === 'warning' && !input.acceptWarning) return send(res, 409, { warning: result.message });
-    if (!state.connections.setIf(kind, input.token, generation)) {
-      return send(res, 409, {
-        error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
-        connected: state.connections.connected(kind),
-      });
-    }
-    return send(res, 200, { connected: true });
+    // A token the check said is someone else's, connected anyway, is not verified.
+    const verified = result.status === 'ok';
+    if (!state.connections.setIf(kind, input.token, generation, verified)) return send(res, 409, superseded(server, kind));
+    return send(res, 200, { connected: true, verified });
   };
+
+  const superseded = (server: ToolServer, kind: string) => ({
+    error: `${server.display} was connected or disconnected elsewhere while this token was being checked, so this token was not used.`,
+    connected: options.state.enabled ? options.state.connections.connected(kind) : false,
+    verified: options.state.enabled ? options.state.connections.verified(kind) : false,
+  });
 
   const api = async (path: string, req: IncomingMessage, res: ServerResponse): Promise<void> => {
     const method = req.method ?? 'GET';
@@ -397,7 +436,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const state = options.state;
     if (!state.enabled) throw new HttpError(503, 'the assistant is not available at this site');
     const parts = path.split('/');
-    if (path === 'connect/xdmod') return connect(state, method, req, res);
+    if (parts[0] === 'connect' && parts.length === 2 && parts[1] !== '') return connect(state, parts[1]!, method, req, res);
     if (parts[0] !== 'threads') throw new HttpError(404, 'Not Found');
 
     if (parts.length === 1) {

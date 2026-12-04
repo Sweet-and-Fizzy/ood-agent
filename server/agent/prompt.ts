@@ -60,13 +60,11 @@ function whenLine(context: PromptContext): string {
 export interface PromptTools {
   available: boolean;
   /** The extra servers whose tools this run offers; `charts` when their charts are shown. */
-  servers: { name: string; display: string; charts?: boolean }[];
-  /** The display names of extra servers configured at the site that this run could not start. */
-  unavailable?: string[];
+  servers: { name: string; display: string; charts?: boolean; prompt?: string; connected?: boolean }[];
+  /** Extra servers configured at the site that this run could not start; `needsConnect` when the user has not connected one that takes a token. */
+  unavailable?: { display: string; needsConnect?: boolean }[];
   /** The site's policies for assistants, from ood-api; '' or absent when it has none. */
   siteContext?: string;
-  /** The server with a connect, when it is offered in this run. */
-  connect?: { display: string; connected: boolean };
 }
 
 export function systemPrompt(settings: Settings, tools: PromptTools, context: PromptContext = currentContext()): string {
@@ -76,16 +74,23 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
     whenLine(context),
   ];
   if (!tools.available) parts.push('No tools are available at this site right now. Answer from general knowledge and say that you cannot see the user’s jobs or files.');
-  for (const server of tools.servers) parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
+  for (const server of tools.servers) {
+    parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
+    if (server.connected === false) {
+      const name = server.display;
+      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, tell them to use Connect ${name} on this page.`);
+    }
+    if (server.prompt) parts.push(`Notes about ${server.display}'s tools, from this site's settings:\n\n${server.prompt}`);
+  }
   if (tools.servers.some((server) => server.charts)) {
     parts.push("When a tool's answer is shown as a chart, summarize what it shows and point to the chart; don't list every value, and never state a number the chart doesn't show.");
   }
-  for (const display of tools.unavailable ?? []) {
+  for (const { display, needsConnect } of tools.unavailable ?? []) {
+    if (needsConnect) {
+      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, tell them to use Connect ${display} on this page.`);
+      continue;
+    }
     parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);
-  }
-  if (tools.connect && !tools.connect.connected) {
-    const name = tools.connect.display;
-    parts.push(`The user has not connected their ${name} account, so ${name} can answer only site-wide questions. For questions about their own ${name} jobs or usage, tell them to use Connect ${name} on this page.`);
   }
   if (tools.siteContext) {
     parts.push(`The site's administrators set these policies for assistants. Follow them, and when one bears on the user's question, say that it is this site's policy.\n\n${tools.siteContext}`);

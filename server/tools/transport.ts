@@ -4,6 +4,7 @@
 // token, when given, goes to the child on an inherited pipe at descriptor 3,
 // since a child's arguments and environment stay readable from /proc.
 import { spawn, type ChildProcess } from 'node:child_process';
+import { scrubbingSink } from './scrub.js';
 import type { Writable } from 'node:stream';
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
@@ -19,25 +20,43 @@ export class ChildTransport implements Transport {
   private child?: ChildProcess;
   private readonly buffer = new ReadBuffer({ maxBufferSize: MAX_MESSAGE_BYTES });
   private exited = false;
-  /** Held only until it is written to the child; never a plain property, so inspect and JSON cannot show it. */
+  /** Held only until it is given to the child; never a plain property, so inspect and JSON cannot show it. */
   #token?: string;
+  /** The variable the token goes in, for a server whose pass_as is env; unset, it goes on descriptor 3. */
+  readonly #tokenEnv?: string;
+  /** Writes what is left of the child's standard error, scrubbed, when it exits. */
+  #flush?: () => void;
+  private readonly stderr: (chunk: Buffer) => void;
 
   constructor(
     private readonly command: string,
     private readonly args: string[],
     private readonly env: NodeJS.ProcessEnv,
     /** Where the child's standard error goes; ood-api writes its audit records there. */
-    private readonly stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
+    stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
     token?: string,
+    tokenEnv?: string,
   ) {
     this.#token = token;
+    this.#tokenEnv = tokenEnv;
+    if (token === undefined) {
+      this.stderr = stderr;
+    } else {
+      // A server given a token may print it; its standard error is scrubbed a line at a time.
+      const scrubbing = scrubbingSink(token, (text) => stderr(Buffer.from(text, 'utf8')));
+      this.stderr = scrubbing.sink;
+      this.#flush = scrubbing.flush;
+    }
   }
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const token = this.#token;
+      const inEnv = this.#tokenEnv !== undefined && this.#token !== undefined;
+      const token = inEnv ? undefined : this.#token;
+      const env = inEnv ? { ...this.env, [this.#tokenEnv!]: this.#token } : this.env;
+      if (inEnv) this.#token = undefined;
       const child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
-        env: this.env,
+        env,
         stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
         detached: true,
       });
@@ -65,6 +84,7 @@ export class ChildTransport implements Transport {
       child.once('close', () => {
         if (this.exited) return;
         this.exited = true;
+        this.#flush?.();
         this.onclose?.();
       });
       child.stdout?.on('data', (chunk: Buffer) => {

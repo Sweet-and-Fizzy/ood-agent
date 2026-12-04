@@ -3,6 +3,7 @@
 // killed. Closing ends its input, which a v2 server answers by dropping any
 // request still in flight, so a close waits until every read and write has
 // returned.
+import { scrub, scrubValue } from './scrub.js';
 import { Client, type Tool } from '@modelcontextprotocol/client';
 import { ChildTransport } from './transport.js';
 
@@ -32,11 +33,12 @@ function resultText(content: unknown): string {
     .join('\n');
 }
 
-function toolResult(result: { isError?: unknown; content?: unknown; structuredContent?: unknown }): ToolResult {
+function toolResult(result: { isError?: unknown; content?: unknown; structuredContent?: unknown }, token?: string): ToolResult {
+  const text = resultText(result.content);
   return {
     isError: result.isError === true,
-    text: resultText(result.content),
-    ...(result.structuredContent === undefined ? {} : { structured: result.structuredContent }),
+    text: token === undefined ? text : scrub(text, token),
+    ...(result.structuredContent === undefined ? {} : { structured: token === undefined ? result.structuredContent : scrubValue(result.structuredContent, token) }),
   };
 }
 
@@ -45,16 +47,26 @@ export class ToolChild {
   private reads = 0;
   private closed = false;
 
+  /** The token this child was given, kept to scrub its answers; never a plain property. */
+  readonly #token?: string;
+
   private constructor(
     private readonly client: Client,
     private readonly transport: ChildTransport,
     /** The protocol version the child and the agent agreed on, for logs and tests. */
     readonly protocolVersion: string,
-  ) {}
+    token?: string,
+  ) {
+    this.#token = token;
+  }
 
-  /** With a token, the child is given it on descriptor 3 (`--token-fd 3`), never in its arguments or environment. */
-  static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string): Promise<ToolChild> {
-    const transport = new ChildTransport(command, args, env, undefined, token);
+  /**
+   * With a token, the child is given it on descriptor 3 (`--token-fd 3`), or
+   * in the variable `tokenEnv` names, never in its arguments; its answers and
+   * standard error are scrubbed of it.
+   */
+  static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string, tokenEnv?: string): Promise<ToolChild> {
+    const transport = new ChildTransport(command, args, env, undefined, token, tokenEnv);
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     try {
       await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
@@ -64,7 +76,7 @@ export class ToolChild {
       transport.kill();
       throw error;
     }
-    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
+    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown', token);
   }
 
   /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
@@ -108,7 +120,7 @@ export class ToolChild {
         maxTotalTimeout: timeoutMs,
         ...(signal ? { signal } : {}),
       });
-      return toolResult(result);
+      return toolResult(result, this.#token);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -124,7 +136,7 @@ export class ToolChild {
         timeout: WRITE_SDK_TIMEOUT_MS,
         maxTotalTimeout: WRITE_SDK_TIMEOUT_MS,
       });
-      return toolResult(result);
+      return toolResult(result, this.#token);
     } finally {
       this.writing = false;
       this.endIfDone();

@@ -27,9 +27,15 @@ model:
 | `servers.<name>.display` | | The name shown to users, such as `XDMoD`; required |
 | `servers.<name>.egress` | unset | Whether the server's tools reach the network beyond addresses the site set. `true` makes every tool of the server a change, needing approval; use it for a server that fetches pages, searches the web or calls addresses a tool is given. `false` says the server reaches only addresses the site set, such as its XDMoD, so a tool's `openWorldHint` does not make it a change. Unset, a tool is a change unless its annotations say `openWorldHint: false`. See [Tools that reach the network](tool-servers.md#tools-that-reach-the-network) |
 | `servers.<name>.charts.origin` | none | The site's XDMoD address, as `https://`. Charts from a server without it are ignored; see [Charts](tool-servers.md#charts) |
-| `servers.<name>.connect.kind` | none | Lets users connect an account to this server; only `xdmod` is supported, and only one server may set `connect` |
-| `servers.<name>.connect.check_args` | | Arguments that check a token, as a non-empty list; required with `connect` |
-| `servers.<name>.connect.url` | | The site's XDMoD address, which the page links to for getting a token, as `https://`; required with `connect` |
+| `servers.<name>.prompt` | none | Notes for the model about this server's tools, such as when to use them, given only in runs that offer the server. At most 8 KB, and 16 KB for all servers together; see [Notes for the model](tool-servers.md#notes-for-the-model) |
+| `servers.<name>.connect.sign_in` | none | Lets users connect an account to this server; `token`, a token the user pastes, is the one way for now. Any number of servers may set `connect` |
+| `servers.<name>.connect.url` | | Where a user gets a token, such as the profile page of the site's XDMoD, which the page links to, as `https://`; required with `connect` |
+| `servers.<name>.connect.pass_as` | `fd` | How the server gets the token: `fd`, on descriptor 3 with `--token-fd 3` added to its arguments, or `{env: NAME}`, in that one environment variable. See [Connect for other servers](tool-servers.md#connect-for-other-servers) |
+| `servers.<name>.connect.check` | none | Arguments that run the server's command to check a token, which gets it as the server will, with `--token-fd 3` added for `fd`. Unset, a token is kept unchecked and the page says so |
+| `servers.<name>.connect.expect_user` | `true` | Whether the check is given `--expect-user` and the user's name |
+| `servers.<name>.connect.required` | `false` | `true` for a server that cannot run without a token: it is not started until the user connects, and the model tells a user who asks something only it could answer to use Connect |
+| `servers.<name>.connect.note` | none | A sentence the Connect dialog shows, such as a limit on tokens per account |
+| `servers.<name>.connect.kind`, `check_args` | | The first release's names. `kind: token` or `kind: xdmod` means `sign_in: token`, and needs `check_args`, a check that reads the token on standard input. `kind: xdmod` also shows XDMoD's one-token note unless `note` is set, even to an empty one |
 | `limits.model_seconds` | `120` | One model response |
 | `limits.read_seconds` | `60` | One read; a slower read is stopped |
 | `limits.write_seconds` | `300` | One change; a slower change is left to finish and shown as still running |

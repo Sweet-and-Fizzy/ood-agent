@@ -3,27 +3,47 @@
 // here, in memory, and handed to its server's child on an inherited pipe.
 import { spawn } from 'node:child_process';
 import type { StartServer } from './agent/run.js';
-import type { Settings, ToolServer } from './settings.js';
+import { BASE_ENV, type Settings, type ToolServer } from './settings.js';
 import { ToolChild } from './tools/child.js';
 
-export type ConnectionKind = 'xdmod';
+/** A connection is named by the tool server it is for. */
+export type ConnectionKind = string;
 
-/** The agent's own variables an extra server's child is given, when they are set. */
-const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL'];
+/** The agent's own variables an extra server's child is given, when they are set; TZ comes from the run. */
+const AGENT_ENV = BASE_ENV.filter((name) => name !== 'TZ');
+
+/**
+ * What a user connected for a server. Tokens are named, so a sign-in that
+ * gives one per service, as OAuth providers such as Globus do, fits beside a
+ * pasted one, named `token`. `verified` says a check confirmed it.
+ */
+export interface Credential {
+  tokens: Record<string, { secret: string; expiresAt?: number }>;
+  verified: boolean;
+}
+
+/** The name a pasted token is kept under. */
+export const PASTED = 'token';
 
 export class Connections {
-  readonly #tokens = new Map<ConnectionKind, string>();
+  readonly #tokens = new Map<ConnectionKind, Credential>();
   // Bumped by every set and clear, so a token checked while the connection
   // changed is not set over that change.
   readonly #generations = new Map<ConnectionKind, number>();
   readonly #listeners = new Set<(kind: ConnectionKind) => void>();
 
+  /** The secret the server is given. */
   get(kind: ConnectionKind): string | undefined {
-    return this.#tokens.get(kind);
+    return this.#tokens.get(kind)?.tokens[PASTED]?.secret;
   }
 
-  set(kind: ConnectionKind, token: string): void {
-    this.#tokens.set(kind, token);
+  verified(kind: ConnectionKind): boolean {
+    return this.#tokens.get(kind)?.verified ?? false;
+  }
+
+  /** `verified` only when a check confirmed the token is the user's. */
+  set(kind: ConnectionKind, token: string, verified: boolean): void {
+    this.#tokens.set(kind, { tokens: { [PASTED]: { secret: token } }, verified });
     this.#bump(kind);
   }
 
@@ -38,9 +58,9 @@ export class Connections {
   }
 
   /** Sets the token only if nothing set or cleared it since `generation`; says whether it did. */
-  setIf(kind: ConnectionKind, token: string, generation: number): boolean {
+  setIf(kind: ConnectionKind, token: string, generation: number, verified: boolean): boolean {
     if (this.generation(kind) !== generation) return false;
-    this.set(kind, token);
+    this.set(kind, token, verified);
     return true;
   }
 
@@ -81,7 +101,7 @@ export class Connections {
  */
 export function serverEnv(server: ToolServer, agentEnv: NodeJS.ProcessEnv, runEnv: Record<string, string>): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const name of BASE_ENV) {
+  for (const name of AGENT_ENV) {
     const value = agentEnv[name];
     if (value !== undefined) env[name] = value;
   }
@@ -110,25 +130,41 @@ export function startServerFor(
     if (name === '') return startOodApi(env);
     const server = settings.servers[name];
     if (!server) throw new Error(`there is no tool server ${name}`);
-    const token = server.connect ? connections.get(server.connect.kind) : undefined;
-    return ToolChild.start(server.command, server.args, serverEnv(server, agentEnv, env), timeoutMs, token);
+    const token = server.connect ? connections.get(name) : undefined;
+    if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
+    const childEnv = serverEnv(server, agentEnv, env);
+    const tokenEnv = server.connect && 'env' in server.connect.pass_as ? server.connect.pass_as.env : undefined;
+    return ToolChild.start(server.command, server.args, childEnv, timeoutMs, token, tokenEnv);
   };
+}
+
+/** A server that needs the user's credential, asked to start before they connected. */
+export class NotConnected extends Error {
+  constructor(display: string) {
+    super(`${display} needs the user's account, which is not connected`);
+  }
 }
 
 export type CheckResult = { status: 'ok' } | { status: 'warning'; message: string } | { status: 'error'; message: string };
 
-const CHECK_FAILED = 'the XDMoD check could not run';
 const MAX_CHECK_OUTPUT = 64 * 1024;
 
 /**
  * Checks a token with the server's check command, which reads it on standard
  * input: exit 0 is ok, 3 a warning (such as a token for another user), and
  * anything else, a timeout or a failure to start an error. The message is the
- * check's last line of output; the token is never in its argv, its
- * environment, or the message.
+ * check's last line of output. The token reaches it as it reaches the
+ * server, on descriptor 3 or in its one variable, or on standard input for
+ * check_args; it is never in its argv or the message.
  */
 export function checkToken(server: ToolServer, token: string, username: string, timeoutMs: number): Promise<CheckResult> {
-  const args = [...(server.connect?.check_args ?? []), '--expect-user', username];
+  const connect = server.connect;
+  // The check gets the token as the server will, except the first release's
+  // check_args, which read it on standard input.
+  const passAs = connect?.pass_as ?? { fd: true as const };
+  const onFd = !connect?.check_stdin && 'fd' in passAs;
+  const args = [...(connect?.check ?? []), ...(connect?.expect_user === false ? [] : ['--expect-user', username]), ...(onFd ? ['--token-fd', '3'] : [])];
+  const env = { ...serverEnv(server, process.env, {}), ...('env' in passAs && !connect?.check_stdin ? { [passAs.env]: token } : {}) };
   return new Promise((resolve) => {
     // Each stream is kept apart, so a line on one cannot split the token on
     // the other, and the message is the last line of the one written to last.
@@ -146,14 +182,14 @@ export function checkToken(server: ToolServer, token: string, username: string, 
     // such as the real check behind a site's wrapper script, which has read
     // the token. Node reaps the check itself; what it started is reaped by
     // init once it is killed.
-    const child = spawn(server.command, args, { env: serverEnv(server, process.env, {}), stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+    const child = spawn(server.command, args, { env, stdio: onFd ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], detached: true });
     const timer = setTimeout(() => {
       try {
         if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
       } catch {
         child.kill('SIGKILL');
       }
-      finish({ status: 'error', message: 'the XDMoD check took too long' });
+      finish({ status: 'error', message: `the ${server.display} check took too long` });
     }, timeoutMs);
     const collect = (stream: 'stdout' | 'stderr') => (chunk: Buffer): void => {
       if (chunk.toString('utf8').trim() !== '') last = stream;
@@ -165,17 +201,21 @@ export function checkToken(server: ToolServer, token: string, username: string, 
     };
     child.stdout.on('data', collect('stdout'));
     child.stderr.on('data', collect('stderr'));
-    child.on('error', () => finish({ status: 'error', message: CHECK_FAILED }));
+    child.on('error', () => finish({ status: 'error', message: `the ${server.display} check could not run` }));
     // A check that exits before reading leaves the write to fail; its exit says why.
     child.stdin.on('error', () => {});
-    child.stdin.end(`${token}\n`);
+    if (connect?.check_stdin) child.stdin.end(`${token}\n`);
+    else child.stdin.end();
+    const fd = onFd ? (child.stdio[3] as import('node:stream').Writable | null | undefined) : undefined;
+    fd?.on('error', () => {});
+    fd?.end(`${token}\n`);
     child.on('close', (code) => {
       // Belt and braces: whatever the check printed, the token is not passed on.
       const text = redact(Buffer.concat(output[last]).toString('utf8'), token);
       const line = text.trim().split('\n').at(-1)?.trim().slice(0, 500) ?? '';
       if (code === 0) finish({ status: 'ok' });
       else if (code === 3) finish({ status: 'warning', message: line || 'the token is not for this account' });
-      else finish({ status: 'error', message: line || CHECK_FAILED });
+      else finish({ status: 'error', message: line || `the ${server.display} check could not run` });
     });
   });
 }

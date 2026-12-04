@@ -23,9 +23,15 @@ export function fakeCheckCommand(): { command: string; argsLog: string; pidFile:
     command,
     `#!/bin/sh
 printf '%s\\n' "$*" >> '${argsLog}'
-IFS= read -r token
+# The token comes on descriptor 3 with --token-fd 3, in SVC_TOKEN for a server
+# whose pass_as is env, and otherwise on standard input.
+case " $* " in
+  *" --token-fd 3 "*) IFS= read -r token <&3; via=fd;;
+  *) if [ -n "\${SVC_TOKEN:-}" ]; then token=$SVC_TOKEN; via=env; else IFS= read -r token; via=stdin; fi;;
+esac
+printf 'via=%s\n' "$via" >> '${argsLog}'
 case "$*" in *"$token"*) echo "token leaked into argv"; exit 1;; esac
-if env | grep -F -q -- "$token"; then echo "token leaked into the environment"; exit 1; fi
+if [ "$via" != env ] && env | grep -F -q -- "$token"; then echo "token leaked into the environment"; exit 1; fi
 case "$token" in
   t0k-ok) echo ok; exit 0;;
   t0k-warn) echo "this token belongs to otheruser, not the expected user"; exit 3;;

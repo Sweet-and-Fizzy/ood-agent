@@ -4,7 +4,7 @@
 import { LitElement, html, nothing, unsafeCSS, type PropertyValues } from 'lit';
 import { keyed } from 'lit/directives/keyed.js';
 import styles from './chat.css';
-import { APP_URL, ApiError, api, newId, type Filing, type Rating, type AgEvent, type Answer, type CallView, type Config, type Interrupt, type Summary, type Thread } from './api.js';
+import { APP_URL, ApiError, api, newId, type Filing, type Rating, type AgEvent, type Answer, type CallView, type Config, type Connectable, type Interrupt, type Summary, type Thread } from './api.js';
 import type { AgentComposer } from './composer.js';
 import './composer.js';
 import type { AgentConversations } from './conversations.js';
@@ -134,6 +134,7 @@ export class AgentChat extends LitElement {
     connectMessage: { state: true },
     connectWarned: { state: true },
     connectBusy: { state: true },
+    connectName: { state: true },
     scheme: { state: true },
   };
 
@@ -174,6 +175,8 @@ export class AgentChat extends LitElement {
   /** The last token sent works but is not the user's, so Connect anyway is offered. */
   declare connectWarned: boolean;
   declare connectBusy: boolean;
+  /** The tool server the Connect dialog is for. */
+  declare connectName: string;
   /** The colour scheme in use, which charts draw their series for. */
   declare scheme: 'light' | 'dark';
 
@@ -222,6 +225,7 @@ export class AgentChat extends LitElement {
     this.connectMessage = '';
     this.connectWarned = false;
     this.connectBusy = false;
+    this.connectName = '';
     this.scheme = 'light';
   }
 
@@ -528,19 +532,27 @@ export class AgentChat extends LitElement {
 
   // -- connecting an account ------------------------------------------------
 
-  private setConnected(connected: boolean): void {
-    if (this.config?.connect) this.config = { ...this.config, connect: { ...this.config.connect, connected } };
+  /** The server the Connect dialog is for. */
+  private get connecting(): Connectable | undefined {
+    return this.config?.connects?.find((entry) => entry.name === this.connectName);
   }
 
-  private async openConnect(): Promise<void> {
+  private setConnected(name: string, connected: boolean, verified: boolean): void {
+    const connects = this.config?.connects;
+    if (this.config && connects) this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified } : entry)) };
+  }
+
+  private async openConnect(name: string): Promise<void> {
+    this.connectName = name;
+    await this.updateComplete;
     const dialog = this.find<HTMLDialogElement>('dialog.connect');
     if (!dialog) return;
     dialog.showModal();
     // Another tab may have connected or disconnected since the page loaded.
     try {
-      const status = await api.connect.status();
-      if (dialog.open && status.connected !== this.config?.connect?.connected) {
-        this.setConnected(status.connected);
+      const status = await api.connect.status(name);
+      if (dialog.open && this.connectName === name && (status.connected !== this.connecting?.connected || (status.verified ?? false) !== (this.connecting?.verified ?? false))) {
+        this.setConnected(name, status.connected, status.verified ?? false);
         await this.updateComplete;
         this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
       }
@@ -568,12 +580,15 @@ export class AgentChat extends LitElement {
   // goes back to the bar's button.
   private async connectClosed(): Promise<void> {
     this.connectAttempt++;
+    // A check or disconnect still under way answers to an attempt that is
+    // over, so the next dialog, perhaps for another server, is not held up.
+    this.connectBusy = false;
     const field = this.find<HTMLInputElement>('.connect-token');
     if (field) field.value = '';
     this.connectMessage = '';
     this.connectWarned = false;
     await this.updateComplete;
-    this.find<HTMLElement>('.connect-open')?.focus();
+    this.find<HTMLElement>(`.connect-open[data-server="${this.connectName}"]`)?.focus();
   }
 
   // The token lives only in the field and in this call; it is never kept on
@@ -586,14 +601,16 @@ export class AgentChat extends LitElement {
     if (!field || this.connectBusy) return;
     const acceptWarning = this.connectWarned;
     const attempt = this.connectAttempt;
+    const name = this.connectName;
+    const display = this.connecting?.display ?? '';
     this.connectBusy = true;
     try {
-      const result = await api.connect.set(field.value, acceptWarning);
+      const result = await api.connect.set(name, field.value, acceptWarning);
       // Closed while the check ran: the close already emptied the field and
       // the dialog, and only what the server now holds is kept.
       if (attempt !== this.connectAttempt) {
-        if ('superseded' in result) this.setConnected(result.connected);
-        else if (!('warning' in result)) this.setConnected(true);
+        if ('superseded' in result) this.setConnected(name, result.connected, result.verified);
+        else if (!('warning' in result)) this.setConnected(name, true, result.verified);
         return;
       }
       if ('superseded' in result) {
@@ -601,8 +618,8 @@ export class AgentChat extends LitElement {
         // the server now holds, and say this token was not used.
         field.value = '';
         this.connectWarned = false;
-        this.setConnected(result.connected);
-        this.connectMessage = t('connect_superseded', { name: this.config?.connect?.display ?? '' });
+        this.setConnected(name, result.connected, result.verified);
+        this.connectMessage = t('connect_superseded', { name: display });
       } else if ('warning' in result) {
         this.connectWarned = true;
         this.connectMessage = result.warning;
@@ -610,9 +627,9 @@ export class AgentChat extends LitElement {
         // Emptied here: by the time the dialog's close event runs, the
         // connected view has replaced this field.
         field.value = '';
-        this.setConnected(true);
+        this.setConnected(name, true, result.verified);
         this.closeConnect();
-        this.say(t('connect_done', { name: this.config?.connect?.display ?? '' }));
+        this.say(t(result.verified ? 'connect_done' : 'connect_saved', { name: display }));
       }
     } catch (error) {
       if (attempt !== this.connectAttempt) return;
@@ -620,7 +637,7 @@ export class AgentChat extends LitElement {
       this.connectWarned = false;
       this.connectMessage = (error as Error).message;
     } finally {
-      this.connectBusy = false;
+      if (attempt === this.connectAttempt) this.connectBusy = false;
     }
     if (this.find<HTMLDialogElement>('dialog.connect')?.open) {
       await this.updateComplete;
@@ -630,31 +647,39 @@ export class AgentChat extends LitElement {
 
   private async disconnect(): Promise<void> {
     this.connectBusy = true;
+    const name = this.connectName;
+    const display = this.connecting?.display ?? '';
+    const attempt = this.connectAttempt;
     try {
-      await api.connect.clear();
-      this.setConnected(false);
+      await api.connect.clear(name);
+      this.setConnected(name, false, false);
+      // Closed meanwhile, perhaps to open another server's dialog: leave that one be.
+      if (attempt !== this.connectAttempt) return;
       this.closeConnect();
-      this.say(t('disconnect_done', { name: this.config?.connect?.display ?? '' }));
+      this.say(t('disconnect_done', { name: display }));
     } catch (error) {
-      this.connectMessage = (error as Error).message;
+      if (attempt === this.connectAttempt) this.connectMessage = (error as Error).message;
     } finally {
-      this.connectBusy = false;
+      if (attempt === this.connectAttempt) this.connectBusy = false;
     }
   }
 
-  private connectButton() {
-    const connect = this.config?.connect;
-    if (!connect || this.widget) return nothing;
-    const label = connect.connected ? t('connect_connected', { name: connect.display }) : t('connect_open', { name: connect.display });
+  private connectButtons() {
+    const connects = this.config?.connects ?? [];
+    if (this.widget) return nothing;
     // In a narrow bar only the server's name shows; the button is still named in full.
-    return html`
-      <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} aria-haspopup="dialog" ?data-connected=${connect.connected}
-              aria-label=${label} @click=${this.openConnect}>${connect.connected ? icon('check') : nothing}<span class="connect-text" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
+    return connects.map((connect) => {
+      const label = connect.connected ? t('connect_connected', { name: connect.display }) : t('connect_open', { name: connect.display });
+      return html`
+      <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} data-server=${connect.name} aria-haspopup="dialog" ?data-connected=${connect.connected}
+              aria-label=${label} @click=${() => this.openConnect(connect.name)}>${connect.connected ? icon('check') : nothing}<span class="connect-text" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
+    });
   }
 
   private connectDialog() {
-    const connect = this.config?.connect;
-    if (!connect || this.widget) return nothing;
+    if (!this.config?.connects?.length || this.widget) return nothing;
+    const connect = this.connecting;
+    if (!connect) return html`<dialog class="connect" @close=${this.connectClosed}></dialog>`;
     const name = connect.display;
     const message = this.connectMessage
       ? html`<div id="oa-connect-message" class="connect-message" role="alert" ?data-warning=${this.connectWarned}>
@@ -663,6 +688,7 @@ export class AgentChat extends LitElement {
     const content = connect.connected ? html`
         <h3 id="oa-connect-title">${t('disconnect_title', { name })}</h3>
         <p>${t('disconnect_body', { name })}</p>
+        ${connect.verified === false ? html`<p>${t('connect_unchecked')}</p>` : nothing}
         ${message}
         <div class="confirm-actions">
           <button type="button" class="btn" autofocus @click=${this.closeConnect}>${t('close')}</button>
@@ -671,7 +697,7 @@ export class AgentChat extends LitElement {
         <form class="connect-form" @submit=${this.submitToken}>
           <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
           <p>${t('connect_allows', { name })}</p>
-          <p>${t('connect_one_token', { name })}</p>
+          ${connect.note ? html`<p>${connect.note}</p>` : nothing}
           <p>${t('connect_keep')}</p>
           <p><a class="connect-link" href=${connect.url} target="_blank" rel="noopener noreferrer">${t('connect_link', { name })}<span class="vh"> ${t('new_tab')}</span></a></p>
           <label class="connect-label" for="oa-connect-token">${t('connect_token', { name })}</label>
@@ -1253,7 +1279,7 @@ export class AgentChat extends LitElement {
         <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
         ${toggle}
         <h1 id="oa-title" class="bar-heading">${title}</h1>
-        ${this.connectButton()}
+        ${this.connectButtons()}
         ${fresh}
       </div>`;
   }
