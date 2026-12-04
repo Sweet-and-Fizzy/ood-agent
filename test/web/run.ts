@@ -683,13 +683,13 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.waitForTimeout(600);
     let q = await place('.msg-user');
     check('scroll: a sent question sits at the top of the view, 16px down, while its long answer fills in below', Math.abs(q.top - 16) <= 2 && q.max - q.scroll > 200, JSON.stringify(q));
-    check('scroll: Scroll to bottom is offered with more below', await page.locator('.to-end button').isVisible());
+    check('scroll: Scroll to bottom is offered with more below', await page.locator('.to-end .scroll-end').isVisible());
     await axe(page, 'thread scrolled up, with Scroll to bottom');
 
-    await page.locator('.to-end button').click();
+    await page.locator('.to-end .scroll-end').click();
     await page.waitForTimeout(800);
     q = await place('.msg-user');
-    check('scroll: Scroll to bottom reaches the end and goes away, with focus in the message box', q.max - q.scroll <= 8 && (await page.locator('.to-end').count()) === 0 && (await focused(page))?.tag === 'textarea', JSON.stringify(q));
+    check('scroll: Scroll to bottom reaches the end and goes away, with focus in the message box', q.max - q.scroll <= 8 && (await page.locator('.scroll-end').count()) === 0 && (await focused(page))?.tag === 'textarea', JSON.stringify(q));
 
     h.model.push({ text: 'Short follow-up.' });
     await ask(page, 'and a short one');
@@ -758,6 +758,91 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.waitForTimeout(300);
     q = await place('.msg-user');
     check('scroll: an opened conversation starts at its end', q.max > 200 && q.max - q.scroll <= 8, JSON.stringify(q));
+
+    // Moving between questions: the buttons, the shortcut, and what is said.
+    const live = async () => ((await page.locator('.live').textContent()) ?? '').trim();
+    const atTop = async () => shadow<string>(page, `(r) => {
+      const t = r.querySelector('ood-agent-thread'); const a = t.getBoundingClientRect();
+      const qs = [...r.querySelectorAll('.msg-user')];
+      const q = qs.find((e) => Math.abs(e.getBoundingClientRect().top - a.top - 16) <= 3);
+      return q ? q.querySelector('p').textContent : '';
+    }`);
+    const prev = page.locator('.question-prev');
+    check('questions: Previous and Next are offered in a conversation of several questions, with their shortcut',
+      (await prev.isVisible()) && (await page.locator('.question-next').isVisible()) && /Alt\+(Shift\+)?ArrowUp/.test((await prev.getAttribute('aria-keyshortcuts')) ?? ''));
+    await axe(page, 'thread with question navigation');
+    const spot = async () => JSON.stringify(await prev.boundingBox());
+    const prevSpot = await spot();
+    await prev.click();
+    await page.waitForTimeout(800);
+    // At the end the last question is on screen; Previous goes to the one whose answer the view starts in.
+    check('questions: Previous brings the question above the view to its top, and says which it is',
+      (await atTop()) === 'cancel 31 and tell me a lot' && (await live()).startsWith('Question 5 of 6: cancel 31 and tell me a lot'), `${await atTop()} | ${await live()}`);
+    await prev.click();
+    await page.waitForTimeout(800);
+    check('questions: Previous stays under the pointer once Scroll to bottom is offered', (await spot()) === prevSpot && (await page.locator('.scroll-end').isVisible()), `${prevSpot} -> ${await spot()}`);
+    check('questions: and again, the one before', (await atTop()) === 'one more long one' && (await live()).startsWith('Question 4 of 6'), await atTop());
+    await page.locator('.question-next').click();
+    await page.waitForTimeout(800);
+    check('questions: Next goes forward', (await atTop()) === 'cancel 31 and tell me a lot', await atTop());
+    // Next to the end, where the last questions cannot reach the top of the view, and then no further.
+    for (let i = 0; i < 4; i++) {
+      await page.locator('.question-next').click();
+      await page.waitForTimeout(500);
+    }
+    check('questions: Next reaches the last question and then says there is no later one', /No later question/.test(await live()), await live());
+    const shortcut = (arrow: string) => (process.platform === 'darwin' ? `Meta+Alt+${arrow}` : `Alt+Shift+${arrow}`);
+    await page.locator('.question-prev').click();
+    await page.waitForTimeout(800);
+    await page.locator('.question-prev').click();
+    await page.waitForTimeout(800);
+    await page.locator('textarea').focus();
+    await page.keyboard.press(shortcut('ArrowUp'));
+    await page.waitForTimeout(800);
+    check('questions: the shortcut works from the message box, and leaves focus there',
+      (await atTop()) === 'jobs, slowly' && (await focused(page))?.tag === 'textarea', await atTop());
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press(shortcut('ArrowUp'));
+      await page.waitForTimeout(500);
+    }
+    check('questions: past the first, it says there is no earlier one', (await atTop()) === 'a long answer please' && /No earlier question/.test(await live()), `${await atTop()} | ${await live()}`);
+
+    // Up in the empty message box brings back earlier questions, as in a shell.
+    const box = page.locator('textarea');
+    await box.fill('');
+    await box.press('ArrowUp');
+    check('recall: Up in the empty box brings back the last question, and says so', (await box.inputValue()) === 'two tall changes' && /Earlier question 6 of 6/.test(await live()));
+    await box.press('ArrowUp');
+    check('recall: Up again, the one before', (await box.inputValue()) === 'cancel 31 and tell me a lot');
+    await box.press('ArrowDown');
+    await box.press('ArrowDown');
+    check('recall: Down past the last goes back to an empty box', (await box.inputValue()) === '');
+    await box.fill('my own words');
+    await box.press('ArrowUp');
+    check('recall: with words of the user\'s own in the box, Up is left alone', (await box.inputValue()) === 'my own words');
+    await box.fill('');
+    await box.press('ArrowUp');
+    await box.press('End');
+    await box.type(' and more');
+    await box.press('ArrowUp');
+    check('recall: once a question brought back is changed, Up is left alone', (await box.inputValue()) === 'two tall changes and more');
+    await box.fill('');
+    check('recall: the hint mentions Up', /Up for an earlier question/.test((await page.locator('#composer-hint').textContent()) ?? ''));
+
+    // Ask again on a question puts it in the box to change and send.
+    const first = page.locator('.msg-user', { hasText: 'and a short one' });
+    await first.scrollIntoViewIfNeeded();
+    await first.hover();
+    const again = first.locator('.ask-again');
+    check('ask again: each question has an Edit and ask again button, shown on hover', (await again.getAttribute('aria-label')) === 'Edit and ask again' && (await again.evaluate((e) => getComputedStyle(e).opacity)) === '1');
+    await again.click();
+    check('ask again: it puts the question in the message box, with focus there', (await box.inputValue()) === 'and a short one' && (await focused(page))?.tag === 'textarea');
+    await box.fill('');
+    await box.pressSequentially('a draft of mine');
+    await again.click();
+    await box.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z');
+    check('ask again: over a draft, Undo brings the draft back', (await box.inputValue()) === 'a draft of mine', await box.inputValue());
+    await box.fill('');
     await page.locator('.new').click();
   });
 

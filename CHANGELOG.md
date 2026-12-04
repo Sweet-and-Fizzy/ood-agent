@@ -6,6 +6,10 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Up in the empty message box brings back the conversation's earlier questions to change and send again, as in a shell or Slack, and each question has an Edit and ask again button that does the same. Previous and Next buttons, or Alt+Shift+Up and Down (Command+Option on a Mac), move between the questions of a long conversation and say which one is shown.
+
 ### Changed
 
 - The try-it image uses ood-api 0.6.2, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code.
