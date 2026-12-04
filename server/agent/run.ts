@@ -448,6 +448,8 @@ export class RunTools {
   private readonly generations = new Map<string, number>();
   /** Connecting servers whose connection changed during the turn. */
   private readonly changed = new Set<string>();
+  /** Servers not started because they need the user's account, which was not connected when the run opened. */
+  private readonly waitingForConnect = new Set<string>();
   private unsubscribe?: () => void;
   /** The site's policies for assistants, read from ood-api when the run opens. */
   private context = '';
@@ -468,6 +470,11 @@ export class RunTools {
     }
   }
 
+  /** Whether a server was left out because it needs the user's account, which they had not connected. */
+  needsConnect(server: string): boolean {
+    return this.waitingForConnect.has(server);
+  }
+
   /** Starts every server's child and lists its tools, all at once. */
   async open(): Promise<void> {
     // A disconnect or a new token stops the children given the old one at
@@ -485,7 +492,8 @@ export class RunTools {
       const server = this.servers[index]!;
       if (result.status === 'rejected') {
         // Not connected yet is the user's to fix, on the page, not a fault to log.
-        if (!(result.reason instanceof NotConnected)) process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
+        if (result.reason instanceof NotConnected) this.waitingForConnect.add(server);
+        else process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
         this.discard(server);
         return;
       }
@@ -1026,7 +1034,7 @@ export class Runner {
             .map((name) => ({
               display: this.settings.servers[name]!.display,
               // A server that cannot run without a token is not started without one.
-              ...(this.settings.servers[name]!.connect?.required && !this.connections.connected(name) ? { needsConnect: true } : {}),
+              ...(tools.needsConnect(name) ? { needsConnect: true } : {}),
             })),
         },
         currentContext(new Date(this.now()), input.timeZone),

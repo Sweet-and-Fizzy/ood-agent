@@ -304,7 +304,18 @@ const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', '
 /** Variables a server always gets, which a credential may not take the place of. */
 export const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'TZ'];
 /** Variables that tell a loader or interpreter what code to run, which a user's token must never become. */
-const LOADER_ENV = /^(LD_|DYLD_|PYTHON|PERL5?|RUBY|NODE_|BASH_ENV$|ENV$|JAVA_TOOL_OPTIONS$|_JAVA_OPTIONS$|IFS$|SHELLOPTS$)/;
+const LOADER_ENV = new RegExp(`^(${[
+  'LD_\\w*', 'DYLD_\\w*', 'GIT_\\w*', 'BASH_FUNC_\\w*',
+  'NODE_OPTIONS', 'NODE_PATH', 'NODE_EXTRA_CA_CERTS',
+  'PYTHONPATH', 'PYTHONSTARTUP', 'PYTHONHOME', 'PYTHONUSERBASE',
+  'PERL5OPT', 'PERL5LIB', 'PERLLIB', 'RUBYOPT', 'RUBYLIB',
+  'BASH_ENV', 'ENV', 'IFS', 'SHELLOPTS', 'BASHOPTS', 'PROMPT_COMMAND', 'PS4',
+  'CLASSPATH', 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'JAVA_OPTIONS',
+  'PHPRC', 'PHP_INI_SCAN_DIR', 'LUA_INIT', 'LUA_PATH', 'LUA_CPATH',
+  'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'GLIBC_TUNABLES',
+  'SSL_CERT_FILE', 'SSL_CERT_DIR', 'OPENSSL_CONF', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE',
+  'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy',
+].join('|')})$`);
 /** What the Connect dialog told XDMoD users before a site could set its own note. */
 const XDMOD_NOTE = 'XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.';
 

@@ -3,7 +3,7 @@
 // killed. Closing ends its input, which a v2 server answers by dropping any
 // request still in flight, so a close waits until every read and write has
 // returned.
-import { scrub, scrubValue } from './scrub.js';
+import { scrub, scrubError, scrubValue } from './scrub.js';
 import { Client, type Tool } from '@modelcontextprotocol/client';
 import { ChildTransport } from './transport.js';
 
@@ -89,8 +89,12 @@ export class ToolChild {
   }
 
   async listTools(timeoutMs: number): Promise<Tool[]> {
-    const { tools } = await this.client.listTools(undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
-    return tools;
+    try {
+      const { tools } = await this.client.listTools(undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+      return this.#token === undefined ? tools : (scrubValue(tools, this.#token) as Tool[]);
+    } catch (error) {
+      throw scrubError(error, this.#token);
+    }
   }
 
   /** Whether the server says it serves resources at all. */
@@ -104,7 +108,10 @@ export class ToolChild {
     this.reads++;
     try {
       const { contents } = await this.client.readResource({ uri }, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
-      return contents.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('\n');
+      const text = contents.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('\n');
+      return this.#token === undefined ? text : scrub(text, this.#token);
+    } catch (error) {
+      throw scrubError(error, this.#token);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -121,6 +128,8 @@ export class ToolChild {
         ...(signal ? { signal } : {}),
       });
       return toolResult(result, this.#token);
+    } catch (error) {
+      throw scrubError(error, this.#token);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -137,6 +146,8 @@ export class ToolChild {
         maxTotalTimeout: WRITE_SDK_TIMEOUT_MS,
       });
       return toolResult(result, this.#token);
+    } catch (error) {
+      throw scrubError(error, this.#token);
     } finally {
       this.writing = false;
       this.endIfDone();
