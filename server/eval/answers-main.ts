@@ -83,7 +83,7 @@ function modelClient(settings: Settings): ModelClient {
 
 /** Runs `work` on every item, at most `limit` at once, in order of start. */
 async function pool<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
+  const out: R[] = Array.from({ length: items.length });
   let next = 0;
   const lane = async (): Promise<void> => {
     while (next < items.length) {
