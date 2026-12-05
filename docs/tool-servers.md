@@ -1,6 +1,6 @@
 # More tool servers
 
-ood-api's tools are always offered. A site can add other MCP servers that speak stdio under `servers`, and each run starts every server it lists. [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) is one, for questions about the site's Open XDMoD:
+ood-api's tools are always offered. A site can add other MCP servers under `servers`, run by command over stdio or reached at a url, and each run starts or connects to every server it lists. [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) is one, for questions about the site's Open XDMoD:
 
 ```yaml
 servers:
@@ -29,6 +29,23 @@ servers:
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
 **What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+
+## Servers at a url
+
+A server the site runs as a service, such as a documentation search, is reached over MCP's Streamable HTTP with `url` in place of `command`:
+
+```yaml
+servers:
+  docs:
+    url: https://mcp.access-ci.org/documentation/mcp
+    display: ACCESS documentation
+    egress: false
+    prompt: Search the documentation before answering a how-to question, and cite the pages you used.
+```
+
+The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment and takes no `connect` yet, so it suits a service that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does.
+
+Whatever the model puts in a tool's arguments goes to that service, and the model may put in a search what it read from the user's files. `egress: false` lets those calls run without a card, so on a service run by someone else it means that party can receive the contents of the user's files without the user approving each call. Set it only for a service the site trusts with that, as it would trust ood-api; otherwise each call shows a card. A server at a url off the portal host is itself somewhere else, so its tools show a card on every call whatever they say about where they reach, and only `egress: false` lets them run without one; a service on the portal host follows its tools' hints as a command server does. The try-it image sets it, since everything in that image is made up.
 
 ## Installing xdmod-mcp
 
