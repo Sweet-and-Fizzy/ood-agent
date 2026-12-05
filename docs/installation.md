@@ -157,6 +157,8 @@ sudo git fetch --tags && sudo git checkout v0.2.0
 
 Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer understands turns the assistant off until it is fixed, unless it is in `ui`, `context` or `ood_api`, where it is ignored with a warning in the log. Check which ood-api release the new version needs, and upgrade ood-api first.
 
+From 0.2.0, one setting changes. Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, since `localhost` can also mean the other address, where another user could listen. A setting such as `base_url: http://localhost:11434/v1` turns the assistant off, and the log says what to change; write `http://127.0.0.1:11434/v1` instead, or `http://[::1]:11434/v1` for a model that listens only there.
+
 ## Removing it
 
 Remove `/var/www/ood/apps/sys/ood-agent`, `/etc/ood/config/apps/ood-agent`, and, if you added it, `/var/www/ood/public/ood-agent.js` and its `custom_javascript_files` entry. Users' conversations stay in their homes under `~/ondemand/data/sys/ood-agent/` until they delete them.
