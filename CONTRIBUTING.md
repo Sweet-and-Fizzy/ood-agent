@@ -4,7 +4,7 @@ Contributions are welcome, from a bug report to a change. The most useful right 
 
 ## Releasing
 
-1. In a pull request, set the new version in `package.json` and move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD` section.
+1. In a pull request, set the new version in `package.json` and `package-lock.json`, move the changes under `## [Unreleased]` in `CHANGELOG.md` to a `## [x.y.z] - YYYY-MM-DD` section, and change the version in the README's Maturity line and in the clone and checkout commands in `docs/installation.md`.
 2. Once it is merged and CI has passed on `main`, run the Release workflow from the Actions tab with that version.
 
 The workflow builds the app, writes `THIRD_PARTY_NOTICES` for the code the bundles contain, starts the result with no `node_modules` to check it, and tags a commit that adds those files. A tag is never moved: a bad release is fixed by a new version.

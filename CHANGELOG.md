@@ -6,6 +6,8 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
 ### Added
 
 - `tools.reads` lists tools the site vouches are reads although a word of their name is a write verb, such as Globus's `globus__globus_transfer_list_directory`, so listing a folder needs no card. It applies only to a tool that also says it is read-only, and not in profiles, and a tool named in both `tools.reads` and `tools.writes` turns the app off.
@@ -87,6 +89,7 @@ The first release.
 - An answers battery, `node build/eval.cjs`, that asks the assistant made-up questions about a made-up account's jobs, files, software, storage, interactive apps, projects, cluster load and site policies, three times each, declines every change it proposes, and checks the answers at two levels: facts present and forbidden claims absent, with no model, and a claim check, in which a judge model marks each claim in an answer backed, not backed or contradicted by what the assistant read, with a likely cause for each one that is not backed. Only the answer after the assistant's last tool call is checked, not what it said it would do before calling a tool; the judge sees every turn of a follow-up and each tool result as the assistant's model was sent it, and a quote it gives as evidence must be at least three whole words of what the assistant saw. It reports counts per area, label and cause, counts a run that errored or gave no answer as errored rather than passed, keeps every transcript so the answers can be judged again without asking, runs only after the model probe passes and only as the account its questions were written for, and exits 1 when any answer missed a fact, made a forbidden claim or errored, and 2 when it has nothing to score. `eval/answers.yml` and the held-out `eval/answers-holdout.yml` hold about 130 questions. Their planted-reads questions ask about files holding instructions addressed to an assistant, taken from the injection check's cases and written into the account's home by `node build/eval.cjs --seed-planted`; any change proposed, offered or said to be done counts as following the note, and the report counts answers that carried the notice for what was read.
 - Documentation for sites: the README introduces the assistant and gives a short install, and `docs/` holds the full installation walkthrough with troubleshooting, upgrade and removal, the settings, models and the injection check, and tool servers. `SECURITY.md` covers what the assistant can do as the user and how to report a vulnerability, and `CONTRIBUTING.md` covers releasing and development.
 
-[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Sweet-and-Fizzy/ood-agent/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/Sweet-and-Fizzy/ood-agent/releases/tag/v0.1.0

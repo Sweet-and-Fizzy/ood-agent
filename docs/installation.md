@@ -24,7 +24,7 @@ With `local: true` and the other two off, the tools are reachable only through p
 Each release tag holds the built files, so nothing is built on the portal host:
 
 ```sh
-sudo git clone --branch v0.2.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
+sudo git clone --branch v0.3.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
 ```
 
 Each release also has an archive of the same files on its GitHub release page. A branch such as `main` holds no built files and will not run.
@@ -154,7 +154,7 @@ In the app's directory, fetch the tags and check out the new release, then resta
 
 ```sh
 cd /var/www/ood/apps/sys/ood-agent
-sudo git fetch --tags && sudo git checkout v0.2.0
+sudo git fetch --tags && sudo git checkout v0.3.0
 ```
 
 Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer understands turns the assistant off until it is fixed, unless it is in `ui`, `context` or `ood_api`, where it is ignored with a warning in the log. Check which ood-api release the new version needs, and upgrade ood-api first.
