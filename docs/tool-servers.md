@@ -19,6 +19,19 @@ ood-api's tools keep their own names. Every other server's tools are offered as 
 
 A tool that can send data to an address it is given, such as one that fetches a page, searches the web or drives a browser, must be gated. Give its server `egress: true`, which makes every tool of that server a change the user approves on a card, whatever the tool says about itself. Otherwise a tool is a change unless its annotations say `openWorldHint: false`, since MCP takes a missing hint to mean the tool can reach anywhere, or its server has `egress: false`. Set `egress: false` only for a server that reaches nothing but addresses the site set. xdmod-mcp needs neither, since its tools say `openWorldHint: false`. A server's hints are its own description of itself, so `egress` is the site's word on what it trusts.
 
+### Read-only tools named with a write verb
+
+A tool is also a change when a word of its name is a write verb, such as `submit`, `delete` or `transfer`, whatever it says about itself, since a tool named for a change that claims to be read-only is not to be taken at its word. A server can name its tools after its service, though: every tool of Globus's server starts `globus_transfer_`, so even listing a folder would ask first. `tools.reads` lists the tools the site vouches are reads, by their full offered name, and lifts that one rule for them, as long as the tool also says it is read-only. The other rules still apply, so the tool must also say `openWorldHint: false`, or its server have `egress: false`. A name without a `__` prefix means ood-api's tool of that name only, unlike in `tools.writes`:
+
+```yaml
+tools:
+  reads:
+    - globus__globus_transfer_list_directory
+    - globus__globus_transfer_search_endpoints_and_collections
+    - globus__globus_transfer_list_endpoints_and_collections
+    - globus__globus_transfer_get_task_events
+```
+
 ### Environment
 
 ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
@@ -36,6 +49,23 @@ A server that cannot start or list its tools is left out of that run, and the lo
 ### What the model sees
 
 Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+
+## Servers at a url
+
+A server the site runs as a service, such as a documentation search, is reached over MCP's Streamable HTTP with `url` in place of `command`:
+
+```yaml
+servers:
+  docs:
+    url: https://mcp.access-ci.org/documentation/mcp
+    display: ACCESS documentation
+    egress: false
+    prompt: Search the documentation before answering a how-to question, and cite the pages you used.
+```
+
+The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment and takes no `connect` yet, so it suits a service that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does.
+
+Whatever the model puts in a tool's arguments goes to that service, and the model may put in a search what it read from the user's files. `egress: false` lets those calls run without a card, so on a service run by someone else it means that party can receive the contents of the user's files without the user approving each call. Set it only for a service the site trusts with that, as it would trust ood-api; otherwise each call shows a card. A server at a url off the portal host is itself somewhere else, so its tools show a card on every call whatever they say about where they reach, and only `egress: false` lets them run without one; a service on the portal host follows its tools' hints as a command server does. The try-it image sets it, since everything in that image is made up.
 
 ## Charts
 
@@ -86,13 +116,19 @@ servers:
         token_url: https://auth.globus.org/v2/oauth2/token
         revoke_url: https://auth.globus.org/v2/oauth2/token/revoke
         client_id: 0123abcd-…
-        scopes: [openid, email, urn:globus:auth:scope:transfer.api.globus.org:all]
+        scopes:
+          - openid
+          - email
+          - "urn:globus:auth:scope:transfer.api.globus.org:all[*https://auth.globus.org/scopes/<your collection's id>/data_access]"
         callback: portal
         redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/globus/callback
         token: transfer.api.globus.org
+        refresh: true
       pass_as: {env: GLOBUS_TRANSFER_TOKEN}
       required: true
 ```
+
+Most Globus collections, the site's own among them, need the user's consent for that one collection, its `data_access` scope, before the Transfer token can list or move files there. Globus asks for it as a dependent scope inside the Transfer scope's brackets, as above; list each collection the assistant should reach, separated by spaces inside the brackets. Without it, Globus answers the tool with ConsentRequired and the scope it needs, which the site then adds here, and the user signs in again to give it.
 
 Register the assistant with the provider as a public client, one that has no secret, with `redirect_uri` as its only redirect address, exactly as it is here; a site that uses both callbacks registers a client for each. The sign-in uses PKCE, so a code is useless without the verifier of the sign-in that asked for it. With `callback: portal` the provider sends the browser back to the assistant's own callback, whose path must end with `/api/connect/<name>/callback`, and the dialog notices on its own once the user has signed in. With `callback: paste` the provider shows the user a code to paste into the dialog instead, which suits a provider that will not send the browser back to the portal's address; Globus's page for this is `https://auth.globus.org/v2/web/auth-code`. The dialog tells the user to paste the code only there.
 

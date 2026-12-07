@@ -80,6 +80,11 @@ function state(): AppState {
 
 const appState = state();
 if (!appState.enabled) process.stderr.write(`ood-agent: off: ${appState.reason}\n`);
+// Node's fetch, which every address the assistant calls goes through, uses a
+// proxy from the environment only when NODE_USE_ENV_PROXY is set.
+if (['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'].some((name) => process.env[name]) && !process.env.NODE_USE_ENV_PROXY) {
+  process.stderr.write('ood-agent: a proxy is set in the environment but not used; set NODE_USE_ENV_PROXY=1 beside it, see docs/installation.md\n');
+}
 
 const app = createApp({
   base: process.env.PASSENGER_BASE_URI ?? '/pun/sys/ood-agent',

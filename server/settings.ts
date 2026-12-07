@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
+import { listedAsWrite } from './tools/classify.js';
 
 export const DEFAULT_SETTINGS_PATH = '/etc/ood/config/apps/ood-agent/config.yml';
 export const DEFAULT_HELPER = '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio';
@@ -95,7 +96,10 @@ export interface Connect {
 }
 
 export interface ToolServer {
-  command: string;
+  /** The command that runs the server, on this host. A server has a command or a url, never both. */
+  command?: string;
+  /** The address of a server reached over MCP's Streamable HTTP, such as a site's documentation service. */
+  url?: string;
   args: string[];
   env: string[];
   display: string;
@@ -118,9 +122,13 @@ export interface Settings {
   ood_api: { command: string };
   /**
    * writes: tools that always need approval. off: tools never offered. An
-   * entry without a server prefix names that tool on every server.
+   * entry without a server prefix names that tool on every server. reads:
+   * tools, by their full offered name, that the site vouches are reads
+   * although a word of their name is a write verb, such as Globus's
+   * globus_transfer_list_directory; honoured only for a tool that also says
+   * it is read-only.
    */
-  tools: { writes: string[]; off: string[] };
+  tools: { writes: string[]; off: string[]; reads: string[] };
   servers: Record<string, ToolServer>;
   limits: Limits;
   context: ContextSettings;
@@ -194,7 +202,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   strict: null,
   model: ['base_url', 'name', 'api_key_file', 'local_http'],
   ood_api: ['command'],
-  tools: ['writes', 'off'],
+  tools: ['writes', 'off', 'reads'],
   servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
@@ -325,7 +333,7 @@ function theme(value: unknown, where = 'ui.theme', guarded = false): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
+const SERVER_KEYS = ['command', 'url', 'local_http', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
 /** The most of a server's prompt, in bytes. */
 export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
 /** The most of all servers' prompts together, in bytes, since each run carries them. */
@@ -382,7 +390,15 @@ function oauthSettings(value: unknown, name: string, where: string): OAuth {
   }
   const scopes = strings(value.scopes, `${where}.scopes`);
   if (scopes.length === 0) fail(`${where}.scopes must list at least one scope`);
-  if (scopes.some((scope) => /\s/.test(scope))) fail(`${where}.scopes must not hold spaces; list each scope`);
+  // A space separates scopes, so one may hold spaces only inside [...], where
+  // Globus lists a scope's dependent scopes, such as a collection's
+  // data_access, and those may nest; no other whitespace anywhere.
+  const outside = (scope: string): string => {
+    let rest = scope;
+    for (let inner = rest.replace(/\[[^[\]]*\]/g, ''); inner !== rest; inner = rest.replace(/\[[^[\]]*\]/g, '')) rest = inner;
+    return rest;
+  };
+  if (scopes.some((scope) => /[^\S ]/.test(scope) || / /.test(outside(scope)))) fail(`${where}.scopes must not hold spaces outside [...] or other whitespace; list each scope`);
   const refresh = flag(value.refresh, `${where}.refresh`, false);
   if (scopes.includes('offline_access') && !refresh) fail(`${where}: offline_access asks for a refresh token, so it needs refresh: true`);
   return {
@@ -498,8 +514,19 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   for (const key of Object.keys(entry)) {
     if (!SERVER_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
   }
-  const command = text(entry.command, `${where}.command`);
-  if (!isAbsolute(command)) fail(`${where}.command must be an absolute path`);
+  // A server is a command on this host, or one reached at a url.
+  const remote = entry.url !== undefined;
+  if (remote) {
+    if (entry.command !== undefined) fail(`${where}: a server has a command or a url, not both`);
+    for (const key of ['args', 'env', 'connect']) {
+      if (entry[key] !== undefined) fail(`${where}.${key} is for a server run by command, not one at a url`);
+    }
+  } else if (entry.local_http !== undefined) fail(`${where}.local_http is for a server at a url`);
+  // Kept as written: a trailing slash can be part of the address, and redirects are not followed.
+  const address = remote ? url(entry.url, `${where}.url`, flag(entry.local_http, `${where}.local_http`, false) || reading.development, `${where}.local_http`, true) : undefined;
+  if (address !== undefined && new URL(address).username + new URL(address).password !== '') fail(`${where}.url must not hold a user name or password`);
+  const command = remote ? undefined : text(entry.command, `${where}.command`);
+  if (command !== undefined && !isAbsolute(command)) fail(`${where}.command must be an absolute path`);
   const env = strings(entry.env, `${where}.env`);
   for (const variable of env) {
     if (!ENV_NAME.test(variable) || variable.startsWith('OOD_API_')) {
@@ -513,7 +540,8 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   }
   if (prompt !== undefined && Buffer.byteLength(prompt) > MAX_SERVER_PROMPT_BYTES) fail(`${where}.prompt is over ${MAX_SERVER_PROMPT_BYTES} bytes`);
   return {
-    command,
+    ...(command === undefined ? {} : { command }),
+    ...(address === undefined ? {} : { url: address }),
     args: strings(entry.args, `${where}.args`),
     env,
     display: text(entry.display, `${where}.display`),
@@ -532,7 +560,7 @@ function hostName(value: unknown): string | undefined {
   return value;
 }
 
-function url(value: unknown, name: string, anyPort: boolean): string {
+function url(value: unknown, name: string, anyPort: boolean, flagName = 'model.local_http', exact = false): string {
   const raw = text(value, name);
   let parsed: URL;
   try {
@@ -545,9 +573,15 @@ function url(value: unknown, name: string, anyPort: boolean): string {
   // model.local_http, or development, allows any port on this host.
   const port = parsed.port === '' ? 80 : Number(parsed.port);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback(parsed.hostname) && (port < 1024 || anyPort))) {
-    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or on any port with model.local_http: true`);
+    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or to 127.x.x.x or [::1] on any port with ${flagName}: true`);
   }
-  return raw.replace(/\/+$/, '');
+  // localhost may be ::1 as well as 127.0.0.1, and a service listening on one
+  // alone leaves the other free on a port any user may take; outside
+  // development, where every user is one, the address names one of them.
+  if (parsed.protocol === 'http:' && parsed.hostname === 'localhost' && port >= 1024 && !reading.development) {
+    fail(`${name} must name 127.0.0.1 or [::1], not localhost, on a port of 1024 or above`);
+  }
+  return exact ? raw : raw.replace(/\/+$/, '');
 }
 
 /** Where key files live: ood-api's file tools refuse everything under it. */
@@ -630,7 +664,8 @@ function profiles(value: unknown, base: Settings): Record<string, Profile> {
     }
     const prompt = sub('prompt', KNOWN.prompt!);
     if (prompt.file !== undefined) profile.prompt = { file: promptFile(prompt.file) };
-    const tools = sub('tools', KNOWN.tools!);
+    // A profile may only narrow, so it cannot vouch for reads.
+    const tools = sub('tools', ['writes', 'off']);
     if (Object.keys(tools).length > 0) {
       profile.tools = {
         ...(tools.writes === undefined ? {} : { writes: strings(tools.writes, `${where}.tools.writes`) }),
@@ -685,6 +720,7 @@ export function forProfile(settings: Settings, name: string | undefined): Settin
     tools: {
       writes: [...new Set([...settings.tools.writes, ...(profile.tools?.writes ?? [])])],
       off: [...new Set([...settings.tools.off, ...(profile.tools?.off ?? [])])],
+      reads: settings.tools.reads.filter((entry) => !(profile.tools?.writes ?? []).some((write) => listedAsWrite(entry, [write]))),
     },
     servers: Object.fromEntries(Object.entries(settings.servers).filter(([server]) => !off.has(server))),
     approvals: { ...settings.approvals, ...(profile.injection_check ? { injection_check: profile.injection_check } : {}) },
@@ -726,7 +762,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
         ...(localHttp ? { local_http: true } : {}),
       },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
-      tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off') },
+      tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off'), reads: strings(tools.reads, 'tools.reads') },
       servers: servers(raw.servers),
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
@@ -765,6 +801,10 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     toolEntries(settings, settings.tools.writes, 'tools.writes');
     toolEntries(settings, settings.tools.off, 'tools.off');
+    toolEntries(settings, settings.tools.reads, 'tools.reads');
+    for (const entry of settings.tools.reads) {
+      if (listedAsWrite(entry, settings.tools.writes)) fail(`tools.reads and tools.writes both name ${entry}`);
+    }
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
     }

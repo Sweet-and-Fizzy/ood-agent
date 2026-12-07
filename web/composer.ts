@@ -10,6 +10,7 @@ import { LitElement, html, nothing, type PropertyValues } from 'lit';
 import { icon } from './icons.js';
 import type { Config } from './api.js';
 import { t } from './strings.js';
+import { isMac } from './thread.js';
 
 export class AgentComposer extends LitElement {
   static override properties = {
@@ -18,6 +19,7 @@ export class AgentComposer extends LitElement {
     notice: { attribute: false },
     config: { attribute: false },
     history: { attribute: false },
+    questionNav: { attribute: false },
   };
 
   declare busy: boolean;
@@ -27,6 +29,8 @@ export class AgentComposer extends LitElement {
   declare config: Pick<Config, 'disclaimer' | 'supportUrl' | 'privacyUrl'> | null;
   /** The conversation's questions, oldest first, for Up and Down to bring back. */
   declare history: string[];
+  /** Offers Previous and Next question, under the box, once a conversation has two questions. */
+  declare questionNav: boolean;
   private refocus = false;
   /** Which question Up or Down brought back, while it is unchanged in the box. */
   private recalled: number | null = null;
@@ -38,6 +42,7 @@ export class AgentComposer extends LitElement {
     this.notice = '';
     this.config = null;
     this.history = [];
+    this.questionNav = false;
   }
 
   override createRenderRoot(): HTMLElement {
@@ -165,6 +170,20 @@ export class AgentComposer extends LitElement {
     if (this.refocus) this.focusInput();
   }
 
+  /** Previous and Next question: below the box, so they never cover what is written in the thread. */
+  private questionButtons() {
+    const mac = isMac();
+    const keys = (arrow: string) => t(mac ? 'question_keys_mac' : 'question_keys', { arrow });
+    const step = (direction: -1 | 1) => this.dispatchEvent(new CustomEvent('oa-question', { detail: { step: direction }, bubbles: true }));
+    return html`
+      <div class="question-nav" role="group" aria-label=${t('question_nav')}>
+        <button type="button" class="btn ghost icon-btn question-prev" aria-label=${t('question_prev')} title=${`${t('question_prev')} (${keys('↑')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowUp' : 'Alt+Shift+ArrowUp'}
+                @click=${() => step(-1)}>${icon('up')}</button>
+        <button type="button" class="btn ghost icon-btn question-next" aria-label=${t('question_next')} title=${`${t('question_next')} (${keys('↓')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowDown' : 'Alt+Shift+ArrowDown'}
+                @click=${() => step(1)}>${icon('down')}</button>
+      </div>`;
+  }
+
   private footer() {
     const config = this.config;
     const links = [
@@ -187,6 +206,7 @@ export class AgentComposer extends LitElement {
             : html`<button type="submit" class="btn primary icon-btn send" aria-label=${t('send')} title=${t('send')}>${icon('send')}</button>`}
         </div>
         <div class="composer-meta">
+          ${this.questionNav ? this.questionButtons() : nothing}
           <p id="composer-notice" class="notice">${this.notice ? html`${icon('info')}<span>${this.notice}</span>` : nothing}</p>
           <p id="composer-hint" class="hint" ?data-explains=${this.waiting || this.busy}>${hint}</p>
         </div>

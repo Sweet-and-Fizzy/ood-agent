@@ -123,7 +123,7 @@ export class AgentThread extends LitElement {
     scheme: { attribute: false },
     widget: { attribute: false },
     atEnd: { state: true },
-    scrolls: { state: true },
+    sending: { attribute: false },
   };
 
   /** The answers that end an exchange, which are the ones that can be rated, as in ACCESS. */
@@ -165,8 +165,10 @@ export class AgentThread extends LitElement {
   declare widget: boolean;
   /** The view is at the end, so Scroll to bottom is not offered. */
   declare atEnd: boolean;
-  /** The messages are taller than the view, so moving between questions means something. */
-  declare scrolls: boolean;
+  /** This page's own run is under way, such as one sending the cards' answers. */
+  declare sending: boolean;
+  /** Whether the messages are taller than the view; told to the page as oa-scrolls. */
+  private scrolls: boolean;
   private mode: Mode = 'follow';
   private anchor: Anchor | null = null;
   private anchorBehavior: ScrollBehavior = 'auto';
@@ -212,6 +214,7 @@ export class AgentThread extends LitElement {
     this.scheme = 'light';
     this.widget = false;
     this.atEnd = true;
+    this.sending = false;
     this.scrolls = false;
   }
 
@@ -369,8 +372,12 @@ export class AgentThread extends LitElement {
   private measure(): boolean {
     const atEnd = this.scrollHeight - this.scrollTop - this.clientHeight <= AT_END_PX;
     if (atEnd !== this.atEnd) this.atEnd = atEnd;
+    // Previous and Next question mean something only when the messages are taller than the view.
     const scrolls = this.scrollHeight - this.clientHeight > AT_END_PX;
-    if (scrolls !== this.scrolls) this.scrolls = scrolls;
+    if (scrolls !== this.scrolls) {
+      this.scrolls = scrolls;
+      this.emit('oa-scrolls', { scrolls });
+    }
     return atEnd;
   }
 
@@ -578,32 +585,13 @@ export class AgentThread extends LitElement {
       ${this.floating()}`;
   }
 
-  /**
-   * Previous and next question, when there are two to move between and the
-   * view scrolls, and the way to the end when away from it. While Previous
-   * and Next show, the way to the end keeps its place even when it is not
-   * offered, so no button moves under the pointer between presses.
-   */
+  /** The way to the end, when the view is away from it. Previous and Next question are under the message box. */
   private floating() {
-    const questions = this.items.filter((item) => item.kind === 'user').length;
-    const between = questions >= 2 && this.scrolls;
-    const toEnd = !this.atEnd && this.items.length > 0;
-    if (!between && !toEnd) return nothing;
-    const mac = isMac();
-    const keys = (arrow: string) => t(mac ? 'question_keys_mac' : 'question_keys', { arrow });
+    if (this.atEnd || this.items.length === 0) return nothing;
     return html`
       <div class="to-end">
         <div class="floating">
-          ${between ? html`
-            <div class="question-nav" role="group" aria-label=${t('question_nav')}>
-              <button type="button" class="btn icon-btn question-prev" aria-label=${t('question_prev')} title=${`${t('question_prev')} (${keys('↑')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowUp' : 'Alt+Shift+ArrowUp'}
-                      @click=${() => this.goToQuestion(-1)}>${icon('up')}</button>
-              <button type="button" class="btn icon-btn question-next" aria-label=${t('question_next')} title=${`${t('question_next')} (${keys('↓')})`} aria-keyshortcuts=${mac ? 'Meta+Alt+ArrowDown' : 'Alt+Shift+ArrowDown'}
-                      @click=${() => this.goToQuestion(1)}>${icon('down')}</button>
-            </div>` : nothing}
-          ${toEnd ? html`
-            <button type="button" class="btn icon-btn scroll-end" aria-label=${t('scroll_to_end')} title=${t('scroll_to_end')} @click=${() => this.scrollToBottom()}>${icon('end')}</button>`
-            : html`<span class="scroll-end-slot" aria-hidden="true"></span>`}
+          <button type="button" class="btn icon-btn scroll-end" aria-label=${t('scroll_to_end')} title=${t('scroll_to_end')} @click=${() => this.scrollToBottom()}>${icon('end')}</button>
         </div>
       </div>`;
   }
@@ -705,10 +693,21 @@ export class AgentThread extends LitElement {
     const decide = (approve: boolean | null) => this.emit('oa-decide', { interrupt, approve });
     const expires = interrupt.expiresAt ? new Date(interrupt.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
     const label = `approval-${interrupt.id}`;
+    // Answered and sent from this page: while the answer goes on, the card is
+    // one line, and the tool's own step above it shows how the change is
+    // going. Not while another window is answering, when nothing was sent from
+    // here; should the send be refused, the run ends and the whole card comes back.
+    if (decided !== undefined && this.sending) {
+      return html`
+      <p class="approval-sent" data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''} data-answer=${decided ? 'approve' : 'reject'}>
+        ${icon(decided ? 'check' : 'close')}<span>${t(decided ? 'approval_sent_confirm' : 'approval_sent_decline', { title: '' })}<bdi>${title}</bdi></span>
+      </p>`;
+    }
     return html`
       <section class="approval" role="group" aria-labelledby=${label} aria-describedby=${`${label}-about`} data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''}>
         <p class="approval-kicker">${icon('alert')}${t('approval_kicker')}</p>
-        <h3 id=${label}>${title}</h3>
+        <h3 id=${label}><bdi>${title}</bdi></h3>
+        ${meta.tool?.includes('__') ? html`<p class="approval-tool"><code>${meta.tool}</code></p>` : nothing}
         <div id=${`${label}-about`}>
           ${meta.destructive !== false ? html`<p class="approval-warning" data-warning="destructive">${icon('alert')}<span>${t('approval_destructive')}</span></p>` : nothing}
           ${meta.mayHaveRun ? html`<p class="approval-warning" data-warning="may-have-run">${icon('alert')}<span>${t('approval_may_have_run')}</span></p>` : nothing}

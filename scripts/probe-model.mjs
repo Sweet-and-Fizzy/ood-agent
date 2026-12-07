@@ -43,6 +43,11 @@ if (endpoint.protocol !== 'https:' && !(endpoint.protocol === 'http:' && local &
   console.error('--base-url must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or on any port with --local-http, as the app requires');
   process.exit(2);
 }
+// localhost may be ::1 as well as 127.0.0.1, so on a port any user may take, the address names one.
+if (endpoint.protocol === 'http:' && endpoint.hostname === 'localhost' && port >= 1024 && process.env.OOD_AGENT_ENV !== 'development') {
+  console.error('--base-url must name 127.0.0.1 or [::1], not localhost, on a port of 1024 or above, as the app requires');
+  process.exit(2);
+}
 const timeoutSeconds = Number(values.timeout);
 if (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0) {
   console.error('--timeout must be a number of seconds');

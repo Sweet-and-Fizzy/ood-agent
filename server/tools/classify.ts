@@ -47,17 +47,28 @@ export function listedAsWrite(name: string, siteWrites: readonly string[]): bool
  * or its server has `egress: false`, by which the site says the server
  * reaches only addresses it set. An ood-api tool is a change when it says
  * `openWorldHint: true`.
+ *
+ * `siteReads` (tools.reads) names tools, by their full offered name, that the
+ * site vouches are reads although a word of their name is a write verb, such
+ * as Globus's globus_transfer_list_directory, whose "transfer" is a namespace.
+ * It lifts only that rule, and only for a tool that says it is read-only.
  */
 export function isWrite(
   tool: Pick<Tool, 'name' | 'annotations'>,
   siteWrites: readonly string[],
-  servers: Readonly<Record<string, { egress?: boolean }>> = {},
+  servers: Readonly<Record<string, { egress?: boolean; url?: string }>> = {},
+  siteReads: readonly string[] = [],
 ): boolean {
   if (tool.annotations?.readOnlyHint !== true) return true;
-  if (nameWords(tool.name).some((word) => (WRITE_VERBS as readonly string[]).includes(word))) return true;
+  if (!siteReads.includes(tool.name) && nameWords(tool.name).some((word) => (WRITE_VERBS as readonly string[]).includes(word))) return true;
   const { server } = parts(tool.name);
-  const egress = server !== '' && Object.hasOwn(servers, server) ? servers[server]?.egress : undefined;
+  const settings = server !== '' && Object.hasOwn(servers, server) ? servers[server] : undefined;
+  const egress = settings?.egress;
   if (egress === true) return true;
+  // A server at a url off this host is itself somewhere else: every call
+  // sends its arguments there, whatever its tools say about where they reach,
+  // so only the site's egress: false lets one run without a card.
+  if (settings?.url !== undefined && !onThisHost(settings.url) && egress !== false) return true;
   // MCP's default for a missing openWorldHint is an open world, so a tool on
   // an extra server must say otherwise, or its site must, to run without a card.
   if (egress !== false && (server === '' ? tool.annotations.openWorldHint === true : tool.annotations.openWorldHint !== false)) return true;
@@ -79,4 +90,10 @@ export function boundRead(name: string, args: Record<string, unknown>): Record<s
   if (name !== 'read_file') return args;
   const asked = typeof args.max_size === 'number' && args.max_size > 0 ? args.max_size : READ_FILE_LIMIT;
   return { ...args, max_size: Math.min(asked, READ_FILE_LIMIT) };
+}
+
+/** Whether a server's address is on the portal host itself, where its arguments never leave the host. */
+function onThisHost(url: string): boolean {
+  const host = new URL(url).hostname;
+  return host === 'localhost' || host === '[::1]' || /^127(\.\d{1,3}){3}$/.test(host);
 }

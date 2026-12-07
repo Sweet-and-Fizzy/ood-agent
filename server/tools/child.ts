@@ -4,8 +4,64 @@
 // request still in flight, so a close waits until every read and write has
 // returned.
 import { scrub, scrubError, scrubValue } from './scrub.js';
-import { Client, type Tool } from '@modelcontextprotocol/client';
+import { Client, StreamableHTTPClientTransport, type Tool } from '@modelcontextprotocol/client';
 import { ChildTransport } from './transport.js';
+
+/** How long a server at a url is given to answer that its session is over. */
+const END_SESSION_MS = 5000;
+
+/** The most of one HTTP answer from a server at a url that is read; more ends the connection. */
+export const MAX_REMOTE_ANSWER_BYTES = 8 * 1024 * 1024;
+
+/** The most of an error's message kept, for the log and the model. */
+const MAX_ERROR_CHARS = 500;
+
+/**
+ * An error's message cut short and on one line, since a server's error can
+ * carry its whole answer, and a log line must not be made into several.
+ */
+function bounded(error: unknown): unknown {
+  if (!(error instanceof Error)) return error;
+  const flat = error.message.replace(/[\u0000-\u001f\u007f]+/g, ' ');
+  const message = flat.length > MAX_ERROR_CHARS ? `${flat.slice(0, MAX_ERROR_CHARS)}…` : flat;
+  if (message === error.message) return error;
+  // Changed in place, so its kind still says what happened; one whose message cannot change is replaced.
+  try {
+    error.message = message;
+    return error;
+  } catch {
+    return Object.assign(new Error(message, { cause: error }), { name: error.name });
+  }
+}
+
+/**
+ * fetch for a server at a url: no redirects, since the site named this
+ * address and no other, and no more than MAX_REMOTE_ANSWER_BYTES of any
+ * answer, so a server that sends without end cannot fill the per-user
+ * server's memory. Past the cap the download stops and `overflow` ends the
+ * connection, so a request waiting on a stream of events fails at once
+ * rather than at its timeout.
+ */
+function remoteFetch(overflow: () => void) {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const response = await fetch(input, { ...init, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel();
+      throw new Error(`the server answered with a redirect to ${response.headers.get('location') ?? 'another address'}, which is not followed; give its exact address`);
+    }
+    if (!response.body) return response;
+    let seen = 0;
+    const capped = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        seen += chunk.byteLength;
+        if (seen <= MAX_REMOTE_ANSWER_BYTES) return controller.enqueue(chunk);
+        controller.error(new Error(`the server's answer was over ${MAX_REMOTE_ANSWER_BYTES} bytes`));
+        overflow();
+      },
+    }));
+    return new Response(capped, { status: response.status, statusText: response.statusText, headers: response.headers });
+  };
+}
 
 /** Replaced with the package version when the bundle is built. */
 declare const AGENT_VERSION: string;
@@ -46,13 +102,14 @@ export class ToolChild {
   private writing = false;
   private reads = 0;
   private closed = false;
+  private ended = false;
 
   /** The token this child was given, kept to scrub its answers; never a plain property. */
   readonly #token?: string;
 
   private constructor(
     private readonly client: Client,
-    private readonly transport: ChildTransport,
+    private readonly transport: ChildTransport | StreamableHTTPClientTransport,
     /** The protocol version the child and the agent agreed on, for logs and tests. */
     readonly protocolVersion: string,
     token?: string,
@@ -79,6 +136,34 @@ export class ToolChild {
     return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown', token);
   }
 
+  /**
+   * Connects to a server at a url over MCP's Streamable HTTP. It holds no
+   * credential, so there is nothing to scrub from its answers.
+   */
+  static async connect(url: string, timeoutMs: number): Promise<ToolChild> {
+    // No reconnecting: a session lasts one run, and a server must not be able to make the agent call it back without end.
+    // The delays are required by the type and unused with maxRetries 0.
+    const transport: StreamableHTTPClientTransport = new StreamableHTTPClientTransport(new URL(url), {
+      fetch: remoteFetch(() => void transport.close()),
+      reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
+    });
+    const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
+    // Failures outside a request, such as the event stream ending, go to the log, cut short.
+    client.onerror = (error) => {
+      const message = (bounded(error) as Error).message;
+      // Reconnecting is off, so the SDK's note that it has given up says nothing the failed call does not.
+      if (message.startsWith('Maximum reconnection attempts')) return;
+      process.stderr.write(`ood-agent: tool server at ${new URL(url).host}: ${message}\n`);
+    };
+    try {
+      await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
+    } catch (error) {
+      void transport.close();
+      throw bounded(error);
+    }
+    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
+  }
+
   /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
   toJSON(): Record<string, never> {
     return {};
@@ -93,7 +178,7 @@ export class ToolChild {
       const { tools } = await this.client.listTools(undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
       return this.#token === undefined ? tools : (scrubValue(tools, this.#token) as Tool[]);
     } catch (error) {
-      throw scrubError(error, this.#token);
+      throw bounded(scrubError(error, this.#token));
     }
   }
 
@@ -111,7 +196,7 @@ export class ToolChild {
       const text = contents.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('\n');
       return this.#token === undefined ? text : scrub(text, this.#token);
     } catch (error) {
-      throw scrubError(error, this.#token);
+      throw bounded(scrubError(error, this.#token));
     } finally {
       this.reads--;
       this.endIfDone();
@@ -129,7 +214,7 @@ export class ToolChild {
       });
       return toolResult(result, this.#token);
     } catch (error) {
-      throw scrubError(error, this.#token);
+      throw bounded(scrubError(error, this.#token));
     } finally {
       this.reads--;
       this.endIfDone();
@@ -147,7 +232,7 @@ export class ToolChild {
       });
       return toolResult(result, this.#token);
     } catch (error) {
-      throw scrubError(error, this.#token);
+      throw bounded(scrubError(error, this.#token));
     } finally {
       this.writing = false;
       this.endIfDone();
@@ -161,13 +246,29 @@ export class ToolChild {
   }
 
   private endIfDone(): void {
-    if (this.closed && !this.writing && this.reads === 0) void this.transport.close();
+    if (!this.closed || this.writing || this.reads > 0 || this.ended) return;
+    this.ended = true;
+    const transport = this.transport;
+    // A server at a url is told the session is over, as far as it answers, then the connection ends.
+    if (transport instanceof ChildTransport) void transport.close();
+    else {
+      // Told the session is over, but not waited on for long: closing aborts a request still waiting.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const told = transport.terminateSession().catch(() => {});
+      void Promise.race([told, new Promise((resolve) => { timer = setTimeout(resolve, END_SESSION_MS).unref(); })]).finally(() => {
+        clearTimeout(timer);
+        void transport.close();
+      });
+    }
   }
 
   /** Stops the child at once, for a read past its limit. Refused while a write is in flight. */
   kill(): void {
     if (this.writing) throw new ChildBusy();
     this.closed = true;
-    this.transport.kill();
+    // A server at a url has no process to stop; its connection is ended, and its session left to expire.
+    this.ended = true;
+    if (this.transport instanceof ChildTransport) this.transport.kill();
+    else void this.transport.close();
   }
 }
