@@ -89,7 +89,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 - Open OnDemand 4.1 or later, whose packages bring the Node 22 the assistant runs on.
 - ood-api v0.6.1 or later, installed as a system app; v0.7.0 or later lets a job's card say whether Slurm would take it. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway. The [model probe](docs/models.md#checking-a-model-before-turning-it-on) checks one before you turn the assistant on.
-- For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.1.0 or later; see [XDMoD](docs/servers/xdmod.md).
+- For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.2.0 or later, or 0.1.0 with the first release's Connect settings; see [XDMoD](docs/servers/xdmod.md).
 
 ## Install
 
