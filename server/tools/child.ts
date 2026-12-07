@@ -149,7 +149,12 @@ export class ToolChild {
     });
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     // Failures outside a request, such as the event stream ending, go to the log, cut short.
-    client.onerror = (error) => process.stderr.write(`ood-agent: tool server at ${new URL(url).host}: ${(bounded(error) as Error).message}\n`);
+    client.onerror = (error) => {
+      const message = (bounded(error) as Error).message;
+      // Reconnecting is off, so the SDK's note that it has given up says nothing the failed call does not.
+      if (message.startsWith('Maximum reconnection attempts')) return;
+      process.stderr.write(`ood-agent: tool server at ${new URL(url).host}: ${message}\n`);
+    };
     try {
       await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
     } catch (error) {
