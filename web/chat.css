@@ -488,28 +488,15 @@ ood-agent-thread:focus-visible {
   bottom: 0;
   z-index: 1;
   height: 0;
-  max-width: var(--measure);
-  margin: 0 auto;
 }
 
-.to-end .floating,
-.to-end .question-nav {
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-2);
-}
-
+/* Beside the reading column, in the space at its side, when there is room
+   for the buttons and a gap; in a narrower view, at the thread's edge, over
+   the text's end, as a single Scroll to bottom always was. */
 .to-end .floating {
   position: absolute;
-  inset-inline-end: var(--s-5);
+  inset-inline-end: max(var(--s-4), calc((100% - var(--measure)) / 2 - 2.75rem - var(--s-5)));
   bottom: var(--s-3);
-}
-
-/* Holds the place of Scroll to bottom while it is not offered, so Previous and Next stay put. */
-.to-end .scroll-end-slot {
-  display: block;
-  width: 2.75rem;
-  height: 2.75rem;
 }
 
 .to-end .btn {
@@ -756,6 +743,13 @@ ood-agent-thread:focus-visible {
   overflow-x: auto;
   border: 1px solid var(--border);
   border-radius: var(--r);
+  /* A shadow on a side with more columns, which the browser may not show a scrollbar for:
+     the covers scroll with the table and hide each shadow at its own end. */
+  background:
+    linear-gradient(to right, var(--bg) 30%, transparent) left / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--bg) 30%, transparent) right / 2.5rem 100% no-repeat local,
+    radial-gradient(farthest-side at 0 50%, color-mix(in srgb, var(--fg) 18%, transparent), transparent) left / 0.875rem 100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, color-mix(in srgb, var(--fg) 18%, transparent), transparent) right / 0.875rem 100% no-repeat scroll;
 }
 
 .table-wrap:focus-visible {
@@ -811,6 +805,15 @@ tbody tr:last-child td {
   font-size: var(--t-lg);
   font-weight: 600;
   line-height: var(--lh-tight);
+  overflow-wrap: anywhere;
+}
+
+/* An added server's tool, by its own name, right under the title its server gave it. */
+.approval-tool {
+  margin: -0.25rem 0 var(--s-2);
+  color: var(--muted);
+  font-size: var(--t-xs);
+  overflow-wrap: anywhere;
 }
 
 .approval-hint {
@@ -1044,6 +1047,20 @@ ood-agent-composer {
   font-size: var(--t-xs);
 }
 
+/* Previous and Next question, at the start of the row under the box. */
+.composer-meta .question-nav {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-block-start: -0.25rem;
+  margin-inline-start: calc(var(--s-1) * -1);
+}
+
+.composer-meta .question-nav .icon-btn {
+  width: 1.75rem;
+  min-height: 1.75rem;
+}
+
 .notice {
   display: flex;
   gap: 0.375rem;
@@ -1260,6 +1277,16 @@ ood-agent-composer {
 }
 
 
+
+/* A card once answered and sent, while the answer goes on. */
+.approval-sent {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
 
 .approval-warning {
   display: flex;

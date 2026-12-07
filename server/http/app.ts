@@ -326,7 +326,7 @@ export function createApp(options: AppOptions): RequestListener & {
       calls: c.calls.map((r) => ({
         id: r.id,
         tool: r.name,
-        title: displayName(r.name),
+        title: displayName(r.name, r.title),
         arguments: r.arguments,
         state: r.state,
         running: runner.stillRunning(c, r),

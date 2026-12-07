@@ -646,7 +646,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
   });
 
   await section('two cards', async () => {
-    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"11"}' }, { name: 'cancel_job', arguments: '{"job_id":"12"}' }] }, { text: 'Both handled.' });
+    // The approved change takes a moment, so the cards can be seen while the answer goes on.
+    h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"11","delay_ms":800}' }, { name: 'cancel_job', arguments: '{"job_id":"12"}' }] }, { text: 'Both handled.' });
     await ask(page, 'cancel 11 and 12');
     await page.locator('.approval').nth(1).waitFor();
     await idle(page);
@@ -657,11 +658,15 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const f = await focused(page);
     check('two cards: focus moves to the next card\'s Reject', f?.answer === 'reject' && (await page.locator('.approval').nth(1).locator('[data-answer="reject"]').evaluate((b) => b.matches(':focus'))), JSON.stringify(f));
     await page.locator('.approval').nth(1).locator('[data-answer="reject"]').click();
+    await page.locator('.approval-sent').first().waitFor();
+    const sentLines = (await page.locator('.approval-sent').allTextContents()).map((s) => s.trim());
+    check('two cards: once both are answered and sent, each is one line while the answer goes on',
+      (await page.locator('.approval').count()) === 0 && sentLines.join(' | ') === 'Confirmed: Cancel a job | Declined: Cancel a job', sentLines.join(' | '));
     await page.locator('.msg-assistant', { hasText: 'Both handled.' }).waitFor();
     await idle(page);
     const sent = runPosts(state).slice(before);
     check('two cards: one request answers both', sent.length === 1 && sent[0]?.resume?.length === 2 && sent[0]?.resume?.map((r) => r.payload?.approve).join(',') === 'true,false');
-    check('two cards: only the approved write ran', h.calls().includes('received cancel_job {"job_id":"11"}') && !h.calls().includes('received cancel_job {"job_id":"12"}'));
+    check('two cards: only the approved write ran', h.calls().includes('received cancel_job {"job_id":"11","delay_ms":800}') && !h.calls().includes('received cancel_job {"job_id":"12"}'));
   });
 
   await section('scrolling', async () => {
@@ -768,6 +773,11 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
       return q ? q.querySelector('p').textContent : '';
     }`);
     const prev = page.locator('.question-prev');
+    const clear = await shadow<boolean>(page, `(r) => {
+      const thread = r.querySelector('ood-agent-thread').getBoundingClientRect();
+      return [...r.querySelectorAll('.question-prev, .question-next')].every((b) => b.getBoundingClientRect().top >= thread.bottom);
+    }`);
+    check('questions: Previous and Next sit under the message box, never over the thread', clear);
     check('questions: Previous and Next are offered in a conversation of several questions, with their shortcut',
       (await prev.isVisible()) && (await page.locator('.question-next').isVisible()) && /Alt\+(Shift\+)?ArrowUp/.test((await prev.getAttribute('aria-keyshortcuts')) ?? ''));
     await axe(page, 'thread with question navigation');
@@ -1593,6 +1603,55 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
 
   check('widget: no console errors or CSP violations', state.errors.length === 0, state.errors.join(' | '));
   await context.close().catch(() => {});
+}
+
+/**
+ * While a server is connected and the user was active lately, the page asks
+ * after the connection every minute, so Open OnDemand's idle stop does
+ * not drop the sign-in; half an hour after the last input it stops asking.
+ */
+async function keepAlive(browser: Browser, url: string): Promise<void> {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+  const page = await context.newPage();
+  await page.clock.install();
+  let asks = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && request.url().endsWith('/api/connect/xdmod')) asks++;
+  });
+  await section('keep alive', async () => {
+    await page.goto(url);
+    await page.locator('.connect-open').waitFor();
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't0k-warn', accept_warning: true }) }));
+    await page.reload();
+    await page.locator('.connect-open[data-connected]').waitFor();
+    const start = asks;
+    await page.clock.runFor(65_000);
+    await page.waitForTimeout(200);
+    check('keep alive: with a server connected, an open page asks after it within a minute', asks > start, `${start} -> ${asks}`);
+    await page.clock.runFor(31 * 60_000);
+    await page.waitForTimeout(200);
+    const idle = asks;
+    await page.clock.runFor(5 * 60_000);
+    await page.waitForTimeout(200);
+    check('keep alive: half an hour after the last input it stops asking', asks === idle, `${idle} -> ${asks}`);
+    await page.mouse.click(5, 400);
+    await page.clock.runFor(65_000);
+    await page.waitForTimeout(200);
+    check('keep alive: input starts it again', asks > idle, `${idle} -> ${asks}`);
+    // The sign-in ends elsewhere, here by another window disconnecting: the bar shows it by the next ask.
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
+    await page.clock.runFor(65_000);
+    await page.locator('.connect-open:not([data-connected])').waitFor();
+    check('keep alive: a sign-in that ended elsewhere shows on the bar', true);
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
+    await page.reload();
+    await page.locator('.connect-open:not([data-connected])').waitFor();
+    const unconnected = asks;
+    await page.clock.runFor(5 * 60_000);
+    await page.waitForTimeout(200);
+    check('keep alive: with nothing connected it never asks', asks === unconnected, `${unconnected} -> ${asks}`);
+  });
+  await context.close();
 }
 
 /** A site with no server to connect shows no Connect button and no dialog for it. */
@@ -2480,6 +2539,7 @@ void (async () => {
     await fullPage(browser, h, url);
     await darkAndNarrow(browser, url);
     await widget(browser, h, url);
+    await keepAlive(browser, url);
     await charts(browser);
   } finally {
     await browser.close();

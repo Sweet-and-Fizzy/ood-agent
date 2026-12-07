@@ -100,6 +100,12 @@ interface Run {
   stopping: boolean;
 }
 
+/** How often an open page asks after its connections: well under Open OnDemand's 300-second idle stop, even as a background tab's timers are slowed. */
+const KEEP_ALIVE_MS = 60_000;
+/** How long after the user's last input the page keeps doing so. */
+const ACTIVE_FOR_MS = 30 * 60_000;
+const ACTIVITY = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
+
 export class AgentChat extends LitElement {
   static override styles = unsafeCSS(styles);
 
@@ -136,6 +142,7 @@ export class AgentChat extends LitElement {
     connectBusy: { state: true },
     connectName: { state: true },
     connectSignIn: { state: true },
+    threadScrolls: { state: true },
     scheme: { state: true },
   };
 
@@ -178,6 +185,8 @@ export class AgentChat extends LitElement {
   declare connectBusy: boolean;
   /** The tool server the Connect dialog is for. */
   declare connectName: string;
+  /** The thread's messages are taller than its view, so Previous and Next question are offered. */
+  declare threadScrolls: boolean;
   /** A sign-in started from the dialog: the provider's address, its state, and how it comes back. */
   declare connectSignIn: { url: string; state: string; callback: 'portal' | 'paste' } | undefined;
   /** The colour scheme in use, which charts draw their series for. */
@@ -229,6 +238,7 @@ export class AgentChat extends LitElement {
     this.connectWarned = false;
     this.connectBusy = false;
     this.connectName = '';
+    this.threadScrolls = false;
     this.connectSignIn = undefined;
     this.scheme = 'light';
   }
@@ -242,8 +252,41 @@ export class AgentChat extends LitElement {
     if (!this.widget) this.listShown = readListShown();
     this.schemeQuery.addEventListener('change', this.retheme);
     window.addEventListener('focus', this.recheckSignIns);
+    for (const kind of ACTIVITY) window.addEventListener(kind, this.active, { passive: true, capture: true });
+    document.addEventListener('visibilitychange', this.shown);
+    this.keepAlive = setInterval(this.stayAlive, KEEP_ALIVE_MS);
     void this.load();
   }
+
+  // Open OnDemand stops an app that has had no request for a few minutes,
+  // 300 seconds by default, and a sign-in is held only in the app's memory.
+  // So while a server is connected and the user has been active lately, the
+  // page asks after each connection now and then, which keeps the app up and
+  // shows on the bar a sign-in that ended anyway. Only lately: a page left
+  // open must not keep the user's portal session alive for good.
+  private lastActive = Date.now();
+  private keepAlive: ReturnType<typeof setInterval> | undefined;
+  /** Counts changes to each server's connection on the bar, so an answer from before one is not applied after it. */
+  private readonly connectionChanges = new Map<string, number>();
+  private readonly active = (): void => {
+    const away = Date.now() - this.lastActive;
+    this.lastActive = Date.now();
+    // Back after a gap, such as sleep: the bar is made right before a question is sent.
+    if (away > KEEP_ALIVE_MS) this.stayAlive();
+  };
+  private readonly shown = (): void => {
+    if (document.visibilityState === 'visible') this.active();
+  };
+  private readonly stayAlive = (): void => {
+    if (Date.now() - this.lastActive > ACTIVE_FOR_MS) return;
+    for (const entry of this.config?.connects ?? []) {
+      if (!entry.connected) continue;
+      const asked = this.connectionChanges.get(entry.name) ?? 0;
+      api.connect.status(entry.name).then((status) => {
+        if (!status.connected && asked === (this.connectionChanges.get(entry.name) ?? 0)) this.setConnected(entry.name, false, false);
+      }, () => {});
+    }
+  };
 
   // Back from the provider's tab: a sign-in finished there while no dialog
   // waited shows on the bar without a reload.
@@ -258,6 +301,9 @@ export class AgentChat extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    clearInterval(this.keepAlive);
+    for (const kind of ACTIVITY) window.removeEventListener(kind, this.active, { capture: true });
+    document.removeEventListener('visibilitychange', this.shown);
     clearTimeout(this.thankTimer);
     this.schemeQuery.removeEventListener('change', this.retheme);
     window.removeEventListener('focus', this.recheckSignIns);
@@ -556,6 +602,7 @@ export class AgentChat extends LitElement {
   }
 
   private setConnected(name: string, connected: boolean, verified: boolean, account?: string): void {
+    this.connectionChanges.set(name, (this.connectionChanges.get(name) ?? 0) + 1);
     const connects = this.config?.connects;
     if (this.config && connects) {
       this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified, account: connected ? account : undefined } : entry)) };
@@ -1565,11 +1612,14 @@ export class AgentChat extends LitElement {
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
               @oa-to-end=${() => this.composer?.focusInput({ preventScroll: true })}
+              .sending=${this.run !== null}
+              @oa-scrolls=${(event: CustomEvent<{ scrolls: boolean }>) => { this.threadScrolls = event.detail.scrolls; }}
               @oa-ask-again=${(event: CustomEvent<{ text: string }>) => this.composer?.recall(event.detail.text)}
               @oa-announce=${(event: CustomEvent<{ text: string }>) => this.announce(event.detail.text)}></ood-agent-thread>
             ${enabled ? html`
               <ood-agent-composer .busy=${this.busy || elsewhere} .waiting=${this.approvals.length > 0} .notice=${this.config?.notice ?? ''} .config=${this.config}
-                .history=${this.questions()}
+                .history=${this.questions()} .questionNav=${this.questions().length >= 2 && this.threadScrolls}
+                @oa-question=${(event: CustomEvent<{ step: -1 | 1 }>) => this.thread?.goToQuestion(event.detail.step)}
                 @oa-announce=${(event: CustomEvent<{ text: string }>) => this.announce(event.detail.text)}
                 @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;

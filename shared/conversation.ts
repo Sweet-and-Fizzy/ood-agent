@@ -148,6 +148,8 @@ export interface CallRecord {
   /** Further tool-call ids of identical writes merged into this one. */
   merged: string[];
   name: string;
+  /** The title the tool's server gave it when the call was made, for the page. */
+  title?: string;
   arguments: Record<string, unknown>;
   /** Whether the card warns that the change may be destructive. */
   destructive: boolean;

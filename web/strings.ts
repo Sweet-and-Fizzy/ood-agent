@@ -96,6 +96,8 @@ const STRINGS = {
   approval_expires: 'Expires at %{time}',
   approval_will_approve: 'You chose to confirm this.',
   approval_will_reject: 'You chose to decline this.',
+  approval_sent_confirm: 'Confirmed: %{title}',
+  approval_sent_decline: 'Declined: %{title}',
   approval_others: 'Answer the other requests above to send your answers.',
   approval_change: 'Change answer',
   // As in the ACCESS client, except that "Cancel" would be ambiguous on a card that cancels a job.

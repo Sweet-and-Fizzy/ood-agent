@@ -28,7 +28,7 @@ import { randomId } from '../store/files.js';
 import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
 import { boundRead, isDestructive, isWrite, listedAsWrite } from '../tools/classify.js';
-import { displayName } from '../tools/names.js';
+import { displayName, plainName, setToolTitle, toolTitle } from '../tools/names.js';
 import { ContextView, TOO_LONG, resultInfo, marked } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
@@ -307,7 +307,7 @@ export function interruptFor(c: Conversation, record: CallRecord, checking = tru
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
   const { reads: after, more: afterMore, instructions, unchecked: notChecked } = readsBefore(c, record, checking);
-  const name = displayName(record.name);
+  const name = displayName(record.name, record.title);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -575,6 +575,7 @@ export class RunTools {
         count += 1;
         bytes += size;
         this.up.add(server);
+        if (server !== '') setToolTitle(name, tool.title ?? tool.annotations?.title);
         const entry = { server, tool: { ...tool, name }, remote: tool.name };
         this.offered.set(name, entry);
         this.tools.push(entry.tool);
@@ -860,7 +861,7 @@ export class Runner {
         if (m.role === 'tool' && record.merged.includes(m.toolCallId) && m.content === WAITING) m.content = 'The same change as another call, which has its result.';
       }
     }
-    if (tell) this.note(conversation, `${displayName(record.name)} ${JSON.stringify(record.arguments)}: ${outcome}`);
+    if (tell) this.note(conversation, `${plainName(record.name)} ${JSON.stringify(record.arguments)}: ${outcome}`);
     record.reported = true;
   }
 
@@ -1080,6 +1081,10 @@ export class Runner {
         const removed = listedAsWrite(entry, this.settings.tools.off) || (entry.includes('__') && !Object.hasOwn(this.settings.servers, entry.slice(0, entry.indexOf('__'))));
         if (!removed && !tools.tools.some((tool) => listedAsWrite(tool.name, [entry]))) process.stderr.write(`ood-agent: tools.writes entry ${entry} matches no tool offered in this run\n`);
       }
+      for (const entry of this.settings.tools.reads) {
+        const removed = listedAsWrite(entry, this.settings.tools.off) || (entry.includes('__') && !Object.hasOwn(this.settings.servers, entry.slice(0, entry.indexOf('__'))));
+        if (!removed && !tools.tools.some((tool) => tool.name === entry)) process.stderr.write(`ood-agent: tools.reads entry ${entry} matches no tool offered in this run\n`);
+      }
       const offered = tools.availableServers().filter((name) => name !== '');
       const prompt = systemPrompt(
         this.settings,
@@ -1279,7 +1284,7 @@ export class Runner {
           }
           const parsed = args as Record<string, unknown>;
           const tool = found.tool;
-          if (!isWrite(tool, this.settings.tools.writes, this.settings.servers)) {
+          if (!isWrite(tool, this.settings.tools.writes, this.settings.servers, this.settings.tools.reads)) {
             reads.push({ call, server: found.server, remote: found.remote, args: parsed });
             continue;
           }
@@ -1686,12 +1691,13 @@ export class Runner {
       for (const older of c.calls) {
         if (older.state === 'pending' && !older.approved && older.name === call.name && !fresh.has(older.id)) {
           this.finish(c, older, 'superseded', 'Replaced by a changed version. Nothing was changed.', false);
-          notes.push(`${displayName(older.name)} ${JSON.stringify(older.arguments)}: ${older.outcome}`);
+          notes.push(`${plainName(older.name)} ${JSON.stringify(older.arguments)}: ${older.outcome}`);
         }
       }
       c.calls.push({
         id: call.id,
         merged: [],
+        ...(toolTitle(call.name) === undefined ? {} : { title: toolTitle(call.name) }),
         name: call.name,
         arguments: args,
         destructive: isDestructive(tool),
@@ -1751,13 +1757,13 @@ export class Runner {
       if (signal.aborted) throw new Stopped();
       const record = current().calls.find((r) => r.id === callId)!;
       const step = `tool:${record.id}`;
-      emitter.stepStarted(step, displayName(record.name));
+      emitter.stepStarted(step, displayName(record.name, record.title));
 
       // Check.
       const found = tools.available ? tools.find(record.name) : undefined;
       let problem: string | undefined;
       if (!found) problem = 'the tool is no longer offered at this site';
-      else if (!isWrite(found.tool, this.settings.tools.writes, this.settings.servers)) problem = 'the tool is no longer classed as a change';
+      else if (!isWrite(found.tool, this.settings.tools.writes, this.settings.servers, this.settings.tools.reads)) problem = 'the tool is no longer classed as a change';
       else if (tools.check(record.name, found.tool, record.arguments)) problem = 'its arguments no longer match the tool';
       else if (limits.write_seconds * 1000 > remaining()) problem = 'there is not enough time left in this turn';
       let child: ToolChild | undefined;

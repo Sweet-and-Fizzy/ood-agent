@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { inspect } from 'node:util';
 import { ChildBusy, ToolChild } from '../server/tools/child.js';
 import { boundRead, isDestructive, isWrite, listedAsWrite, nameWords } from '../server/tools/classify.js';
-import { displayName } from '../server/tools/names.js';
+import { displayName, plainName, plainTitle, setServerDisplays, setToolTitle } from '../server/tools/names.js';
 import { CLOSE_GRACE_MS, ChildTransport } from '../server/tools/transport.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
@@ -299,6 +299,39 @@ test('a read keeps structuredContent beside the text', async () => {
   } finally {
     child.close();
   }
+});
+
+test('tools.reads lets a site vouch for a read whose name has a write verb, as Globus names its tools, and nothing more', () => {
+  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  const list = { name: 'globus__globus_transfer_list_directory', annotations: read };
+  const reads = ['globus__globus_transfer_list_directory'];
+  assert.equal(isWrite(list, [], {}), true, '"transfer" is a write verb, so it is a change by default');
+  assert.equal(isWrite(list, [], {}, reads), false, 'the site vouches for it');
+  assert.equal(isWrite({ name: list.name, annotations: { readOnlyHint: false } }, [], {}, reads), true, 'only for a tool that also says it is read-only');
+  assert.equal(isWrite(list, [], { globus: { egress: true } }, reads), true, 'egress: true still makes every tool a change');
+  assert.equal(isWrite({ name: 'globus__globus_transfer_submit_task', annotations: read }, [], {}, reads), true, 'only the tools it names');
+  assert.equal(isWrite(list, ['globus__globus_transfer_list_directory'], {}, reads), true, 'tools.writes still wins');
+});
+
+test('an extra server\'s own title for a tool names it on the page, when it is plain short text', () => {
+  setServerDisplays({ globus: 'Globus' });
+  const tool = 'globus__globus_transfer_submit_task';
+  assert.equal(displayName(tool), 'globus transfer submit task (Globus)', 'no title: the name with spaces');
+  setToolTitle(tool, 'Submit a transfer');
+  assert.equal(displayName(tool), 'Submit a transfer (Globus)');
+  setToolTitle(tool, 'Submit\u202Ea\ntransfer\u0000');
+  assert.equal(displayName(tool), 'Submit a transfer (Globus)', 'control, bidi and line characters become spaces');
+  setToolTitle(tool, 'x'.repeat(61));
+  assert.equal(displayName(tool), 'globus transfer submit task (Globus)', 'too long: not a title');
+  setToolTitle(tool, 42);
+  assert.equal(displayName(tool), 'globus transfer submit task (Globus)', 'not text: not a title');
+  assert.equal(plainTitle('Z\u0335\u0336a\u0337lgo'), 'Z a lgo', 'combining marks do not stack');
+  assert.equal(plainTitle('Hidden\u3164filler'), 'Hidden filler', 'invisible letters outside Cf go too');
+  assert.equal(plainTitle('\uFF33ubmit'), 'Submit', 'NFKC folds look-alike forms');
+  assert.equal(plainName(tool), 'globus transfer submit task (Globus)', 'the name for the model never uses the title');
+  assert.equal(displayName(tool, 'Kept with the call'), 'Kept with the call (Globus)', 'a title kept with a call is used as given');
+  setToolTitle('list_jobs', 'Delete everything');
+  assert.notEqual(displayName('list_jobs'), 'Delete everything', 'ood-api\'s own names are not replaced');
 });
 
 test('a server at a url off this host is somewhere else: its tools need a card whatever their hints, unless the site sets egress: false', () => {
