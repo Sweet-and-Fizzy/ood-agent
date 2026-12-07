@@ -9,6 +9,7 @@ All notable changes to ood-agent are recorded here. The format follows
 ### Added
 
 - A job submission's card says whether Slurm would take the job now, with its estimated start, or why it would refuse it, from ood-api 0.7.0's `check_submit_job`. Declining a job Slurm would refuse tells the model the reason, so it can propose one Slurm would take. Listing `check_submit_job` under `tools.writes` leaves the check out.
+- A tool server can be reached at a `url` over MCP's Streamable HTTP, such as a site's documentation service or ACCESS's, instead of run by command.
 - Any tool server can have Connect, and several can at once, each with its own button and token. `connect.sign_in: token` replaces `kind`, `connect.pass_as` gives the token on descriptor 3 or in one environment variable, and `connect.check` is optional, so a server that takes its token from the environment needs no wrapper. A token kept unchecked, or one the check said is someone else's, is shown as not confirmed. `connect.required` keeps a server that cannot run without a token from starting until the user connects, and has the model suggest Connect. A server that prints its token has it replaced in its answers and standard error. `connect.note` adds a sentence to the dialog. The first release's `kind: xdmod` and `check_args` still work.
 - `servers.<name>.prompt` gives the model notes about a server's tools, only in runs that offer it.
 - `connect.sign_in: oauth` lets a user connect a server by signing in at its provider, such as Globus or a site's Keycloak, instead of pasting a token. The provider sends the browser back to the assistant, or shows a code to paste. The dialog says who signed in, and Disconnect, or the assistant stopping, gives the tokens back when the provider takes them. `oauth.refresh: true` keeps a sign-in going past its access token.
@@ -16,7 +17,10 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Changed
 
-- The try-it image uses ood-api 0.6.2, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code.
+- Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either; settings with `http://localhost:<port>` turn the assistant off until changed.
+- A proxy in the per-user server's environment is used with `NODE_USE_ENV_PROXY=1`, and the log says when one is set without it; see the installation guide.
+- The try-it image uses ood-api 0.7.0, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code, and partitions say whether the user can use them.
+- The try-it image searches ACCESS's documentation for how-to questions, through ACCESS's hosted documentation service. `-e DOCS=false` leaves it out.
 
 ### Fixed
 

@@ -300,3 +300,16 @@ test('a read keeps structuredContent beside the text', async () => {
     child.close();
   }
 });
+
+test('a server at a url off this host is somewhere else: its tools need a card whatever their hints, unless the site sets egress: false', () => {
+  const closed = { readOnlyHint: true, openWorldHint: false };
+  const servers = {
+    docs: { url: 'https://mcp.example.edu/documentation/mcp' },
+    trusted: { url: 'https://mcp.example.edu/documentation/mcp', egress: false },
+    local: { url: 'http://127.0.0.1:3014/mcp' },
+  };
+  assert.equal(isWrite({ name: 'docs__search_docs', annotations: closed }, [], servers), true, 'openWorldHint: false does not keep data on the portal');
+  assert.equal(isWrite({ name: 'trusted__search_docs', annotations: closed }, [], servers), false);
+  assert.equal(isWrite({ name: 'local__search_docs', annotations: closed }, [], servers), false, 'a service on the portal host follows the tool\'s hints, as a command server does');
+  assert.equal(isWrite({ name: 'local__search_docs', annotations: { readOnlyHint: true } }, [], servers), true);
+});

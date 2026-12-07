@@ -44,7 +44,7 @@ ui:
   name: Research Computing Assistant
 ```
 
-The address must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on a port below 1024. vLLM (port 8000) and Ollama (port 11434) listen on higher ports by default. https in front of the model, or a port below 1024 on a host where only root can listen on such ports, as Linux allows by default, is preferred. On a host where no other user can take the model's port, `model.local_http: true` allows http to it on any port, and the model probe takes `--local-http` for the same.
+The address must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on a port below 1024. vLLM (port 8000) and Ollama (port 11434) listen on higher ports by default. https in front of the model, or a port below 1024 on a host where only root can listen on such ports, as Linux allows by default, is preferred. On a host where no other user can take the model's port, `model.local_http: true` allows http to it on any port, and the model probe takes `--local-http` for the same. On such a port the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either, so a model listening on one does not leave the other for another user to take.
 
 If your endpoint needs a key, each user keeps their own in `~/.config/ondemand/ood-agent/key`, and you set `model.api_key_file`; see [The model key](models.md#the-model-key). With `model.api_key_file` set, every user needs a key file there: for a user without one, the assistant is off. [Settings](settings.md) lists everything else.
 
@@ -118,6 +118,19 @@ As an ordinary user who has some jobs:
 3. If you turned on `jobs`, ask it to resubmit one of them with a small change. A card appears; click Decline, and nothing is submitted.
 4. On a Dashboard page, if you added the panel, the button is in the corner and opens the same conversation.
 
+## Behind a proxy
+
+The assistant calls the model, and any documentation service or sign-in provider in its settings, with Node's fetch, which uses a proxy from the environment only when `NODE_USE_ENV_PROXY` is set, in Node 22.21 and later. A portal host that reaches the internet only through a proxy sets all three for every per-user server in `/etc/ood/config/nginx_stage.yml`:
+
+```yaml
+pun_custom_env:
+  HTTPS_PROXY: http://proxy.example.edu:3128
+  NO_PROXY: 127.0.0.1,localhost,.example.edu
+  NODE_USE_ENV_PROXY: "1"
+```
+
+`NO_PROXY` keeps this host, and anything the site reaches directly, off the proxy. Node logs one line saying the feature is experimental. A proxy without `NODE_USE_ENV_PROXY` is not used, and the log says so. A tool server run by command gets only the variables its `env` lists, so one that goes out to the internet lists these too.
+
 ## Troubleshooting
 
 The assistant writes its problems to the user's per-user server log, `/var/log/ondemand-nginx/<user>/error.log`, on lines starting `ood-agent:`.
@@ -143,6 +156,8 @@ sudo git fetch --tags && sudo git checkout v0.2.0
 ```
 
 Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer understands turns the assistant off until it is fixed, unless it is in `ui`, `context` or `ood_api`, where it is ignored with a warning in the log. Check which ood-api release the new version needs, and upgrade ood-api first.
+
+From 0.2.0, one setting changes. Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, since `localhost` can also mean the other address, where another user could listen. A setting such as `base_url: http://localhost:11434/v1` turns the assistant off, and the log says what to change; write `http://127.0.0.1:11434/v1` instead, or `http://[::1]:11434/v1` for a model that listens only there.
 
 ## Removing it
 

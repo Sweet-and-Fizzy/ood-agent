@@ -167,7 +167,7 @@ test('model endpoints need https unless they are on this host, on a port below 1
   }
   for (const bad of ['http://llm.example.edu/v1', 'http://10.0.0.5:8000/v1', 'http://localhost.example.com/v1', 'http://127.0.0.1.example.com/v1', 'http://localhost:8000/v1', 'http://127.0.0.1:1024/v1', 'http://[::1]:8000/v1']) {
     const r = chat(bad);
-    assert.ok(!r.ok && /^model.base_url must be an https address, or http to this host \(localhost, 127.x.x.x or \[::1\]\) on a port below 1024, or on any port with model.local_http: true$/.test(r.reason), bad);
+    assert.ok(!r.ok && /^model.base_url must be an https address, or http to this host \(localhost, 127.x.x.x or \[::1\]\) on a port below 1024, or to 127.x.x.x or \[::1\] on any port with model.local_http: true$/.test(r.reason), bad);
   }
   const check = interpret({ ...minimal, approvals: { injection_base_url: 'http://checks.example.edu/v1', injection_model: 'small' } });
   assert.ok(!check.ok && /^approvals.injection_base_url must be an https address/.test(check.reason));
@@ -177,7 +177,9 @@ test('model endpoints need https unless they are on this host, on a port below 1
 
 test('model.local_http allows plain http to this host on any port, for both endpoints, and nowhere else', () => {
   const chat = (base_url: string, extra: Record<string, unknown> = {}) => interpret({ enabled: true, model: { base_url, name: 'm', local_http: true }, ...extra }, false);
-  for (const ok of ['http://localhost:8000/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:8000/v1']) {
+  const named = chat('http://localhost:11434/v1');
+  assert.ok(!named.ok && /not localhost/.test(named.reason), 'localhost on a high port, which may be ::1 as well as 127.0.0.1, is refused');
+  for (const ok of ['http://127.0.0.1:8000/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:8000/v1']) {
     const r = chat(ok);
     assert.ok(r.ok && r.settings.model.local_http === true, ok);
   }
@@ -544,4 +546,31 @@ test('oauth settings are read with portal as the callback, and offline_access on
   const local = (redirect_uri: string) => interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, redirect_uri } } } } }).ok;
   assert.ok(local('http://localhost:8080/pun/sys/ood-agent/api/connect/xdmod/callback'), 'a portal at http://localhost, such as the try-it image, may be the callback');
   assert.ok(!local('http://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback'), 'but no other plain http one');
+});
+
+test('a server is a command or a url: a url is https, or http to this host with local_http, and takes no command, args, env or connect', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const read = (docs: Record<string, unknown>) => interpret({ ...base, servers: { docs: { display: 'Docs', ...docs } } });
+  const good = read({ url: 'https://mcp.example.edu/documentation/mcp' });
+  if (!good.ok) throw new Error(good.reason);
+  assert.deepEqual([good.settings.servers.docs!.url, good.settings.servers.docs!.command], ['https://mcp.example.edu/documentation/mcp', undefined]);
+  const refused = (docs: Record<string, unknown>, reason: RegExp) => {
+    const r = read(docs);
+    assert.ok(!r.ok, JSON.stringify(docs));
+    assert.match(r.reason, reason);
+  };
+  refused({ url: 'http://docs.example.edu/mcp' }, /https address/);
+  refused({ url: 'http://127.0.0.1:3014/mcp' }, /local_http: true/);
+  assert.ok(read({ url: 'http://127.0.0.1:3014/mcp', local_http: true }).ok, 'a service on this host, with local_http');
+  refused({ url: 'http://localhost:3014/mcp', local_http: true }, /not localhost/);
+  const slash = read({ url: 'https://mcp.example.edu/mcp/' });
+  assert.ok(slash.ok && slash.settings.servers.docs!.url === 'https://mcp.example.edu/mcp/', 'kept as written, slash and all');
+  assert.ok(read({ url: 'http://localhost:443/mcp' }).ok, 'a port only root can listen on');
+  refused({ url: 'https://mcp.example.edu/mcp', command: '/bin/docs' }, /a command or a url/);
+  refused({ url: 'https://mcp.example.edu/mcp', args: ['x'] }, /args is for a server run by command/);
+  refused({ url: 'https://mcp.example.edu/mcp', env: ['X'] }, /env is for a server run by command/);
+  refused({ url: 'https://mcp.example.edu/mcp', connect: { sign_in: 'token', url: 'https://x/' } }, /connect is for a server run by command/);
+  refused({ command: '/bin/docs', local_http: true }, /local_http is for a server at a url/);
+  refused({ url: 'https://user:secret@mcp.example.edu/mcp' }, /user name or password/);
+  refused({}, /command/);
 });
