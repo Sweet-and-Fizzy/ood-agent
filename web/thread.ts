@@ -700,7 +700,7 @@ export class AgentThread extends LitElement {
     if (decided !== undefined && this.sending) {
       return html`
       <p class="approval-sent" data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''} data-answer=${decided ? 'approve' : 'reject'}>
-        ${icon(decided ? 'check' : 'close')}<span>${t(decided ? 'approval_sent_confirm' : 'approval_sent_decline', { title })}</span>
+        ${icon(decided ? 'check' : 'close')}<span>${t(decided ? 'approval_sent_confirm' : 'approval_sent_decline', { title: '' })}<bdi>${title}</bdi></span>
       </p>`;
     }
     return html`

@@ -12,7 +12,7 @@ import { randomId } from '../server/store/files.js';
 import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Refusal, RunTools, Runner, readRunInput, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
-import { setServerDisplays, displayName } from '../server/tools/names.js';
+import { setServerDisplays, displayName, setToolTitle } from '../server/tools/names.js';
 import { aguiMessages, type WarnedRead } from '../server/agent/history.js';
 import { fakeRemote } from './helpers/fake-remote.js';
 import { aggregateChart } from './helpers/chart.js';
@@ -748,7 +748,9 @@ test('a site-listed write on an extra server gets a card and is sent to its own 
   assert.equal(card?.metadata.tool, 'xdmod__find_my_job');
   assert.equal(card?.metadata.title, 'Find my job (XDMoD)');
   assert.equal(card?.message, 'Find my job (XDMoD): approve this change?');
-  // The card reads the same when the page reloads it, outside the run.
+  // The card reads the same when the page reloads it, outside the run, even
+  // after a restart, before the server's tools are listed again.
+  setToolTitle('xdmod__find_my_job', undefined);
   const [reloaded] = h.runner.waiting(h.store.read(h.conversation()));
   assert.equal(reloaded?.metadata?.title, 'Find my job (XDMoD)');
   assert.equal(reloaded?.message, 'Find my job (XDMoD): approve this change?');

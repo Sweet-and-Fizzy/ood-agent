@@ -25,7 +25,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Fixed
 
-- A connected account no longer drops after five quiet minutes while the assistant is open. Open OnDemand stops an app that has had no request for 300 seconds by default, which ended every sign-in with it; while a server is connected, an open assistant page or Dashboard panel now asks after it every minute, for up to half an hour since the page opened or the user's last input there, and the bar shows a sign-in that ended anyway.
+- A connected account no longer drops after five quiet minutes while the assistant is open. Open OnDemand stops an app that has had no request for 300 seconds by default, which ended every sign-in with it; while a server is connected, an open assistant page or Dashboard panel now asks after it every minute, for up to half an hour since the page opened, came back into view or had the user's last input, and the bar shows a sign-in that ended anyway.
 - Previous and Next question sit under the message box, so they never cover what is written, and show once a conversation has two questions and is taller than its view.
 - A wide table that scrolls sideways shows a shadow on the side with more columns.
 - An OAuth scope may hold spaces inside `[...]`, as Globus's dependent scopes do, so a sign-in can ask for a collection's `data_access` consent.

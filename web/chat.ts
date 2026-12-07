@@ -266,8 +266,8 @@ export class AgentChat extends LitElement {
   // open must not keep the user's portal session alive for good.
   private lastActive = Date.now();
   private keepAlive: ReturnType<typeof setInterval> | undefined;
-  /** Counts every change to the bar's connections, so an answer from before one is not applied after it. */
-  private connectionChanges = 0;
+  /** Counts changes to each server's connection on the bar, so an answer from before one is not applied after it. */
+  private readonly connectionChanges = new Map<string, number>();
   private readonly active = (): void => {
     const away = Date.now() - this.lastActive;
     this.lastActive = Date.now();
@@ -281,9 +281,9 @@ export class AgentChat extends LitElement {
     if (Date.now() - this.lastActive > ACTIVE_FOR_MS) return;
     for (const entry of this.config?.connects ?? []) {
       if (!entry.connected) continue;
-      const asked = this.connectionChanges;
+      const asked = this.connectionChanges.get(entry.name) ?? 0;
       api.connect.status(entry.name).then((status) => {
-        if (!status.connected && asked === this.connectionChanges) this.setConnected(entry.name, false, false);
+        if (!status.connected && asked === (this.connectionChanges.get(entry.name) ?? 0)) this.setConnected(entry.name, false, false);
       }, () => {});
     }
   };
@@ -602,7 +602,7 @@ export class AgentChat extends LitElement {
   }
 
   private setConnected(name: string, connected: boolean, verified: boolean, account?: string): void {
-    this.connectionChanges++;
+    this.connectionChanges.set(name, (this.connectionChanges.get(name) ?? 0) + 1);
     const connects = this.config?.connects;
     if (this.config && connects) {
       this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified, account: connected ? account : undefined } : entry)) };
