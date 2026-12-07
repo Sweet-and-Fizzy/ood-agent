@@ -16,7 +16,7 @@ const withServers = interpret({
 if (!withServers.ok) throw new Error(withServers.reason);
 const context = { user: 'jesse', home: '/home/jesse', now, timeZone: 'America/New_York' };
 const sentence = 'Tools whose names start with xdmod__ answer from XDMoD.';
-const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to use Connect XDMoD on this page\./;
+const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to use the Connect XDMoD button at the top of the assistant's full page\./;
 
 test('the prompt names the user and their home directory', () => {
   const prompt = systemPrompt(loaded.settings, plain, { user: 'jesse', home: '/home/jesse', now });

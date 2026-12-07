@@ -8,6 +8,7 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
+- `tools.reads` lists tools the site vouches are reads although a word of their name is a write verb, such as Globus's `globus_transfer_list_directory`, so listing a folder needs no card. It applies only to a tool that also says it is read-only, and not in profiles.
 - Any tool server can have Connect, and several can at once, each with its own button and token. `connect.sign_in: token` replaces `kind`, `connect.pass_as` gives the token on descriptor 3 or in one environment variable, and `connect.check` is optional, so a server that takes its token from the environment needs no wrapper. A token kept unchecked, or one the check said is someone else's, is shown as not confirmed. `connect.required` keeps a server that cannot run without a token from starting until the user connects, and has the model suggest Connect. A server that prints its token has it replaced in its answers and standard error. `connect.note` adds a sentence to the dialog. The first release's `kind: xdmod` and `check_args` still work.
 - `servers.<name>.prompt` gives the model notes about a server's tools, only in runs that offer it.
 - `connect.sign_in: oauth` lets a user connect a server by signing in at its provider, such as Globus or a site's Keycloak, instead of pasting a token. The provider sends the browser back to the assistant, or shows a code to paste. The dialog says who signed in, and Disconnect, or the assistant stopping, gives the tokens back when the provider takes them. `oauth.refresh: true` keeps a sign-in going past its access token.
@@ -15,10 +16,17 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Changed
 
+- A tool from an added server is named on cards and in the steps by the title its server gives it, such as "Find my job (XDMoD)", when it has one of 60 characters or fewer; the card still shows the tool's own name.
 - The try-it image uses ood-api 0.6.2, so "How are my jobs doing?" also names a job that failed without running out of memory or time, with its exit code.
 
 ### Fixed
 
+- A connected account no longer drops after five quiet minutes while the assistant is open. Open OnDemand stops an app that has had no request for 300 seconds by default, which ended every sign-in with it; while a server is connected, an open assistant page or Dashboard panel now asks after it every minute, for up to half an hour since the page opened or the user's last input there, and the bar shows a sign-in that ended anyway.
+- Previous and Next question sit under the message box, so they never cover what is written, and show once a conversation has two questions and is taller than its view.
+- A wide table that scrolls sideways shows a shadow on the side with more columns.
+- An OAuth scope may hold spaces inside `[...]`, as Globus's dependent scopes do, so a sign-in can ask for a collection's `data_access` consent.
+- Once every card is answered and sent, each shows as one line, Confirmed or Declined, while the answer goes on, instead of staying at full size until it ends.
+- The model tells a user who needs to connect an account to use the Connect button at the top of the assistant's full page.
 - Screen readers hear a finished answer as plain words, without the markdown's asterisks, hashes and backticks.
 - The page heading keeps the assistant's name and the conversation's title apart for screen readers, instead of running them together.
 

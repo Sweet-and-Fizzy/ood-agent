@@ -47,14 +47,20 @@ export function listedAsWrite(name: string, siteWrites: readonly string[]): bool
  * or its server has `egress: false`, by which the site says the server
  * reaches only addresses it set. An ood-api tool is a change when it says
  * `openWorldHint: true`.
+ *
+ * `siteReads` (tools.reads) names tools, by their full offered name, that the
+ * site vouches are reads although a word of their name is a write verb, such
+ * as Globus's globus_transfer_list_directory, whose "transfer" is a namespace.
+ * It lifts only that rule, and only for a tool that says it is read-only.
  */
 export function isWrite(
   tool: Pick<Tool, 'name' | 'annotations'>,
   siteWrites: readonly string[],
   servers: Readonly<Record<string, { egress?: boolean }>> = {},
+  siteReads: readonly string[] = [],
 ): boolean {
   if (tool.annotations?.readOnlyHint !== true) return true;
-  if (nameWords(tool.name).some((word) => (WRITE_VERBS as readonly string[]).includes(word))) return true;
+  if (!siteReads.includes(tool.name) && nameWords(tool.name).some((word) => (WRITE_VERBS as readonly string[]).includes(word))) return true;
   const { server } = parts(tool.name);
   const egress = server !== '' && Object.hasOwn(servers, server) ? servers[server]?.egress : undefined;
   if (egress === true) return true;
