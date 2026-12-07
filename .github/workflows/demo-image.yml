@@ -155,7 +155,7 @@ jobs:
       - name: Boot it with the model and changes offered
         if: steps.model.outputs.set == 'true'
         # The variables are passed by name, so their values stay out of the command line.
-        run: docker run -d -t --name demo --privileged -p 8080:8080 -h ood.demo -e MODEL_URL -e MODEL_NAME -e MODEL_KEY -e ALLOW_CHANGES=true ood-agent-demo:test
+        run: docker run -d -t --name demo --privileged -p 8080:8080 -h ood.demo -e MODEL_URL -e MODEL_NAME -e MODEL_KEY -e ALLOW_CHANGES=true -e DOCS=false ood-agent-demo:test
       - name: Wait for the made-up jobs
         if: steps.model.outputs.set == 'true'
         timeout-minutes: 30

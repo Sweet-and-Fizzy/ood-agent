@@ -14,6 +14,7 @@ import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { setServerDisplays, displayName } from '../server/tools/names.js';
 import { aguiMessages, type WarnedRead } from '../server/agent/history.js';
+import { fakeRemote } from './helpers/fake-remote.js';
 import { aggregateChart } from './helpers/chart.js';
 import { finished, harness, interrupts, results, text } from './helpers/harness.js';
 
@@ -695,6 +696,38 @@ test('an extra server\'s tools are offered with its prefix and its reads run on 
   // The step is labelled with the tool's words and the server's display name.
   assert.ok(stepLabels(events).includes('Find my job (XDMoD)'));
   await h.close();
+});
+
+test('a server at a url is offered with its prefix; with egress: false its read runs without a card, and the answer reaches the model', async () => {
+  const remote = await fakeRemote();
+  // Its search_docs says readOnlyHint but not openWorldHint: false, as the hosted ACCESS one does, so the site vouches with egress.
+  const h = await harness({ servers: { docs: { url: remote.url, display: 'Research Computing docs', egress: false } } });
+  try {
+    h.model.push({ toolCalls: [{ name: 'docs__search_docs', arguments: '{"query":"scratch purge policy"}' }] }, { text: 'Scratch is purged after 30 days.' });
+    const events = await h.say('how long do files last on scratch?');
+    assert.ok(h.model.received[0]!.tools.includes('docs__search_docs'));
+    assert.deepEqual(remote.queries, ['scratch purge policy']);
+    assert.equal(interrupts(events).length, 0, 'a read-only tool runs at once');
+    assert.match(results(events)[0] ?? '', /docs about scratch purge policy/);
+    assert.ok(stepLabels(events).includes('search docs (Research Computing docs)'));
+  } finally {
+    await h.close();
+    await remote.close();
+  }
+});
+
+test('a server at a url whose tools do not rule out an open world asks before each call, as any extra server does', async () => {
+  const remote = await fakeRemote();
+  const h = await harness({ servers: { docs: { url: remote.url, display: 'Research Computing docs' } } });
+  try {
+    h.model.push({ toolCalls: [{ name: 'docs__search_docs', arguments: '{"query":"quota"}' }] });
+    const events = await h.say('what is my quota?');
+    assert.equal(interrupts(events).length, 1);
+    assert.deepEqual(remote.queries, [], 'nothing is sent before it is approved');
+  } finally {
+    await h.close();
+    await remote.close();
+  }
 });
 
 test('a read-only tool on an extra server never becomes an approval card', async () => {

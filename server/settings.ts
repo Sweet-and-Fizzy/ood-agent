@@ -96,7 +96,10 @@ export interface Connect {
 }
 
 export interface ToolServer {
-  command: string;
+  /** The command that runs the server, on this host. A server has a command or a url, never both. */
+  command?: string;
+  /** The address of a server reached over MCP's Streamable HTTP, such as a site's documentation service. */
+  url?: string;
   args: string[];
   env: string[];
   display: string;
@@ -330,7 +333,7 @@ function theme(value: unknown, where = 'ui.theme', guarded = false): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
+const SERVER_KEYS = ['command', 'url', 'local_http', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
 /** The most of a server's prompt, in bytes. */
 export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
 /** The most of all servers' prompts together, in bytes, since each run carries them. */
@@ -511,8 +514,19 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   for (const key of Object.keys(entry)) {
     if (!SERVER_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
   }
-  const command = text(entry.command, `${where}.command`);
-  if (!isAbsolute(command)) fail(`${where}.command must be an absolute path`);
+  // A server is a command on this host, or one reached at a url.
+  const remote = entry.url !== undefined;
+  if (remote) {
+    if (entry.command !== undefined) fail(`${where}: a server has a command or a url, not both`);
+    for (const key of ['args', 'env', 'connect']) {
+      if (entry[key] !== undefined) fail(`${where}.${key} is for a server run by command, not one at a url`);
+    }
+  } else if (entry.local_http !== undefined) fail(`${where}.local_http is for a server at a url`);
+  // Kept as written: a trailing slash can be part of the address, and redirects are not followed.
+  const address = remote ? url(entry.url, `${where}.url`, flag(entry.local_http, `${where}.local_http`, false) || reading.development, `${where}.local_http`, true) : undefined;
+  if (address !== undefined && new URL(address).username + new URL(address).password !== '') fail(`${where}.url must not hold a user name or password`);
+  const command = remote ? undefined : text(entry.command, `${where}.command`);
+  if (command !== undefined && !isAbsolute(command)) fail(`${where}.command must be an absolute path`);
   const env = strings(entry.env, `${where}.env`);
   for (const variable of env) {
     if (!ENV_NAME.test(variable) || variable.startsWith('OOD_API_')) {
@@ -526,7 +540,8 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   }
   if (prompt !== undefined && Buffer.byteLength(prompt) > MAX_SERVER_PROMPT_BYTES) fail(`${where}.prompt is over ${MAX_SERVER_PROMPT_BYTES} bytes`);
   return {
-    command,
+    ...(command === undefined ? {} : { command }),
+    ...(address === undefined ? {} : { url: address }),
     args: strings(entry.args, `${where}.args`),
     env,
     display: text(entry.display, `${where}.display`),
@@ -545,7 +560,7 @@ function hostName(value: unknown): string | undefined {
   return value;
 }
 
-function url(value: unknown, name: string, anyPort: boolean): string {
+function url(value: unknown, name: string, anyPort: boolean, flagName = 'model.local_http', exact = false): string {
   const raw = text(value, name);
   let parsed: URL;
   try {
@@ -558,9 +573,15 @@ function url(value: unknown, name: string, anyPort: boolean): string {
   // model.local_http, or development, allows any port on this host.
   const port = parsed.port === '' ? 80 : Number(parsed.port);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && loopback(parsed.hostname) && (port < 1024 || anyPort))) {
-    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or on any port with model.local_http: true`);
+    fail(`${name} must be an https address, or http to this host (localhost, 127.x.x.x or [::1]) on a port below 1024, or to 127.x.x.x or [::1] on any port with ${flagName}: true`);
   }
-  return raw.replace(/\/+$/, '');
+  // localhost may be ::1 as well as 127.0.0.1, and a service listening on one
+  // alone leaves the other free on a port any user may take; outside
+  // development, where every user is one, the address names one of them.
+  if (parsed.protocol === 'http:' && parsed.hostname === 'localhost' && port >= 1024 && !reading.development) {
+    fail(`${name} must name 127.0.0.1 or [::1], not localhost, on a port of 1024 or above`);
+  }
+  return exact ? raw : raw.replace(/\/+$/, '');
 }
 
 /** Where key files live: ood-api's file tools refuse everything under it. */

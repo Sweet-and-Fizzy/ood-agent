@@ -8,12 +8,13 @@
 #   MODEL_NAME      the model to ask for
 #   MODEL_KEY       its API key, if it needs one (or MODEL_KEY_FILE, a file mounted in)
 #   ALLOW_CHANGES   true to let the assistant offer job and file changes, each on a card
+#   DOCS            false to leave out the ACCESS documentation search
 set -uo pipefail
 
 say() { printf 'ood-agent demo: %s\n' "$*" | tee -a /var/log/ood-agent-demo.log > /dev/console 2>/dev/null || true; }
 env1() { tr '\0' '\n' < /proc/1/environ | sed -n "s/^$1=//p" | head -1; }
 
-url=$(env1 MODEL_URL); name=$(env1 MODEL_NAME); key=$(env1 MODEL_KEY); keyfile=$(env1 MODEL_KEY_FILE); changes=$(env1 ALLOW_CHANGES)
+url=$(env1 MODEL_URL); name=$(env1 MODEL_NAME); key=$(env1 MODEL_KEY); keyfile=$(env1 MODEL_KEY_FILE); changes=$(env1 ALLOW_CHANGES); docs=$(env1 DOCS)
 cfg=/etc/ood/config/apps/ood-agent/config.yml
 home=/home/jesse
 keydir=$home/.config/ondemand/ood-agent
@@ -39,7 +40,9 @@ case "$url" in
     hostport=${url#http://}; hostport=${hostport%%/*}; path=${url#http://$hostport}
     host=${hostport%:*}; port=${hostport##*:}; [ "$port" = "$hostport" ] && port=80
     case "$host" in
-      localhost|127.*) ;;
+      # On a high port the assistant takes 127.0.0.1, not localhost, which could also mean ::1.
+      localhost) url="http://127.0.0.1:$port$path" ;;
+      127.*) ;;
       *)
         systemctl stop ood-agent-model-forward 2>/dev/null || true
         systemd-run --quiet --unit=ood-agent-model-forward /usr/bin/socat "TCP-LISTEN:$port,bind=127.0.0.1,fork,reuseaddr" "TCP:$host:$port"
@@ -66,6 +69,12 @@ fi
   printf 'approvals:\n  injection_check: all\n'
   printf 'ui:\n  name: Assistant (try-it demo)\n  starters:\n'
   printf '    - "How are my jobs doing?"\n    - "Why did fit-curves fail?"\n    - "What is in my cell-growth folder?"\n    - "How busy is the cluster?"\n'
+  # ACCESS's documentation search, a hosted MCP server that keeps its own key.
+  if [ "$docs" != false ]; then
+    printf '    - "How do I move data to another site with Globus?"\n'
+    printf 'servers:\n  docs:\n    url: https://mcp.access-ci.org/documentation/mcp\n    display: ACCESS documentation\n    egress: false\n'
+    printf '    prompt: Search the ACCESS documentation for how-to questions about allocations, data transfer, software and the resources, and cite the pages you used.\n'
+  fi
 } > "$cfg"
 chmod 644 "$cfg"
 
