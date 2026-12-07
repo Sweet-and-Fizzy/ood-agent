@@ -267,14 +267,15 @@ test('a timeout that is not a number of seconds is refused', async () => {
 test('an endpoint the app would refuse is refused before any request', async () => {
   const production = { ...process.env };
   delete production.OOD_AGENT_ENV;
-  for (const [url, reason, env] of [
-    ['http://llm.example.edu/v1', /must be an https address, or http to this host/, DEV],
-    ['not a url', /must be a URL/, DEV],
-    ['http://127.0.0.1:8000/v1', /on a port below 1024/, production],
-    ['http://localhost:1024/v1', /on a port below 1024/, production],
+  for (const [url, reason, env, extra] of [
+    ['http://llm.example.edu/v1', /must be an https address, or http to this host/, DEV, []],
+    ['not a url', /must be a URL/, DEV, []],
+    ['http://127.0.0.1:8000/v1', /on a port below 1024/, production, []],
+    ['http://localhost:1024/v1', /on a port below 1024/, production, []],
+    ['http://localhost:11434/v1', /not localhost/, production, ['--local-http']],
   ] as const) {
     const run = await new Promise<Run>((done) => {
-      execFile(process.execPath, [PROBE, '--base-url', url, '--model', 'm'], { env }, (error, _stdout, stderr) =>
+      execFile(process.execPath, [PROBE, '--base-url', url, '--model', 'm', ...extra], { env }, (error, _stdout, stderr) =>
         done({ code: error ? Number(error.code) : 0, out: stderr }),
       );
     });

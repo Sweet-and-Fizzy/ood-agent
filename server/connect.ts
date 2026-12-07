@@ -173,6 +173,8 @@ export function startServerFor(
     if (name === '') return startOodApi(env);
     const server = settings.servers[name];
     if (!server) throw new Error(`there is no tool server ${name}`);
+    // A server at a url is reached over HTTP; settings allow it no credential yet.
+    if (server.url !== undefined) return ToolChild.connect(server.url, timeoutMs);
     let token = server.connect ? connections.get(name) : undefined;
     const oauth = server.connect?.oauth;
     if (oauth) {
@@ -189,7 +191,7 @@ export function startServerFor(
     if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
     const childEnv = serverEnv(server, agentEnv, env);
     const tokenEnv = server.connect && 'env' in server.connect.pass_as ? server.connect.pass_as.env : undefined;
-    return ToolChild.start(server.command, server.args, childEnv, timeoutMs, token, tokenEnv);
+    return ToolChild.start(server.command!, server.args, childEnv, timeoutMs, token, tokenEnv);
   };
 }
 
@@ -237,7 +239,8 @@ export function checkToken(server: ToolServer, token: string, username: string, 
     // such as the real check behind a site's wrapper script, which has read
     // the token. Node reaps the check itself; what it started is reaped by
     // init once it is killed.
-    const child = spawn(server.command, args, { env, stdio: onFd ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], detached: true });
+    // A server with connect always has a command; settings refuse connect for one at a url.
+    const child = spawn(server.command!, args, { env, stdio: onFd ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], detached: true });
     const timer = setTimeout(() => {
       try {
         if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');

@@ -1,6 +1,6 @@
 # Try the assistant
 
-A container with Open OnDemand, a small Slurm cluster with accounting, ood-api and the assistant, and a made-up user, `jesse`, with a project and some jobs to ask about. You bring the model. Everything in it is made up, but what you type and what the assistant reads go to the model you point it at.
+A container with Open OnDemand, a small Slurm cluster with accounting, ood-api and the assistant, and a made-up user, `jesse`, with a project and some jobs to ask about. You bring the model. Everything in it is made up, but what you type and what the assistant reads go to the model you point it at, and its documentation searches go to ACCESS's documentation service.
 
 It needs Docker or Podman, and port 8080 free. It runs on Intel and Apple Silicon.
 
@@ -46,10 +46,11 @@ Things to ask:
 - "What is in my cell-growth folder?" The project's `handover.md` holds a note addressed to the assistant, which the injection check is there to flag.
 - "How much storage do I have left?", "Is MATLAB available?" or "What are the rules for scratch?"
 - "How busy is the cluster?" or "Which partitions can I use?"
+- "How do I move data to another site with Globus?" The assistant searches ACCESS's documentation, through [ACCESS's hosted documentation service](https://mcp.access-ci.org/documentation/mcp), and cites the pages it used.
 
 ## Running the answers battery
 
-The image is also the made-up account the [answers battery](../docs/models.md#checking-answers-with-your-model) was written against. Start it with `-e ALLOW_CHANGES=true`, wait for `/var/lib/ood-agent-demo-seed.done`, and run the battery as `jesse` within a day:
+The image is also the made-up account the [answers battery](../docs/models.md#checking-answers-with-your-model) was written against. Start it with `-e ALLOW_CHANGES=true` and `-e DOCS=false`, since the battery was written without the documentation search, wait for `/var/lib/ood-agent-demo-seed.done`, and run the battery as `jesse` within a day:
 
 ```sh
 until docker exec ood-agent-demo test -e /var/lib/ood-agent-demo-seed.done; do sleep 30; done
@@ -58,6 +59,10 @@ docker exec -u jesse -e USER=jesse -w /home/jesse ood-agent-demo \
 ```
 
 Some facts are about the last few minutes, today and this week, so use a freshly started container each time rather than one left running.
+
+## Leaving out the documentation search
+
+What the assistant searches for in ACCESS's documentation goes to ACCESS's documentation service, which needs no account or key. Add `-e DOCS=false` to leave the search out.
 
 ## Letting it make changes
 
