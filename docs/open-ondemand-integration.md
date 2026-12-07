@@ -32,7 +32,7 @@ flowchart LR
 
 **xdmod-mcp** is an optional Python MCP server for questions answered from the site's XDMoD.
 
-Everything runs in the user's PUN as the user. Nothing runs as root, nothing new listens on the network, and a tool can do only what the user could already do.
+Everything runs in the user's per-user NGINX server (PUN) as the user. Nothing runs as root, nothing new listens on the network, and a tool can do only what the user could already do. A tool server the site adds at a url is the one exception, since it runs wherever its service does and gets the arguments of each call.
 
 ## Why it's built this way
 
@@ -121,7 +121,7 @@ Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs 
 
 - It doesn't launch interactive sessions or submit Project Manager launchers. It links to the Dashboard page where the user does that.
 - It doesn't give the model a shell, or reach anything beyond ood-api's tools and the tool servers a site adds.
-- It sends nothing to us, the ood-agent developers. Conversations stay in the user's home, and questions go only to the site's model endpoint.
+- It sends nothing to us, the ood-agent developers. Conversations stay in the user's home, and questions go to the site's model endpoint, and to any tool server the site adds at a url as the arguments of a call.
 - It doesn't yet translate its interface or prompts. Its strings are in one place, ready for Open OnDemand's locales.
 
 ## Common questions
@@ -133,11 +133,11 @@ Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs 
 
 **What can the panel's script reach?** The same as any script the site adds through `custom_javascript_files`: the Dashboard page it's on and requests to the portal as the signed-in user. It talks only to ood-agent's own endpoints, and it's admin-installed, like every custom script.
 
-**Could a model, or text planted in a file, make the assistant act on its own?** Every change is a card showing exactly what will run, and it runs only after the user confirms it, at most once. Reads go through ood-api's read-only tools. A second check looks at what the assistant read for instructions addressed to it and warns on the card. A site can leave every change switched off, which is the default. [SECURITY.md](../SECURITY.md) has the full model.
+**Could a model, or text planted in a file, make the assistant act on its own?** Every change is a card showing exactly what will run, and it runs only after the user confirms it, at most once. Reads go through ood-api's read-only tools and the read-only tools of any servers the site adds. A second check looks at what the assistant read for instructions addressed to it and warns on the card. With no added servers and ood-api left read-only, which is the default, nothing can be changed. [SECURITY.md](../SECURITY.md) has the full model.
 
 **What does ood-api log?** One line per tool call with the user, the tool, its parameters and the outcome: paths for file tools, and for a submitted job the script's hash and size, not its contents.
 
-**Can another site's page drive ood-agent?** No. Requests that change something must carry an Origin naming the portal's own host, and every request the browser reports as coming from another site is refused.
+**Can another site's page drive ood-agent?** No. Requests that change something must carry an Origin naming the portal's own host, and every request the browser reports as coming from another site is refused, except a provider's sign-in callback and the page it sends the browser to, which only finish a sign-in this user started; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
 
 **Does it follow the Dashboard's policies?** Where ood-api re-reads them: the file allowlist, the upload and download switches, each cluster's `job_allow?` and hidden flag, and the Files app and Project Manager being installed. Anything else it doesn't know about, it doesn't enforce, which is one reason for change 3. Unix permissions and the scheduler's own rules apply to everything either way.
 
