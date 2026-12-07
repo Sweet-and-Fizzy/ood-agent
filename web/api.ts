@@ -1,4 +1,6 @@
 // The server's API. Runs stream AG-UI events as server-sent events, parsed here.
+import type { SubmitCheck } from '../shared/conversation.js';
+export type { SubmitCheck };
 
 /**
  * The app's own address, such as /pun/sys/ood-agent/. Paths are resolved
@@ -180,6 +182,8 @@ export interface Interrupt {
     instructions?: boolean;
     /** Whether any read before the change, listed or not, was not checked for instructions. */
     unchecked?: boolean;
+    /** For a job submission, what Slurm said of it when the card was proposed. */
+    check?: SubmitCheck;
   };
 }
 
