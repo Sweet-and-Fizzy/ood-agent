@@ -12,7 +12,7 @@ import { randomId } from '../server/store/files.js';
 import { MAX_SERVER_LISTING_BYTES, MAX_SERVER_TOOLS, MAX_SITE_CONTEXT_BYTES, Refusal, RunTools, Runner, readRunInput, readsBefore, validTimeZone, type StartServer } from '../server/agent/run.js';
 import { Connections } from '../server/connect.js';
 import type { ToolChild } from '../server/tools/child.js';
-import { setServerDisplays, displayName } from '../server/tools/names.js';
+import { setServerDisplays, displayName, setToolTitle } from '../server/tools/names.js';
 import { aguiMessages, type WarnedRead } from '../server/agent/history.js';
 import { fakeRemote } from './helpers/fake-remote.js';
 import { aggregateChart } from './helpers/chart.js';
@@ -694,7 +694,7 @@ test('an extra server\'s tools are offered with its prefix and its reads run on 
   assert.doesNotMatch(h.calls().join('\n'), /find_my_job/);
   assert.match(results(events)[0] ?? '', /job 1 in XDMoD/);
   // The step is labelled with the tool's words and the server's display name.
-  assert.ok(stepLabels(events).includes('find my job (XDMoD)'));
+  assert.ok(stepLabels(events).includes('Find my job (XDMoD)'));
   await h.close();
 });
 
@@ -746,12 +746,15 @@ test('a site-listed write on an extra server gets a card and is sent to its own 
   h.model.push({ toolCalls: [{ name: 'xdmod__find_my_job', arguments: '{"job_id":"2"}' }] });
   const [card] = interrupts(await h.say('find job 2'));
   assert.equal(card?.metadata.tool, 'xdmod__find_my_job');
-  assert.equal(card?.metadata.title, 'find my job (XDMoD)');
-  assert.equal(card?.message, 'find my job (XDMoD): approve this change?');
-  // The card reads the same when the page reloads it, outside the run.
+  assert.equal(card?.metadata.title, 'Find my job (XDMoD)');
+  assert.equal(card?.message, 'Find my job (XDMoD): approve this change?');
+  // The card reads the same when the page reloads it, outside the run, even
+  // after a restart, before the server's tools are listed again.
+  setToolTitle('xdmod__find_my_job', undefined);
   const [reloaded] = h.runner.waiting(h.store.read(h.conversation()));
-  assert.equal(reloaded?.metadata?.title, 'find my job (XDMoD)');
-  assert.equal(reloaded?.message, 'find my job (XDMoD): approve this change?');
+  assert.equal(reloaded?.metadata?.title, 'Find my job (XDMoD)');
+  assert.equal(reloaded?.message, 'Find my job (XDMoD): approve this change?');
+  assert.equal(h.store.read(h.conversation()).calls[0]?.title, 'Find my job', 'the title is kept with the call, so a restart before the next listing keeps it');
   assert.deepEqual(h.calls('xdmod'), []);
   h.model.push({ text: 'Found it.' });
   const events = await h.answer([{ interruptId: card!.id, approve: true }]);
@@ -759,6 +762,8 @@ test('a site-listed write on an extra server gets a card and is sent to its own 
   assert.deepEqual(h.calls('xdmod'), ['received find_my_job {"job_id":"2"}', 'finished find_my_job']);
   assert.deepEqual(h.calls(), []);
   assert.ok(h.model.received.at(-1)!.messages.some((m) => m.role === 'tool' && /job 2 in XDMoD/.test(String(m.content))));
+  // A server's title is for the page; nothing the model is told carries it.
+  assert.ok(!h.model.received.some((r) => r.messages.some((m) => m.role !== 'tool' && /Find my job/.test(JSON.stringify(m.content)))), 'no title in what the model is told');
   await h.close();
 });
 
@@ -880,7 +885,7 @@ test('the XDMoD child gets TZ and the token, and the ood-api child gets neither 
 
 test('an extra server\'s tool is shown with its own words and the server\'s display name', () => {
   setServerDisplays({ xdmod: 'XDMoD' });
-  assert.equal(displayName('xdmod__find_my_job'), 'find my job (XDMoD)');
+  assert.equal(displayName('xdmod__site_usage'), 'site usage (XDMoD)', 'a tool its server gave no title');
   assert.equal(displayName('cancel_job'), 'Cancel a job');
   assert.equal(displayName('other__thing'), 'other__thing');
 });
@@ -1016,7 +1021,7 @@ test('a server that needs a token is not started until the user connects, and th
   h.model.push({ text: 'one' });
   await h.say('hi');
   const prompt = systemText(h);
-  assert.match(prompt, /This site also has XDMoD, but it needs the user's XDMoD account, which they have not connected\. If the user asks something only XDMoD could answer, tell them to use Connect XDMoD on this page\./);
+  assert.match(prompt, /This site also has XDMoD, but it needs the user's XDMoD account, which they have not connected\. If the user asks something only XDMoD could answer, tell them to use the Connect XDMoD button at the top of the assistant's full page\./);
   assert.doesNotMatch(prompt, /xdmod__|unavailable right now/);
   assert.ok(!existsSync(h.servers.xdmod!.envLog), 'not started without a token');
   await h.close();
@@ -1534,4 +1539,24 @@ test('a change proposed in one profile and approved from one that turns its tool
   assert.deepEqual(h.calls(), [], 'cancel_job never reached the tool server');
   assert.match(String(h.model.received.at(-1)!.messages.at(-1)!.content), /no longer offered/);
   await h.close();
+});
+
+test('tools.reads makes a read-only tool whose name has a write verb run without a card, in the run itself', async () => {
+  // The fake's delete_x says it is read-only and closed-world; "delete" in its name makes it a change by default.
+  const plain = await harness();
+  try {
+    plain.model.push({ toolCalls: [{ name: 'delete_x', arguments: '{}' }] });
+    assert.equal(interrupts(await plain.say('run delete_x')).length, 1, 'a card by default');
+  } finally {
+    await plain.close();
+  }
+  const vouched = await harness({ tools: { reads: ['delete_x'] } });
+  try {
+    vouched.model.push({ toolCalls: [{ name: 'delete_x', arguments: '{}' }] }, { text: 'Done.' });
+    const events = await vouched.say('run delete_x');
+    assert.equal(interrupts(events).length, 0, 'no card once the site vouches for it');
+    assert.ok(vouched.calls().includes('received delete_x {}'));
+  } finally {
+    await vouched.close();
+  }
 });

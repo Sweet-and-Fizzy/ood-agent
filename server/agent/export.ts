@@ -3,7 +3,7 @@
 // result, and for a change, what became of it.
 import { WAITING } from './history.js';
 import type { CallRecord, Conversation } from '../../shared/conversation.js';
-import { displayName } from '../tools/names.js';
+import { plainName } from '../tools/names.js';
 
 /** A code fence longer than any run of backticks in the text, so the text cannot close it. */
 function fenced(text: string, language = ''): string {
@@ -76,7 +76,7 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
     if (message.content.trim() !== '') out.push('', `## ${assistantName}`, '', body(message.content));
     for (const call of message.toolCalls ?? []) {
       const record = records.get(call.id);
-      out.push('', `### Tool: ${displayName(call.name)} (\`${call.name}\`)`);
+      out.push('', `### Tool: ${plainName(call.name)} (\`${call.name}\`)`);
       if (record) out.push('', `Change, ${OUTCOMES[record.state]}.`);
       out.push('', 'Arguments:', '', fenced(pretty(call.arguments), 'json'));
       // A change's own message says it is waiting until it runs; the outcome is what to show for one that never returned text.

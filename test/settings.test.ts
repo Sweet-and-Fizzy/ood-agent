@@ -548,6 +548,38 @@ test('oauth settings are read with portal as the callback, and offline_access on
   assert.ok(!local('http://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback'), 'but no other plain http one');
 });
 
+test('a Globus scope may list its dependent scopes, which a space separates, inside [...]', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const oauth = {
+    authorize_url: 'https://p.example/authorize', token_url: 'https://p.example/token', client_id: 'client-1',
+    redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback',
+  };
+  const globus = 'urn:globus:auth:scope:transfer.api.globus.org:all[*https://auth.globus.org/scopes/a/data_access *https://auth.globus.org/scopes/b/data_access]';
+  assert.ok(interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...oauth, scopes: ['openid', globus] } } } } }).ok);
+  const loose = interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...oauth, scopes: ['openid email'] } } } } });
+  assert.ok(!loose.ok && /outside \[\.\.\.\]/.test(loose.reason), 'a space outside [...] is still two scopes in one');
+  const nested = 'https://auth.globus.org/scopes/flow/flow_user[*urn:globus:auth:scope:transfer.api.globus.org:all[*https://auth.globus.org/scopes/a/data_access] *https://auth.globus.org/scopes/b/data_access]';
+  assert.ok(interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...oauth, scopes: [nested] } } } } }).ok, 'dependent scopes nest');
+  assert.ok(!interpret({ ...base, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...oauth, scopes: ['a[b\nc]'] } } } } }).ok, 'no other whitespace, even inside');
+});
+
+test('tools.reads names tools by their full offered name, never one in tools.writes, and only at the top level', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { globus: { command: '/x', display: 'Globus' } } };
+  const ok = interpret({ ...base, tools: { reads: ['globus__globus_transfer_list_directory'] } });
+  if (!ok.ok) throw new Error(ok.reason);
+  assert.deepEqual(ok.settings.tools.reads, ['globus__globus_transfer_list_directory']);
+  assert.deepEqual(interpret({ ...base }).ok && (interpret({ ...base }) as { settings: { tools: { reads: string[] } } }).settings.tools.reads, [], 'empty by default');
+  const other = interpret({ ...base, tools: { reads: ['nosuch__list_things'] } });
+  assert.ok(!other.ok, 'a server that is not configured');
+  const both = interpret({ ...base, tools: { reads: ['globus__globus_transfer_list_directory'], writes: ['globus__globus_transfer_list_directory'] } });
+  assert.ok(!both.ok && /both name/.test(both.reason));
+  const profiled = interpret({ ...base, profiles: { classroom: { tools: { reads: ['globus__globus_transfer_list_directory'] } } } });
+  assert.ok(!profiled.ok, 'a profile may only narrow, so it cannot vouch for reads');
+  const narrowed = interpret({ ...base, tools: { reads: ['globus__globus_transfer_list_directory'] }, profiles: { classroom: { tools: { writes: ['globus__globus_transfer_list_directory'] } } } });
+  if (!narrowed.ok) throw new Error(narrowed.reason);
+  assert.deepEqual(forProfile(narrowed.settings, 'classroom').tools.reads, [], "a profile's tools.writes takes a read back");
+});
+
 test('a server is a command or a url: a url is https, or http to this host with local_http, and takes no command, args, env or connect', () => {
   const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
   const read = (docs: Record<string, unknown>) => interpret({ ...base, servers: { docs: { display: 'Docs', ...docs } } });

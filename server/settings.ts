@@ -4,6 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
+import { listedAsWrite } from './tools/classify.js';
 
 export const DEFAULT_SETTINGS_PATH = '/etc/ood/config/apps/ood-agent/config.yml';
 export const DEFAULT_HELPER = '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio';
@@ -121,9 +122,13 @@ export interface Settings {
   ood_api: { command: string };
   /**
    * writes: tools that always need approval. off: tools never offered. An
-   * entry without a server prefix names that tool on every server.
+   * entry without a server prefix names that tool on every server. reads:
+   * tools, by their full offered name, that the site vouches are reads
+   * although a word of their name is a write verb, such as Globus's
+   * globus_transfer_list_directory; honoured only for a tool that also says
+   * it is read-only.
    */
-  tools: { writes: string[]; off: string[] };
+  tools: { writes: string[]; off: string[]; reads: string[] };
   servers: Record<string, ToolServer>;
   limits: Limits;
   context: ContextSettings;
@@ -197,7 +202,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   strict: null,
   model: ['base_url', 'name', 'api_key_file', 'local_http'],
   ood_api: ['command'],
-  tools: ['writes', 'off'],
+  tools: ['writes', 'off', 'reads'],
   servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
@@ -385,7 +390,15 @@ function oauthSettings(value: unknown, name: string, where: string): OAuth {
   }
   const scopes = strings(value.scopes, `${where}.scopes`);
   if (scopes.length === 0) fail(`${where}.scopes must list at least one scope`);
-  if (scopes.some((scope) => /\s/.test(scope))) fail(`${where}.scopes must not hold spaces; list each scope`);
+  // A space separates scopes, so one may hold spaces only inside [...], where
+  // Globus lists a scope's dependent scopes, such as a collection's
+  // data_access, and those may nest; no other whitespace anywhere.
+  const outside = (scope: string): string => {
+    let rest = scope;
+    for (let inner = rest.replace(/\[[^[\]]*\]/g, ''); inner !== rest; inner = rest.replace(/\[[^[\]]*\]/g, '')) rest = inner;
+    return rest;
+  };
+  if (scopes.some((scope) => /[^\S ]/.test(scope) || / /.test(outside(scope)))) fail(`${where}.scopes must not hold spaces outside [...] or other whitespace; list each scope`);
   const refresh = flag(value.refresh, `${where}.refresh`, false);
   if (scopes.includes('offline_access') && !refresh) fail(`${where}: offline_access asks for a refresh token, so it needs refresh: true`);
   return {
@@ -651,7 +664,8 @@ function profiles(value: unknown, base: Settings): Record<string, Profile> {
     }
     const prompt = sub('prompt', KNOWN.prompt!);
     if (prompt.file !== undefined) profile.prompt = { file: promptFile(prompt.file) };
-    const tools = sub('tools', KNOWN.tools!);
+    // A profile may only narrow, so it cannot vouch for reads.
+    const tools = sub('tools', ['writes', 'off']);
     if (Object.keys(tools).length > 0) {
       profile.tools = {
         ...(tools.writes === undefined ? {} : { writes: strings(tools.writes, `${where}.tools.writes`) }),
@@ -706,6 +720,7 @@ export function forProfile(settings: Settings, name: string | undefined): Settin
     tools: {
       writes: [...new Set([...settings.tools.writes, ...(profile.tools?.writes ?? [])])],
       off: [...new Set([...settings.tools.off, ...(profile.tools?.off ?? [])])],
+      reads: settings.tools.reads.filter((entry) => !(profile.tools?.writes ?? []).some((write) => listedAsWrite(entry, [write]))),
     },
     servers: Object.fromEntries(Object.entries(settings.servers).filter(([server]) => !off.has(server))),
     approvals: { ...settings.approvals, ...(profile.injection_check ? { injection_check: profile.injection_check } : {}) },
@@ -747,7 +762,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
         ...(localHttp ? { local_http: true } : {}),
       },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
-      tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off') },
+      tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off'), reads: strings(tools.reads, 'tools.reads') },
       servers: servers(raw.servers),
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
@@ -786,6 +801,10 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
     if (!isAbsolute(settings.ood_api.command)) fail('ood_api.command must be an absolute path');
     toolEntries(settings, settings.tools.writes, 'tools.writes');
     toolEntries(settings, settings.tools.off, 'tools.off');
+    toolEntries(settings, settings.tools.reads, 'tools.reads');
+    for (const entry of settings.tools.reads) {
+      if (listedAsWrite(entry, settings.tools.writes)) fail(`tools.reads and tools.writes both name ${entry}`);
+    }
     if (settings.limits.write_seconds >= settings.limits.turn_seconds) {
       fail('limits.write_seconds must be less than limits.turn_seconds');
     }

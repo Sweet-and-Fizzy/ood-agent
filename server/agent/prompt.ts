@@ -78,7 +78,7 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
     parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
     if (server.connected === false) {
       const name = server.display;
-      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, tell them to use Connect ${name} on this page.`);
+      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, tell them to use the Connect ${name} button at the top of the assistant's full page.`);
     }
     if (server.prompt) parts.push(`Notes about ${server.display}'s tools, from this site's settings:\n\n${server.prompt}`);
   }
@@ -87,7 +87,7 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   }
   for (const { display, needsConnect } of tools.unavailable ?? []) {
     if (needsConnect) {
-      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, tell them to use Connect ${display} on this page.`);
+      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, tell them to use the Connect ${display} button at the top of the assistant's full page.`);
       continue;
     }
     parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);
