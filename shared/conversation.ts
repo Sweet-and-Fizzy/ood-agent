@@ -129,6 +129,18 @@ export function advance(call: CallRecord, to: CallState): void {
   call.state = to;
 }
 
+/**
+ * What Slurm said of a job when its card was proposed, from ood-api's
+ * check_submit_job: it would take it now (with Slurm's estimate), it would
+ * refuse it, the check could not be made, or the check made a real job,
+ * which the card must say.
+ */
+export type SubmitCheck =
+  | { status: 'accept'; checkedAt: string; startTime?: string; partition?: string }
+  | { status: 'refuse'; checkedAt: string; reason: string }
+  | { status: 'unknown'; checkedAt: string; cutOff?: true }
+  | { status: 'submitted'; checkedAt: string; message: string };
+
 /** A write the model asked for, from its card to its outcome. */
 export interface CallRecord {
   /** The server's tool-call id; also the claim file's name. */
@@ -156,6 +168,8 @@ export interface CallRecord {
   outcome?: string;
   /** Whether the outcome has been told to the model yet. */
   reported: boolean;
+  /** For a job submission, what Slurm said of it when it was proposed. */
+  check?: SubmitCheck;
 }
 
 export interface Conversation {

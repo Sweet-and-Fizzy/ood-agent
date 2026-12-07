@@ -134,6 +134,30 @@ function buildOodApi(): McpServer {
     { description: 'Cancel a job', inputSchema: { job_id: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true } },
     handler('cancel_job', (args) => `cancelled ${String(args.job_id)}`),
   );
+  // A job submission and ood-api's check of one. FAKE_TOOLS_CHECK sets the
+  // check's answer: accept (the default), refuse, submitted (a check that made
+  // a real job), not-slurm, error, or slow (no answer for 30 s).
+  const job = { cluster_id: z.string(), script_content: z.string(), partition: z.string().optional(), native: z.array(z.string()).optional(), ...common };
+  server.registerTool(
+    'submit_job',
+    { description: 'Submit a job', inputSchema: job, annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false } },
+    handler('submit_job', () => 'Job submitted successfully.\nJob ID: 4242'),
+  );
+  server.registerTool(
+    'check_submit_job',
+    { description: 'Check a job', inputSchema: { cluster_id: z.string(), script_content: z.string(), partition: z.string().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
+    async (args) => {
+      record(`received check_submit_job ${JSON.stringify(args)}`);
+      const mode = process.env.FAKE_TOOLS_CHECK ?? 'accept';
+      if (mode === 'slow') await new Promise((r) => setTimeout(r, 30_000));
+      const text = (body: string, isError = false) => ({ ...(isError ? { isError: true } : {}), content: [{ type: 'text' as const, text: body }] });
+      if (mode === 'refuse') return { ...text('Slurm would refuse this job now: Requested node configuration is not available'), structuredContent: { slurm: 'refuse', reason: 'Requested node configuration is not available' } };
+      if (mode === 'submitted') return text("Checking this job made a real one on cluster 'hpc': sbatch there ignores --test-only. Job 77 could not be cancelled; cancel it.", true);
+      if (mode === 'not-slurm') return text("Checking a job before it is submitted needs Slurm; cluster 'pbs' uses another scheduler.", true);
+      if (mode === 'error') return text('Failed to check job: slurmctld is not responding', true);
+      return { ...text('Slurm would accept this job now.'), structuredContent: { slurm: 'accept', start_time: '2030-01-02T03:04:00-05:00', partition: 'gpu', nodes: 'c1', processors: 4 } };
+    },
+  );
   server.registerTool(
     'unannotated',
     { description: 'A tool with no hints', inputSchema: { ...common } },
