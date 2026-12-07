@@ -76,9 +76,9 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 **Schedulers.** Job and file tools work on every scheduler Open OnDemand supports. Job history, efficiency findings, accounts, queues and cluster load come from Slurm; on other schedulers the assistant says it cannot see them. See ood-api's [scheduler support](https://github.com/Sweet-and-Fizzy/ood-api#before-you-evaluate).
 
-**What it can change.** Only what ood-api has switched on. A fresh ood-api install is read-only; job submission and file writes are separate switches. Every change is proposed on a card that shows exactly what will run, runs only after the user clicks Confirm, and runs at most once. A second check looks at what the assistant read for instructions planted in files or job output, and warns on the card.
+**What it can change.** What ood-api has switched on, and whatever the tool servers the site adds can do, such as a Globus transfer. A fresh ood-api install is read-only, job submission and file writes are separate switches, and no other server is added unless the site lists it. Every change is proposed on a card that shows exactly what will run, runs only after the user clicks Confirm, and runs at most once. A second check looks at what the assistant read for instructions planted in files or job output, and warns on the card.
 
-**Where data goes.** Questions, answers and the text of the tool results the model needs go to the model endpoint the site configures. If the site gives the injection check an endpoint of its own, the text the assistant read goes there too, and tool servers the site adds, such as xdmod-mcp, get the model's tool calls and query their own services, such as XDMoD. Conversations are kept in each user's home directory, readable only by them. Nothing is sent to this project.
+**Where data goes.** Questions, answers and the text of the tool results the model needs go to the model endpoint the site configures. If the site gives the injection check an endpoint of its own, the text the assistant read goes there too, and tool servers the site adds, such as xdmod-mcp, get the model's tool calls and query their own services, such as XDMoD. A server at a url gets each call's arguments over the network, which can include what the model read. Conversations are kept in each user's home directory, readable only by them. Nothing is sent to this project.
 
 **What it costs.** Each step of an answer is one model request. A simple question takes two or three; finding why a job failed, fixing it and resubmitting takes eight to twelve. The injection check adds a request for each read behind a proposed change or a link out of the portal, or for every read if the site asks for that. See [Models](docs/models.md).
 
@@ -112,7 +112,7 @@ The full walkthrough is in [docs/installation.md](docs/installation.md). In shor
 | [Models](docs/models.md) | Choosing and checking a model, sizing the injection check, measuring answers |
 | [More tool servers](docs/tool-servers.md) | Adding any MCP server, Connect and sign-in, charts |
 | [XDMoD](docs/servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
-| [Globus](docs/servers/globus.md) | Finding collections, listing folders, transfers |
+| [Globus](docs/servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |
 | [How it fits into Open OnDemand](docs/open-ondemand-integration.md) | The pieces, every touchpoint, where it depends on internals, and the upstream changes we'd contribute |
 | [SECURITY.md](SECURITY.md) | What the approvals protect, what they do not, and how to report a problem |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and releasing |

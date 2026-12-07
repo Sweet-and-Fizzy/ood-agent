@@ -118,6 +118,8 @@ As an ordinary user who has some jobs:
 3. If you turned on `jobs`, ask it to resubmit one of them with a small change. A card appears; click Decline, and nothing is submitted.
 4. On a Dashboard page, if you added the panel, the button is in the corner and opens the same conversation.
 
+To add XDMoD, Globus or another tool server, see [More tool servers](tool-servers.md).
+
 ## Behind a proxy
 
 The assistant calls the model, and any documentation service or sign-in provider in its settings, with Node's fetch, which uses a proxy from the environment only when `NODE_USE_ENV_PROXY` is set, in Node 22.21 and later. A portal host that reaches the internet only through a proxy sets all three for every per-user server in `/etc/ood/config/nginx_stage.yml`:
@@ -142,7 +144,7 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 | No button on Dashboard pages | The panel script is not loaded, the app is not registered, or the assistant is off | Check `custom_javascript_files`, that `/var/www/ood/public/ood-agent.js` exists, and that `/pun/sys/ood-agent/assets/widget.js` loads; the button only shows when the full page works |
 | An answer stops with an error from the model | The endpoint refused the request, could not be reached, or timed out | A refusal is logged as `ood-agent: the model refused a request (...)`; an unreachable endpoint or a timeout shows only on the page. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
 | The page says the assistant cannot see jobs or files | ood-api's helper cannot be used | Check that `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` exists, that ood-api has `local: true`, and that the per-user server's environment carries no `OOD_API_` variable ood-api does not know. After a question, the log also has `ood-agent: tool server ood-api could not start (...)` when the helper fails to start |
-| The assistant says XDMoD is unavailable | xdmod-mcp did not start | `ood-agent: tool server xdmod could not start (...)`; see [More tool servers](tool-servers.md) |
+| The assistant says XDMoD is unavailable | xdmod-mcp did not start | `ood-agent: tool server xdmod could not start (...)`; see [XDMoD](servers/xdmod.md) |
 | Long conversations stop with a message that they no longer fit | `context.window_tokens` is larger than the model's real context | Set it to the model's context size; see [Settings](settings.md#long-conversations) |
 | The site's policies seem ignored | They could not be read, or are too long | `ood-agent: the site's policies ...` in the log; see [the site's policies](settings.md#the-sites-policies) |
 

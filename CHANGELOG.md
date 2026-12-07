@@ -8,13 +8,14 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
-- `tools.reads` lists tools the site vouches are reads although a word of their name is a write verb, such as Globus's `globus_transfer_list_directory`, so listing a folder needs no card. It applies only to a tool that also says it is read-only, and not in profiles.
+- `tools.reads` lists tools the site vouches are reads although a word of their name is a write verb, such as Globus's `globus__globus_transfer_list_directory`, so listing a folder needs no card. It applies only to a tool that also says it is read-only, and not in profiles, and a tool named in both `tools.reads` and `tools.writes` turns the app off.
 - A job submission's card says whether Slurm would take the job now, with its estimated start, or why it would refuse it, from ood-api 0.7.0's `check_submit_job`. Declining a job Slurm would refuse tells the model the reason, so it can propose one Slurm would take. Listing `check_submit_job` under `tools.writes` leaves the check out.
-- A tool server can be reached at a `url` over MCP's Streamable HTTP, such as a site's documentation service or ACCESS's, instead of run by command.
+- A tool server can be reached at a `url` over MCP's Streamable HTTP, such as a site's documentation service or ACCESS's, instead of run by command. A server at a url off the portal host has every call on a card unless its settings say `egress: false`.
 - Any tool server can have Connect, and several can at once, each with its own button and token. `connect.sign_in: token` replaces `kind`, `connect.pass_as` gives the token on descriptor 3 or in one environment variable, and `connect.check` is optional, so a server that takes its token from the environment needs no wrapper. A token kept unchecked, or one the check said is someone else's, is shown as not confirmed. `connect.required` keeps a server that cannot run without a token from starting until the user connects, and has the model suggest Connect. A server that prints its token has it replaced in its answers and standard error. `connect.note` adds a sentence to the dialog. The first release's `kind: xdmod` and `check_args` still work.
 - `servers.<name>.prompt` gives the model notes about a server's tools, only in runs that offer it.
 - `connect.sign_in: oauth` lets a user connect a server by signing in at its provider, such as Globus or a site's Keycloak, instead of pasting a token. The provider sends the browser back to the assistant, or shows a code to paste. The dialog says who signed in, and Disconnect, or the assistant stopping, gives the tokens back when the provider takes them. `oauth.refresh: true` keeps a sign-in going past its access token.
 - Up in the empty message box brings back the conversation's earlier questions to change and send again, as in a shell or Slack, and each question has an Edit and ask again button that does the same. Previous and Next buttons, or Alt+Shift+Up and Down (Command+Option on a Mac), move between the questions of a long conversation and say which one is shown.
+- `docs/servers/` has a page for each tool server tested end to end, XDMoD and Globus, and More tool servers is now the reference for adding any server, with How long a connection lasts in one place.
 
 ### Changed
 

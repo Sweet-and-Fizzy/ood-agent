@@ -7,13 +7,13 @@ ood-api's tools are always offered. A site can add other MCP servers under `serv
 | Server | What it answers |
 |---|---|
 | [XDMoD](servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
-| [Globus](servers/globus.md) | Finding collections, listing folders, transfers and their status |
+| [Globus](servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |
 
 ## Adding a server
 
 ### Names
 
-ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. On cards and in the steps, such a tool is named by the title its server gives it, if it has one of 60 characters or fewer, with the server's `display`, as in "Find my job (XDMoD)"; the card also shows the offered name. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. An entry without `__` names ood-api's tool of that name and the tool of that name on every other server, so `run_report` gates `xdmod__run_report` too. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
+ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores; [settings](settings.md#settings) has the full rule. On cards and in the steps, such a tool is named by the title its server gives it, if it has one of 60 characters or fewer, with the server's `display`, as in "Find my job (XDMoD)"; the card also shows the offered name. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. An entry without `__` names ood-api's tool of that name and the tool of that name on every other server, so `run_report` gates `xdmod__run_report` too. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
 
 ### Tools that reach the network
 
@@ -21,15 +21,12 @@ A tool that can send data to an address it is given, such as one that fetches a 
 
 ### Read-only tools named with a write verb
 
-A tool is also a change when a word of its name is a write verb, such as `submit`, `delete` or `transfer`, whatever it says about itself, since a tool named for a change that claims to be read-only is not to be taken at its word. A server can name its tools after its service, though: every tool of Globus's server starts `globus_transfer_`, so even listing a folder would ask first. `tools.reads` lists the tools the site vouches are reads, by their full offered name, and lifts that one rule for them, as long as the tool also says it is read-only. The other rules still apply, so the tool must also say `openWorldHint: false`, or its server have `egress: false`. A name without a `__` prefix means ood-api's tool of that name only, unlike in `tools.writes`:
+A tool is also a change when a word of its name is a write verb, such as `submit`, `delete` or `transfer`, whatever it says about itself, since a tool named for a change that claims to be read-only is not to be taken at its word. A server can name its tools after its service, though: every tool of Globus's server starts `globus_transfer_`, so even listing a folder would ask first. `tools.reads` lists the tools the site vouches are reads, by their full offered name, and lifts that one rule for them, as long as the tool also says it is read-only. The other rules still apply, so the tool must also say `openWorldHint: false`, or its server have `egress: false`. A name without a `__` prefix means ood-api's tool of that name only, unlike in `tools.writes`, and a tool named in both `tools.reads` and `tools.writes` turns the app off. [Globus](servers/globus.md#reads) lists the four it needs:
 
 ```yaml
 tools:
   reads:
     - globus__globus_transfer_list_directory
-    - globus__globus_transfer_search_endpoints_and_collections
-    - globus__globus_transfer_list_endpoints_and_collections
-    - globus__globus_transfer_get_task_events
 ```
 
 ### Environment
@@ -42,13 +39,13 @@ A server's `prompt` is told to the model, after the line naming the server's too
 
 ### Each server runs as the user
 
-Every server is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api.
+Every server run by `command` is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api. A server at a `url` runs wherever its service does, and gets the arguments of each call to its tools; see [Servers at a url](#servers-at-a-url).
 
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
 ### What the model sees
 
-Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+Each server's tool descriptions and input schemas go to the model as the server lists them. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
 
 ## Servers at a url
 
@@ -63,7 +60,7 @@ servers:
     prompt: Search the documentation before answering a how-to question, and cite the pages you used.
 ```
 
-The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment and takes no `connect` yet, so it suits a service that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does.
+The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else, and one with a user name or password turns the app off. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment and takes no `connect` yet, so it suits a service that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does.
 
 Whatever the model puts in a tool's arguments goes to that service, and the model may put in a search what it read from the user's files. `egress: false` lets those calls run without a card, so on a service run by someone else it means that party can receive the contents of the user's files without the user approving each call. Set it only for a service the site trusts with that, as it would trust ood-api; otherwise each call shows a card. A server at a url off the portal host is itself somewhere else, so its tools show a card on every call whatever they say about where they reach, and only `egress: false` lets them run without one; a service on the portal host follows its tools' hints as a command server does. The try-it image sets it, since everything in that image is made up.
 
@@ -77,7 +74,7 @@ The page's Content Security Policy allows `blob:` images for the PNG download. O
 
 ## Connect
 
-Any server can have `connect`, and each one gets its own Connect button and its own token. A token connected for one server is never given to another. The page addresses each server's connection at `api/connect/<name>`. A page from the first release, still open in a browser, can connect only while the site has a single server with `connect`.
+Any server run by `command` can have `connect`, and each one gets its own Connect button and its own token. A token connected for one server is never given to another. The page addresses each server's connection at `api/connect/<name>`. A page from the first release, still open in a browser, can connect only while the site has a single server with `connect`.
 
 Settings for a server that takes a token from its environment, as most MCP servers do, look like this:
 
@@ -94,7 +91,7 @@ servers:
       expect_user: false
 ```
 
-`pass_as` says how the server gets the token. `fd`, the default, writes it to descriptor 3 and adds `--token-fd 3` to the server's arguments, as xdmod-mcp expects. `{env: NAME}` puts it in that one variable, which can't be one the server always gets or one its `env` passes through. Descriptor 3 is the safer of the two, since a variable is in the server's environment for as long as it runs and is passed on to anything it starts, so prefer it when the server takes it. A token is never put in a server's arguments, which any user on the host can see. A server that prints its token, such as in an error about a refused key, has it replaced with `[token]` in its answers and in its standard error before they reach the model, the conversation or the log.
+`pass_as` says how the server gets the token. `fd`, the default, writes it to descriptor 3 and adds `--token-fd 3` to the server's arguments, as xdmod-mcp expects. `{env: NAME}` puts it in that one variable, which can't be one the server always gets, one its `env` passes through, one starting `OOD_API_`, or one that tells a program what code, certificates or proxy to use, such as `LD_PRELOAD`, `PYTHONPATH` or `HTTPS_PROXY`. Descriptor 3 is the safer of the two, since a variable is in the server's environment for as long as it runs and is passed on to anything it starts, so prefer it when the server takes it. A token is never put in a server's arguments, which any user on the host can see. A server that prints its token, such as in an error about a refused key, has it replaced with `[token]` in its answers and in its standard error before they reach the model, the conversation or the log.
 
 `check`, when set, runs the server's command with those arguments, and the token reaches it the same way as it reaches the server, so with `fd` the check also gets `--token-fd 3` after them. With `expect_user`, the default, `--expect-user` and the user's name come after the arguments too; set it to `false` for a check that doesn't take that flag, as in the example, where the check can only say the token works. The check exits 0 when the token works and is that user's, 3 when it works but is someone else's (its last line of output is the warning shown to the user), and anything else when it does not work (its last line is the reason shown). A server that cannot run without a token, as many that take one from the environment can't, gets `required: true`: it is not started until the user connects, and the model tells a user who asks something only it could answer to use Connect. Without `required`, a server is started without a token, as xdmod-mcp is for XDMoD's public views, and one that fails to start is named to the model as unavailable. Without `check`, a pasted token is kept unchecked: the page says it could not be checked, and a wrong token shows up only when the service refuses it during an answer. `connect.note` adds a sentence to the dialog, such as a service's limit on tokens per account.
 
@@ -102,35 +99,33 @@ The first release's form, `kind: xdmod` with `check_args`, still works, with a c
 
 ## Sign in with a provider
 
-A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with Globus in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it. [Globus](servers/globus.md) is a whole setup.
+A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with the server's `display`, such as Sign in with Globus, in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it. Settings for a service behind a site's Keycloak look like this, and [Globus](servers/globus.md) has a complete, tested setup:
 
 ```yaml
 servers:
-  globus:
-    command: /opt/globus-mcp/bin/serve
-    display: Globus
+  allocations:
+    command: /opt/allocations-mcp/bin/serve
+    display: Allocations
     connect:
       sign_in: oauth
       oauth:
-        authorize_url: https://auth.globus.org/v2/oauth2/authorize
-        token_url: https://auth.globus.org/v2/oauth2/token
-        revoke_url: https://auth.globus.org/v2/oauth2/token/revoke
-        client_id: 0123abcd-…
-        scopes:
-          - openid
-          - email
-          - "urn:globus:auth:scope:transfer.api.globus.org:all[*https://auth.globus.org/scopes/<your collection's id>/data_access]"
+        authorize_url: https://keycloak.example.edu/realms/hpc/protocol/openid-connect/auth
+        token_url: https://keycloak.example.edu/realms/hpc/protocol/openid-connect/token
+        revoke_url: https://keycloak.example.edu/realms/hpc/protocol/openid-connect/revoke
+        issuer: https://keycloak.example.edu/realms/hpc
+        client_id: ood-agent
+        scopes: [openid, email]
         callback: portal
-        redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/globus/callback
-        token: transfer.api.globus.org
+        redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/allocations/callback
         refresh: true
-      pass_as: {env: GLOBUS_TRANSFER_TOKEN}
+        shared_session: true
+      pass_as: {env: ALLOCATIONS_TOKEN}
       required: true
 ```
 
-Most Globus collections, the site's own among them, need the user's consent for that one collection, its `data_access` scope, before the Transfer token can list or move files there. Globus asks for it as a dependent scope inside the Transfer scope's brackets, as above; list each collection the assistant should reach, separated by spaces inside the brackets. Without it, Globus answers the tool with ConsentRequired and the scope it needs, which the site then adds here, and the user signs in again to give it.
+`scopes` lists at least one scope. A scope holds no spaces except inside `[...]`, where a provider such as Globus lists dependent scopes, such as a collection's `data_access`, separated by spaces.
 
-Register the assistant with the provider as a public client, one that has no secret, with `redirect_uri` as its only redirect address, exactly as it is here; a site that uses both callbacks registers a client for each. The sign-in uses PKCE, so a code is useless without the verifier of the sign-in that asked for it. With `callback: portal` the provider sends the browser back to the assistant's own callback, whose path must end with `/api/connect/<name>/callback`, and the dialog notices on its own once the user has signed in. With `callback: paste` the provider shows the user a code to paste into the dialog instead, which suits a provider that will not send the browser back to the portal's address; Globus's page for this is `https://auth.globus.org/v2/web/auth-code`. The dialog tells the user to paste the code only there.
+Register the assistant with the provider as a public client, one that has no secret, with `redirect_uri` as its only redirect address, exactly as it is here; a site that uses both callbacks registers a client for each. The sign-in uses PKCE, so a code is useless without the verifier of the sign-in that asked for it. With `callback: portal` the provider sends the browser back to the assistant's own callback, whose path must end with `/api/connect/<name>/callback`, and the dialog notices on its own once the user has signed in. With `callback: paste` the provider shows the user a code to paste into the dialog instead, which suits a provider that will not send the browser back to the portal's address. The dialog tells the user to paste the code only there.
 
 The page says who the provider says signed in, from the `id_token` when `openid` is among the scopes. That name is shown to the user and never compared with the Unix user, since a provider's accounts need not match the cluster's; the service the server reaches decides what the token may do. `issuer`, when set, refuses a sign-in that comes back naming another provider, and, with `callback: portal`, one that comes back without naming its provider, so set it only for a provider that sends `iss`, as Keycloak does.
 
@@ -138,4 +133,8 @@ The page says who the provider says signed in, from the `id_token` when `openid`
 
 The provider sends the browser back to the callback from its own site, so the portal's sign-in cookie must come with a top-level visit from another site. A cookie with `SameSite=Lax`, `None`, or no `SameSite` at all works; a portal whose session cookie is `SameSite=Strict` sends the callback to its own login instead, and that site uses `callback: paste`. Like Open OnDemand itself, the callback trusts every page served from the portal's address, including interactive apps under `/rnode/` and `/node/`; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
 
-Everything from a sign-in is kept the way a pasted token is: only in the per-user server's memory, given to its own server alone, and gone when the assistant's process stops. Open OnDemand stops an app that has had no request for `passenger_pool_idle_time`, 300 seconds by default, so while a server is connected, an open assistant page or Dashboard panel asks after it every minute, for up to half an hour since the page opened or the user's last input on it; input in other apps, such as a shell or Jupyter, does not count. With mod_auth_openidc, as Open OnDemand sets it up, those requests also count toward the portal session's inactivity timeout. A sign-in ends about five minutes after no assistant page is open, half an hour and five minutes after the last input, with Restart Web Server, or when Open OnDemand cleans up the idle per-user server. With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the per-user server when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire.
+With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the assistant's process when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire. How long a sign-in lasts is in [How long a connection lasts](#how-long-a-connection-lasts).
+
+## How long a connection lasts
+
+A pasted token and everything from a sign-in are kept only in the memory of the assistant's process, in the user's per-user server, given to their own server alone, and gone when that process stops. Open OnDemand stops an app that has had no request for `passenger_pool_idle_time`, 300 seconds by default, so while a server is connected, an open assistant page or Dashboard panel asks after it every minute, for up to half an hour since the page opened, came back into view, or had the user's last input; input in other apps, such as a shell or Jupyter, does not count. With mod_auth_openidc, as Open OnDemand sets it up, those requests also count toward the portal session's inactivity timeout. A connection ends about five minutes after no assistant page is open, half an hour and five minutes after the last input, with "Restart Web Server", or when Open OnDemand cleans up the idle per-user server, and the user connects again from the page.
