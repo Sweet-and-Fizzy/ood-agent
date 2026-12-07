@@ -2,3 +2,6 @@ node_modules/
 build/
 public/
 THIRD_PARTY_NOTICES
+
+# Notes Claude Code review agents keep for themselves
+.claude/agent-memory/
