@@ -138,7 +138,7 @@ export function advance(call: CallRecord, to: CallState): void {
 export type SubmitCheck =
   | { status: 'accept'; checkedAt: string; startTime?: string; partition?: string }
   | { status: 'refuse'; checkedAt: string; reason: string }
-  | { status: 'unknown'; checkedAt: string }
+  | { status: 'unknown'; checkedAt: string; cutOff?: true }
   | { status: 'submitted'; checkedAt: string; message: string };
 
 /** A write the model asked for, from its card to its outcome. */

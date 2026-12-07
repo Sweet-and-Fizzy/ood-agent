@@ -29,7 +29,7 @@ import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
 import { boundRead, isDestructive, isWrite, listedAsWrite } from '../tools/classify.js';
 import { displayName } from '../tools/names.js';
-import { ContextView, TOO_LONG, resultInfo } from './context.js';
+import { ContextView, TOO_LONG, resultInfo, marked } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
 import { fingerprint } from './fingerprint.js';
@@ -167,6 +167,8 @@ const EARLIER_CHECK_LIMIT = 40;
 
 /** How long a job's check with Slurm may take before its card is shown without one. */
 const SUBMIT_CHECK_MS = 15_000;
+/** Below this much of the turn left, a job is not checked at all. */
+const MIN_CHECK_MS = 5_000;
 /** The most job submissions in one reply that are checked with Slurm; the rest show no check. */
 const SUBMIT_CHECK_LIMIT = 3;
 /** A check's text from Slurm is cut to this many characters, on one line. */
@@ -921,11 +923,12 @@ export class Runner {
           } else {
             record.answeredAt = iso(this.now());
             this.finish(c, record, 'declined', 'The user declined. Nothing was changed.');
-            // Slurm's reason for refusing goes in the call's own tool message, as data, so the model can
-            // propose a job Slurm would take. Not marked as a change's result: nothing ran.
+            // Slurm's reason for refusing goes in the call's own tool message, so the model can
+            // propose a job Slurm would take. It is Slurm's text, which can echo the job script, so
+            // it is marked as data from the check as a read's result is. Not a change's result: nothing ran.
             if (record.check?.status === 'refuse') {
               const own = c.messages.find((m) => m.role === 'tool' && m.toolCallId === record.id);
-              if (own?.role === 'tool') own.content = `Slurm would have refused this job: ${record.check.reason}`;
+              if (own?.role === 'tool') own.content = `The user declined. Slurm would have refused this job, and said:\n${marked('check_submit_job', record.id, record.check.reason)}`;
             }
             c.turn.declined.push(fingerprint(record.name, record.arguments));
             fresh = true;
@@ -1631,10 +1634,15 @@ export class Runner {
       const { native, ...rest } = args;
       if (native !== undefined && native !== null && !(Array.isArray(native) && native.length === 0) && native !== '') continue;
       if (signal.aborted) throw new Stopped();
+      // Too little of the turn left to wait for Slurm: the card goes up unchecked, and checking stays on.
+      if (remaining() < MIN_CHECK_MS) {
+        checks.set(call.id, { status: 'unknown', checkedAt: iso(this.now()) });
+        continue;
+      }
       asked += 1;
       const step = `check:${call.id}`;
       emitter.stepStarted(step, displayName('check_submit_job'));
-      const limitMs = Math.max(1000, Math.min(SUBMIT_CHECK_MS, remaining()));
+      const limitMs = Math.min(SUBMIT_CHECK_MS, remaining());
       try {
         const child = await tools.idle('');
         const result = await child.read('check_submit_job', rest, limitMs, signal);
@@ -1644,10 +1652,11 @@ export class Runner {
       } catch {
         // A check that failed may have left the helper mid-call; the next call gets a new one.
         tools.discard('');
-        if (signal.aborted) throw new Stopped();
-        // One that did not answer in time may have made a real job that was never cancelled, so it is not tried again there.
+        // One cut off, by time or by Stop, may have made a real job that was never cancelled, so it is
+        // not tried again on that cluster, and the card says a test job may be left in the queue.
         this.checksOff.add(cluster);
-        checks.set(call.id, { status: 'unknown', checkedAt: iso(this.now()) });
+        if (signal.aborted) throw new Stopped();
+        checks.set(call.id, { status: 'unknown', checkedAt: iso(this.now()), cutOff: true });
       } finally {
         emitter.stepFinished(step);
       }

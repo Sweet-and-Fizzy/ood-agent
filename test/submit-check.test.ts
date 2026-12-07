@@ -37,8 +37,8 @@ test('a job Slurm would refuse shows the reason on its card, and declining it te
     h.model.push({ text: 'I will ask for a different partition.' });
     await h.answer([{ interruptId: card!.id, approve: false }]);
     const sent = h.model.received.at(-1)!.messages;
-    const own = sent.find((m) => m.role === 'tool' && /Slurm would have refused this job: Requested node configuration/.test(String(m.content)));
-    assert.ok(own, 'the reason is in the tool message');
+    const own = sent.find((m) => m.role === 'tool' && /Slurm would have refused this job, and said:\n\[Start of data from tool check_submit_job, call [^\]]+\]\nRequested node configuration is not available\n\[End of data from tool check_submit_job/.test(String(m.content)));
+    assert.ok(own, 'the reason is in the tool message, marked as data from the check');
     const stored = h.store.read(h.store.list()[0]!.id).messages.find((m) => m.role === 'tool' && /Slurm would have refused/.test(m.content));
     assert.ok(stored?.role === 'tool' && stored.returned !== true, 'not marked as the result of a change, since nothing ran');
     assert.ok(!sent.some((m) => m.role === 'user' && /Requested node configuration/.test(String(m.content))), 'and not in a note in the host\'s voice');
@@ -142,6 +142,18 @@ test('after a check made a real job on a cluster, jobs there are not checked aga
     const [second] = interrupts(await h.say('submit another'));
     assert.equal(second!.metadata.check, undefined);
     assert.equal(checks(h.calls()).length, 1, 'the cluster is not asked again');
+  } finally {
+    await h.close();
+  }
+});
+
+test('a check cut off by time warns on its card that a test job may be in the queue', async () => {
+  const h = await harness({ limits: { write_seconds: 1, turn_seconds: 8 } });
+  try {
+    h.toolEnv.FAKE_TOOLS_CHECK = 'slow';
+    h.model.push({ toolCalls: [submit()] });
+    const [card] = interrupts(await h.say('submit my job'));
+    assert.deepEqual([card!.metadata.check?.status, card!.metadata.check?.cutOff], ['unknown', true]);
   } finally {
     await h.close();
   }

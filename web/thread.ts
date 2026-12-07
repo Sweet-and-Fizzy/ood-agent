@@ -777,6 +777,7 @@ export class AgentThread extends LitElement {
     if (check.status === 'submitted') {
       return html`<p class="approval-warning" data-warning="slurm-submitted">${icon('alert')}<span>${revealedParts(t('check_submitted', { message: check.message }))}</span></p>`;
     }
+    if (check.cutOff) return html`<p class="approval-warning" data-warning="slurm-cut-off">${icon('alert')}<span>${t('check_cut_off')}</span></p>`;
     return html`<p class="approval-check" data-check="unknown">${icon('info')}<span>${t('check_unknown')}</span></p>`;
   }
 

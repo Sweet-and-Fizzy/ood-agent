@@ -79,6 +79,7 @@ const STRINGS = {
   check_as_of: 'Checked at %{time}.',
   check_refuse: 'Slurm would refuse this job now: %{reason}',
   check_unknown: "Couldn't check this job with Slurm.",
+  check_cut_off: "Checking this job with Slurm didn't finish, so a test job may be left in your queue. Check your jobs before confirming.",
   check_submitted: 'Checking this job with Slurm made a real job: %{message}',
   approval_after: 'Proposed after the assistant used:',
   approval_after_more: 'and %{count} more',
