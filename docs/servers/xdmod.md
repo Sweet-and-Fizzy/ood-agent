@@ -9,18 +9,19 @@ servers:
     args: [serve, --config, /etc/xdmod-mcp/site.toml]
     display: XDMoD
     connect:
-      kind: xdmod
-      check_args: [check-token, --config, /etc/xdmod-mcp/site.toml]
+      sign_in: token
+      check: [check-token, --config, /etc/xdmod-mcp/site.toml]
       url: https://xdmod.example.edu
+      note: XDMoD allows one API token per account, so a new one replaces any you use elsewhere, such as in Jupyter.
     charts:
       origin: https://xdmod.example.edu
 ```
 
-`connect` uses the first release's form, `kind: xdmod` with `check_args`, since xdmod-mcp 0.1.0's `check-token` reads the token on standard input rather than descriptor 3.
+`check` needs xdmod-mcp 0.2.0 or newer, whose `check-token` reads the token on descriptor 3 as the server does. With 0.1.0, use the first release's form, `kind: xdmod` with `check_args` in place of `sign_in`, `check` and `note`, which gives the token on standard input and shows the same note.
 
 ## Installing
 
-Install it on the portal host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its [README](https://github.com/Sweet-and-Fizzy/xdmod-mcp#install) has the steps, and its [releases](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) have the wheel to install, starting with [0.1.0](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases/tag/v0.1.0). Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
+Install it on the portal host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its [README](https://github.com/Sweet-and-Fizzy/xdmod-mcp#install) has the steps, and its [releases](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) have the wheel to install, starting with [0.2.0](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases/tag/v0.2.0). Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
 
 xdmod-mcp checks XDMoD's certificate against Python's certifi bundle, not the system's store. A site whose XDMoD certificate is from an internal CA sets `SSL_CERT_FILE` to the system bundle with `pun_custom_env` in `/etc/ood/config/nginx_stage.yml`, and lists `SSL_CERT_FILE` in the server's `env`, as `env: [SSL_CERT_FILE]`:
 
@@ -38,7 +39,7 @@ With `charts.origin`, xdmod-mcp's charts open in the page's side pane; see [Char
 
 ![The Connect XDMoD dialog, asking for an XDMoD API token, with a link to get one](../images/connect-xdmod.jpg)
 
-With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check_args` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
+With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
 
 The token is kept only in the memory of the assistant's process, in the user's per-user server. It is never written to disk, the conversation store, a conversation, the log or a response, and the model never sees it. Each run hands it to xdmod-mcp on an inherited pipe (`--token-fd 3`), never in its arguments or environment, since the user's other processes can read both from `/proc`. When the assistant's process stops, the token is gone and the page asks for it again; see [How long a connection lasts](../tool-servers.md#how-long-a-connection-lasts). Disconnecting drops it from memory and stops the xdmod-mcp of any answer already underway, which then tells the user to send their message again; connecting another token does the same. The token stays valid in XDMoD until the user revokes it there or it expires. A token still being checked when the user disconnects is not used.
 
