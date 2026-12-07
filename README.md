@@ -13,7 +13,7 @@ It is for anyone who uses the portal: a researcher who wants to know why last ni
 - "Raise its memory to 1 GB and resubmit it." It proposes the change on a card showing exactly what will run, and submits only after the user confirms.
 - "When will my waiting job start?" It reads the scheduler's own reason and estimate.
 - "What software is available?", "How much storage do I have left?", "Open the launcher in my project."
-- With [XDMoD](docs/tool-servers.md), "How busy was each cluster last month?" and "How many core-hours did I use this month?", with charts.
+- With [XDMoD](docs/servers/xdmod.md), "How busy was each cluster last month?" and "How many core-hours did I use this month?", with charts.
 
 ![The full-page chat explaining that a job failed because it ran out of memory](docs/images/full-page-answer.jpg)
 
@@ -89,7 +89,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 - Open OnDemand 4.1 or later, whose packages bring the Node 22 the assistant runs on.
 - ood-api v0.6.1 or later, installed as a system app. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway. The [model probe](docs/models.md#checking-a-model-before-turning-it-on) checks one before you turn the assistant on.
-- For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.1.0 or later; see [More tool servers](docs/tool-servers.md).
+- For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.1.0 or later; see [XDMoD](docs/servers/xdmod.md).
 
 ## Install
 
@@ -110,7 +110,9 @@ The full walkthrough is in [docs/installation.md](docs/installation.md). In shor
 | [Installation](docs/installation.md) | Install, turn on, check it works, troubleshoot, upgrade |
 | [Settings](docs/settings.md) | Every setting in `config.yml`, conversations and the site's policies |
 | [Models](docs/models.md) | Choosing and checking a model, sizing the injection check, measuring answers |
-| [More tool servers](docs/tool-servers.md) | XDMoD and other MCP servers, Connect XDMoD, charts |
+| [More tool servers](docs/tool-servers.md) | Adding any MCP server, Connect and sign-in, charts |
+| [XDMoD](docs/servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
+| [Globus](docs/servers/globus.md) | Finding collections, listing folders, transfers |
 | [How it fits into Open OnDemand](docs/open-ondemand-integration.md) | The pieces, every touchpoint, where it depends on internals, and the upstream changes we'd contribute |
 | [SECURITY.md](SECURITY.md) | What the approvals protect, what they do not, and how to report a problem |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and releasing |

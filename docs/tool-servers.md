@@ -1,46 +1,41 @@
 # More tool servers
 
-ood-api's tools are always offered. A site can add other MCP servers that speak stdio under `servers`, and each run starts every server it lists. [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) is one, for questions about the site's Open XDMoD:
+ood-api's tools are always offered. A site can add other MCP servers under `servers`, started as a command that speaks stdio or reached at a `url`, and each run offers every server it lists. This page is the reference for adding any server; the servers below have their own pages, with settings that have been tested end to end.
 
-```yaml
-servers:
-  xdmod:
-    command: /opt/xdmod-mcp/bin/xdmod-mcp
-    args: [serve, --config, /etc/xdmod-mcp/site.toml]
-    display: XDMoD
-    connect:
-      kind: xdmod
-      check_args: [check-token, --config, /etc/xdmod-mcp/site.toml]
-      url: https://xdmod.example.edu
-    charts:
-      origin: https://xdmod.example.edu
-```
+## Tested servers
 
-**Names.** ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. An entry without `__` names ood-api's tool of that name and the tool of that name on every other server, so `run_report` gates `xdmod__run_report` too. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
+| Server | What it answers |
+|---|---|
+| [XDMoD](servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
+| [Globus](servers/globus.md) | Finding collections, listing folders, transfers and their status |
 
-**Tools that reach the network.** A tool that can send data to an address it is given, such as one that fetches a page, searches the web or drives a browser, must be gated. Give its server `egress: true`, which makes every tool of that server a change the user approves on a card, whatever the tool says about itself. Otherwise a tool is a change unless its annotations say `openWorldHint: false`, since MCP takes a missing hint to mean the tool can reach anywhere, or its server has `egress: false`. Set `egress: false` only for a server that reaches nothing but addresses the site set. xdmod-mcp needs neither, since its tools say `openWorldHint: false`. A server's hints are its own description of itself, so `egress` is the site's word on what it trusts.
+## Adding a server
 
-**Environment.** ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
+### Names
 
-**Notes for the model.** A server's `prompt` is told to the model, after the line naming the server's tools, in runs that offer that server, as notes from the site's settings. Use it for how to use the tools, such as "search before answering a how-to question, and cite the page you used". It comes before the site's policies from `agents.d`, which stay the only instructions the model is told to follow as policy. Each server's prompt is at most 8 KB and all of them together at most 16 KB, since every run carries them.
+ood-api's tools keep their own names. Every other server's tools are offered as `<server>__<tool>`, such as `xdmod__site_usage`, so a server name has no underscores. On cards and in the steps, such a tool is named by the title its server gives it, if it has one of 60 characters or fewer, with the server's `display`, as in "Find my job (XDMoD)"; the card also shows the offered name. A `tools.writes` entry for such a tool uses the same name, and an entry with `__` that does not start with a configured server's name turns the app off. An entry without `__` names ood-api's tool of that name and the tool of that name on every other server, so `run_report` gates `xdmod__run_report` too. A tool whose name has characters other than letters, digits, `_` and `-`, whose offered name is longer than 64 characters, or that its server lists twice is left out, and the log says `ood-agent: tool server <name>: a tool was left out, since <reason>`.
 
-**Each server runs as the user.** Every server is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api.
+### Tools that reach the network
+
+A tool that can send data to an address it is given, such as one that fetches a page, searches the web or drives a browser, must be gated. Give its server `egress: true`, which makes every tool of that server a change the user approves on a card, whatever the tool says about itself. Otherwise a tool is a change unless its annotations say `openWorldHint: false`, since MCP takes a missing hint to mean the tool can reach anywhere, or its server has `egress: false`. Set `egress: false` only for a server that reaches nothing but addresses the site set. xdmod-mcp needs neither, since its tools say `openWorldHint: false`. A server's hints are its own description of itself, so `egress` is the site's word on what it trusts.
+
+### Environment
+
+ood-api gets the per-user server's whole environment. Any other server gets only `HOME`, `USER`, `LOGNAME`, `PATH`, `LANG` and `LC_ALL`, when they are set, the user's time zone as `TZ`, and the variables its `env` names. Nothing else in the per-user server's environment reaches it.
+
+### Notes for the model
+
+A server's `prompt` is told to the model, after the line naming the server's tools, in runs that offer that server, as notes from the site's settings. Use it for how to use the tools, such as "search before answering a how-to question, and cite the page you used". It comes before the site's policies from `agents.d`, which stay the only instructions the model is told to follow as policy. Each server's prompt is at most 8 KB and all of them together at most 16 KB, since every run carries them.
+
+### Each server runs as the user
+
+Every server is a process of the user's own, like the per-user server itself, so it can do what the user can do on the portal host. Add a server only if you trust it as you trust ood-api.
 
 A server that cannot start or list its tools is left out of that run, and the log says `ood-agent: tool server <name> could not start (<reason>)`. The other servers, ood-api among them, are not affected.
 
-**What the model sees.** Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
+### What the model sees
 
-## Installing xdmod-mcp
-
-Install it on the OnDemand host, in its own virtualenv at `/opt/xdmod-mcp`. It needs Python 3.11 or newer, so on RHEL and Rocky 8 and 9 run `dnf install python3.11` first; its [README](https://github.com/Sweet-and-Fizzy/xdmod-mcp#install) has the steps, and its [releases](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) have the wheel to install, starting with [0.1.0](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases/tag/v0.1.0). Its site file is `/etc/xdmod-mcp/site.toml`, owned by root and readable by users, and not under `/etc/ood`, since the package keeps its own settings. In that file and in `connect.url`, the address is the site's XDMoD, the same host as `OOD_XDMOD_HOST` at a site that has turned on the Dashboard's XDMoD widgets. Without a token, xdmod-mcp offers XDMoD's public views, such as site-wide usage.
-
-xdmod-mcp checks XDMoD's certificate against Python's certifi bundle, not the system's store. A site whose XDMoD certificate is from an internal CA sets `SSL_CERT_FILE` to the system bundle with `pun_custom_env` in `/etc/ood/config/nginx_stage.yml`, and lists `SSL_CERT_FILE` in the server's `env`, as `env: [SSL_CERT_FILE]`:
-
-```yaml
-# /etc/ood/config/nginx_stage.yml
-pun_custom_env:
-  SSL_CERT_FILE: /etc/pki/tls/certs/ca-bundle.crt
-```
+Each server's tool descriptions and input schemas go to the model as the server lists them, so add only servers the site trusts as it trusts ood-api. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. A server whose run is over is closed, and one still running five seconds later is killed with its process group.
 
 ## Charts
 
@@ -50,19 +45,7 @@ A server whose settings include `charts.origin` may send a chart beside a tool's
 
 The page's Content Security Policy allows `blob:` images for the PNG download. On Dashboard pages the panel shows charts too, without the PNG download, since the Dashboard's own policy decides `blob:` images there.
 
-## Connect XDMoD
-
-![The Connect XDMoD dialog, asking for an XDMoD API token, with a link to get one](images/connect-xdmod.jpg)
-
-With `connect`, the chat page has a Connect XDMoD button. A user pastes an XDMoD API token from their XDMoD profile, which `connect.url` links to, and the app checks it with `check_args` and `--expect-user` and the user's name. A token that does not work is refused with XDMoD's reason. A token whose account is not the user's gets a warning, and the user can connect it anyway. Once connected, the next run also offers xdmod-mcp's tools about the user's own jobs and usage, which xdmod-mcp offers only when its site file sets `trusted_unix_user = true`. Leave out `connect` to offer only the public views; turning on the server does not ask users for anything.
-
-The token is kept only in the memory of the user's per-user server. It is never written to disk, the conversation store, a conversation, the log or a response, and the model never sees it. Each run hands it to xdmod-mcp on an inherited pipe (`--token-fd 3`), never in its arguments or environment, since the user's other processes can read both from `/proc`. When the per-user server stops, the token is gone and the page asks for it again. Disconnecting drops it from memory and stops the xdmod-mcp of any answer already underway, which then tells the user to send their message again; connecting another token does the same. The token stays valid in XDMoD until the user revokes it there or it expires. A token still being checked when the user disconnects is not used.
-
-Like the rest of the assistant, Connect XDMoD trusts every page served from the portal's address, including interactive apps reached through `/rnode/` or `/node/`; see [SECURITY.md](../SECURITY.md#before-turning-it-on). A site that proxies interactive apps it does not trust on the portal's host should weigh this before it sets `connect`.
-
-XDMoD allows one API token per account, so a user who makes a new one replaces any token they use elsewhere, such as in Jupyter. The page tells users to treat the token like a password, since anyone who has it can use XDMoD as them. The account check only catches a pasted mistake: a PI's or staff token sees its group's or center's usernames, so it passes for more than one user.
-
-## Connect for other servers
+## Connect
 
 Any server can have `connect`, and each one gets its own Connect button and its own token. A token connected for one server is never given to another. The page addresses each server's connection at `api/connect/<name>`. A page from the first release, still open in a browser, can connect only while the site has a single server with `connect`.
 
@@ -89,7 +72,7 @@ The first release's form, `kind: xdmod` with `check_args`, still works, with a c
 
 ## Sign in with a provider
 
-A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with Globus in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it.
+A service that signs users in with OAuth, such as Globus, or a site's own Keycloak, gets `sign_in: oauth`. The dialog then offers Sign in with Globus in place of a token field. The user signs in at the provider in a new tab, and the token the provider gives comes back to the assistant without the user ever seeing it. [Globus](servers/globus.md) is a whole setup.
 
 ```yaml
 servers:
@@ -115,8 +98,8 @@ Register the assistant with the provider as a public client, one that has no sec
 
 The page says who the provider says signed in, from the `id_token` when `openid` is among the scopes. That name is shown to the user and never compared with the Unix user, since a provider's accounts need not match the cluster's; the service the server reaches decides what the token may do. `issuer`, when set, refuses a sign-in that comes back naming another provider, and, with `callback: portal`, one that comes back without naming its provider, so set it only for a provider that sends `iss`, as Keycloak does.
 
-`token` picks, for a provider that gives one token per service, the one the server gets; unset, it gets the main one. Only that token is kept. An access token lasts as long as the provider says. Once it has ended and cannot be renewed, the page offers Sign in again, the model is told the server is not connected, and a `required` server is not started; to sign in as someone else before then, the user disconnects first. With `refresh: true` the assistant also keeps the refresh token, asked for with `access_type=offline` as Globus and Google expect, and renews the access token before it starts a server, so a sign-in lasts until the per-user server stops or the provider ends it. An OIDC provider that hands out refresh tokens only for the `offline_access` scope gets it from `scopes`, which may list it only with `refresh: true`. Keycloak gives a refresh token without it, one that lasts as long as the user's Keycloak session; with it, an offline session that lasts for weeks by default. A refresh token is a longer-lived credential than an access token, so a site turns this on only when its users would otherwise sign in too often. Without it, a refresh token the provider sends anyway is dropped but not revoked, since revoking Keycloak's ends the access token beside it. Keycloak's access tokens last five minutes by default, so a Keycloak site either sets `refresh: true` or gives the client a longer access token lifespan in its realm. When tokens last less than an answer can take, `turn_seconds` plus a minute, every server start renews them, and the log says so. A renewal that fails because the provider cannot be reached is tried again a minute later; meanwhile a token that has ended is not given.
+`token` picks, for a provider that gives one token per service, the one the server gets; unset, it gets the main one. Only that token is kept. An access token lasts as long as the provider says. Once it has ended and cannot be renewed, the page offers Sign in again, the model is told the server is not connected, and a `required` server is not started; to sign in as someone else before then, the user disconnects first. With `refresh: true` the assistant also keeps the refresh token, asked for with `access_type=offline` as Globus and Google expect, and renews the access token before it starts a server, so a sign-in lasts as long as the assistant's process does, unless the provider ends it first. An OIDC provider that hands out refresh tokens only for the `offline_access` scope gets it from `scopes`, which may list it only with `refresh: true`. Keycloak gives a refresh token without it, one that lasts as long as the user's Keycloak session; with it, an offline session that lasts for weeks by default. A refresh token is a longer-lived credential than an access token, so a site turns this on only when its users would otherwise sign in too often. Without it, a refresh token the provider sends anyway is dropped but not revoked, since revoking Keycloak's ends the access token beside it. Keycloak's access tokens last five minutes by default, so a Keycloak site either sets `refresh: true` or gives the client a longer access token lifespan in its realm. When tokens last less than an answer can take, `turn_seconds` plus a minute, every server start renews them, and the log says so. A renewal that fails because the provider cannot be reached is tried again a minute later; meanwhile a token that has ended is not given.
 
 The provider sends the browser back to the callback from its own site, so the portal's sign-in cookie must come with a top-level visit from another site. A cookie with `SameSite=Lax`, `None`, or no `SameSite` at all works; a portal whose session cookie is `SameSite=Strict` sends the callback to its own login instead, and that site uses `callback: paste`. Like Open OnDemand itself, the callback trusts every page served from the portal's address, including interactive apps under `/rnode/` and `/node/`; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
 
-Everything from a sign-in is kept the way a pasted token is: only in the per-user server's memory, given to its own server alone, and gone when the per-user server stops. With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the per-user server when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire.
+Everything from a sign-in is kept the way a pasted token is: only in the per-user server's memory, given to its own server alone, and gone when the assistant's process stops. Open OnDemand stops an app that has had no request for `passenger_pool_idle_time`, 300 seconds by default, so while a server is connected, an open assistant page or Dashboard panel asks after it every minute, for up to half an hour since the page opened or the user's last input on it; input in other apps, such as a shell or Jupyter, does not count. With mod_auth_openidc, as Open OnDemand sets it up, those requests also count toward the portal session's inactivity timeout. A sign-in ends about five minutes after no assistant page is open, half an hour and five minutes after the last input, with Restart Web Server, or when Open OnDemand cleans up the idle per-user server. With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the per-user server when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire.
