@@ -159,7 +159,7 @@ sudo git fetch --tags && sudo git checkout v0.2.0
 
 Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer understands turns the assistant off until it is fixed, unless it is in `ui`, `context` or `ood_api`, where it is ignored with a warning in the log. Check which ood-api release the new version needs, and upgrade ood-api first.
 
-From 0.2.0, one setting changes. Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, since `localhost` can also mean the other address, where another user could listen. A setting such as `base_url: http://localhost:11434/v1` turns the assistant off, and the log says what to change; write `http://127.0.0.1:11434/v1` instead, or `http://[::1]:11434/v1` for a model that listens only there.
+From 0.2.0, one setting changes, and XDMoD's Connect can move to the newer form. XDMoD's settings may use `sign_in: token` with `check`, as [XDMoD](servers/xdmod.md) shows, which needs xdmod-mcp 0.2.0, whose `check-token` takes `--token-fd`; with xdmod-mcp 0.1.0, keep `kind: xdmod` and `check_args`, which still work. Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, since `localhost` can also mean the other address, where another user could listen. A setting such as `base_url: http://localhost:11434/v1` turns the assistant off, and the log says what to change; write `http://127.0.0.1:11434/v1` instead, or `http://[::1]:11434/v1` for a model that listens only there.
 
 ## Removing it
 

@@ -137,7 +137,7 @@ Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs 
 
 **What does ood-api log?** One line per tool call with the user, the tool, its parameters and the outcome: paths for file tools, and for a submitted job the script's hash and size, not its contents.
 
-**Can another site's page drive ood-agent?** No. Requests that change something must carry an Origin naming the portal's own host, and every request the browser reports as coming from another site is refused, except the callback from a provider's sign-in, which only finishes a sign-in this user started; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
+**Can another site's page drive ood-agent?** No. Requests that change something must carry an Origin naming the portal's own host, and every request the browser reports as coming from another site is refused, except a provider's sign-in callback and the page it sends the browser to, which only finish a sign-in this user started; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
 
 **Does it follow the Dashboard's policies?** Where ood-api re-reads them: the file allowlist, the upload and download switches, each cluster's `job_allow?` and hidden flag, and the Files app and Project Manager being installed. Anything else it doesn't know about, it doesn't enforce, which is one reason for change 3. Unix permissions and the scheduler's own rules apply to everything either way.
 
