@@ -13,6 +13,7 @@ const NAMES: Record<string, string> = {
   hold_job: 'Hold a job',
   release_job: 'Release a job',
   list_files: 'List files',
+  check_submit_job: 'Check a job with Slurm',
   read_file: 'Read a file',
   write_file: 'Write a file',
   delete_file: 'Delete a file',

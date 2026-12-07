@@ -71,7 +71,7 @@ test('the helper lists tools and runs a read', async () => {
   const child = await ToolChild.start(command, [], { ...process.env, FAKE_TOOLS_LOG: log }, 10_000);
   try {
     const names = (await child.listTools(5000)).map((t) => t.name).sort();
-    assert.deepEqual(names, ['cancel_job', 'delete_x', 'get_project', 'list_interactive_apps', 'list_jobs', 'list_projects', 'open_launcher', 'read_file', 'unannotated']);
+    assert.deepEqual(names, ['cancel_job', 'check_submit_job', 'delete_x', 'get_project', 'list_interactive_apps', 'list_jobs', 'list_projects', 'open_launcher', 'read_file', 'submit_job', 'unannotated']);
     const result = await child.read('list_jobs', {}, 5000);
     assert.equal(result.isError, false);
     assert.match(result.text, /job 101/);

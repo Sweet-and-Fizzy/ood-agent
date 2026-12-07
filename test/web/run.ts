@@ -846,6 +846,35 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.locator('.new').click();
   });
 
+  await section('slurm check', async () => {
+    await page.locator('.new').click();
+    const submit = { name: 'submit_job', arguments: JSON.stringify({ cluster_id: 'hpc', script_content: '#!/bin/bash\nsrun hostname', partition: 'gpu' }) };
+    for (const [mode, selector, pattern] of [
+      ['accept', '[data-check="accept"]', /^Slurm would take this job now \(estimated start .+, partition gpu\)\. Checked at /],
+      ['refuse', '[data-warning="slurm-refuse"]', /^Slurm would refuse this job now: Requested node configuration is not available\. Checked at /],
+      ['error', '[data-check="unknown"]', /^Couldn't check this job with Slurm\.$/],
+      // Last: after a check made a real job, that cluster's jobs are not checked again.
+      ['submitted', '[data-warning="slurm-submitted"]', /^Checking this job with Slurm made a real job: .+cancel it\.$/],
+    ] as const) {
+      h.toolEnv.FAKE_TOOLS_CHECK = mode;
+      h.model.push({ toolCalls: [submit] });
+      await ask(page, `submit my gpu job (${mode})`);
+      const card = page.locator('.approval').last();
+      await card.waitFor();
+      await idle(page);
+      const line = card.locator(selector);
+      const said = ((await line.textContent()) ?? '').trim().replace(/\s+/g, ' ');
+      check(`slurm check: the card says what Slurm said (${mode})`, (await line.count()) === 1 && pattern.test(said), said);
+      if (mode === 'accept') await axe(page, 'card with a Slurm check');
+      h.model.push({ text: 'Left it.' });
+      await card.locator('[data-answer="reject"]').click();
+      await page.locator('.msg-assistant', { hasText: 'Left it.' }).last().waitFor();
+      await idle(page);
+    }
+    delete h.toolEnv.FAKE_TOOLS_CHECK;
+    await page.locator('.new').click();
+  });
+
   await section('stale card', async () => {
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"21"}' }] });
     await ask(page, 'cancel 21');

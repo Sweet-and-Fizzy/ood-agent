@@ -13,7 +13,7 @@
 // end it follows new text again, anywhere else it stays.
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
-import type { Config, Interrupt, Rating, ReadWarning } from './api.js';
+import type { SubmitCheck, Config, Interrupt, Rating, ReadWarning } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
@@ -703,7 +703,7 @@ export class AgentThread extends LitElement {
     const decided = this.decisions.get(interrupt.id);
     const others = this.approvals.some((a) => a.id !== interrupt.id && !this.decisions.has(a.id));
     const decide = (approve: boolean | null) => this.emit('oa-decide', { interrupt, approve });
-    const expires = interrupt.expiresAt ? new Date(interrupt.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    const expires = interrupt.expiresAt ? new Date(interrupt.expiresAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
     const label = `approval-${interrupt.id}`;
     return html`
       <section class="approval" role="group" aria-labelledby=${label} aria-describedby=${`${label}-about`} data-interrupt=${interrupt.id} data-call=${interrupt.toolCallId ?? ''}>
@@ -718,6 +718,7 @@ export class AgentThread extends LitElement {
             : meta.unchecked || meta.after?.some((read) => read.checkFailed)
               ? html`<p class="approval-warning" data-warning="unchecked">${icon('alert')}<span>${t('approval_unchecked')}</span></p>`
               : nothing}
+          ${meta.check ? this.slurmCheck(meta.check) : nothing}
           ${meta.after?.length ? html`
             <div class="approval-context">
               <p>${t('approval_after')}</p>
@@ -749,6 +750,34 @@ export class AgentThread extends LitElement {
             <button type="button" class="btn" data-answer="change" @click=${() => decide(null)}>${t('approval_change')}</button>
           </div>`}
       </section>`;
+  }
+
+  /** What Slurm said of a job when its card was proposed, after the card's own warnings. */
+  private slurmCheck(check: SubmitCheck) {
+    // A day is shown with a time that is not today, so a card raised again later says when Slurm was asked.
+    const today = new Date().toDateString();
+    const at = (iso: string) => {
+      const when = new Date(iso);
+      return when.toLocaleString(undefined, when.toDateString() === today ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    };
+    const asOf = t('check_as_of', { time: at(check.checkedAt) });
+    if (check.status === 'accept') {
+      // "Right away" is judged against when Slurm was asked, not when the card is looked at.
+      const soon = check.startTime !== undefined && Date.parse(check.startTime) - Date.parse(check.checkedAt) <= 60_000;
+      const details = [
+        check.startTime === undefined ? undefined : soon ? t('check_start_now') : t('check_start', { time: at(check.startTime) }),
+        check.partition === undefined ? undefined : t('check_partition', { partition: check.partition }),
+      ].filter((part) => part !== undefined);
+      return html`<p class="approval-check" data-check="accept">${icon('check')}<span>${t('check_accept')}${details.length ? html` (${revealedParts(details.join(', '))})` : nothing}. ${asOf}</span></p>`;
+    }
+    if (check.status === 'refuse') {
+      const stop = /[.!?]$/.test(check.reason) ? '' : '.';
+      return html`<p class="approval-warning" data-warning="slurm-refuse">${icon('alert')}<span>${revealedParts(t('check_refuse', { reason: check.reason }))}${stop} ${asOf}</span></p>`;
+    }
+    if (check.status === 'submitted') {
+      return html`<p class="approval-warning" data-warning="slurm-submitted">${icon('alert')}<span>${revealedParts(t('check_submitted', { message: check.message }))}</span></p>`;
+    }
+    return html`<p class="approval-check" data-check="unknown">${icon('info')}<span>${t('check_unknown')}</span></p>`;
   }
 
   /**

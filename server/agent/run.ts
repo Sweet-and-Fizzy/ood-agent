@@ -15,6 +15,7 @@ import {
   type Message,
   CHECK_SKIPPED_PREFIX,
   type ReadCheck,
+  type SubmitCheck,
   type ToolCall,
   type ToolMessage,
   titleFrom,
@@ -163,6 +164,50 @@ const RATIOS_KEPT = 200;
 const READ_CHECK_LIMIT = 10;
 /** Check requests for earlier reads the model still sees, for one card or answer, beyond the turn's own. */
 const EARLIER_CHECK_LIMIT = 40;
+
+/** How long a job's check with Slurm may take before its card is shown without one. */
+const SUBMIT_CHECK_MS = 15_000;
+/** The most job submissions in one reply that are checked with Slurm; the rest show no check. */
+const SUBMIT_CHECK_LIMIT = 3;
+/** A check's text from Slurm is cut to this many characters, on one line. */
+const SUBMIT_CHECK_CHARS = 300;
+
+/** Text from Slurm for the card: on one line, cut short. */
+function oneLine(text: string, max: number): string {
+  const flat = [...text.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim()];
+  return flat.length > max ? `${flat.slice(0, max).join('')}…` : flat.join('');
+}
+
+/**
+ * What ood-api's check_submit_job said, for a job's card; undefined when
+ * there is nothing to show, as for a cluster that is not Slurm. ood-api
+ * 0.7.0 gives its failures as text only, so they are told apart by wording.
+ */
+/** Whether ood-api says checks on a cluster are off, after one made a real job. */
+export function checksTurnedOff(result: { text: string; structured?: unknown }): boolean {
+  const data = result.structured !== null && typeof result.structured === 'object' ? (result.structured as Record<string, unknown>) : {};
+  return (data.slurm === 'error' && data.kind === 'turned_off') || result.text.startsWith('Checking jobs is turned off for cluster');
+}
+
+export function submitCheck(result: { isError: boolean; text: string; structured?: unknown }, checkedAt: string): SubmitCheck | undefined {
+  const data = result.structured !== null && typeof result.structured === 'object' ? (result.structured as Record<string, unknown>) : {};
+  if (!result.isError && data.slurm === 'accept') {
+    const start = typeof data.start_time === 'string' && !Number.isNaN(Date.parse(data.start_time)) ? data.start_time : undefined;
+    const partition = typeof data.partition === 'string' && data.partition !== '' ? oneLine(data.partition, 64) : undefined;
+    return { status: 'accept', checkedAt, ...(start ? { startTime: start } : {}), ...(partition ? { partition } : {}) };
+  }
+  if (!result.isError && data.slurm === 'refuse' && typeof data.reason === 'string') {
+    return { status: 'refuse', checkedAt, reason: oneLine(data.reason, SUBMIT_CHECK_CHARS) };
+  }
+  const kind = data.slurm === 'error' && typeof data.kind === 'string' ? data.kind : undefined;
+  // Nothing to show where the cluster is not Slurm or the site has not turned the check on (ood-api 0.8.0's kinds).
+  if (kind === 'not_supported' || kind === 'disabled' || result.text.startsWith('Checking a job before it is submitted needs Slurm')) return undefined;
+  if (kind === 'submitted' || result.text.startsWith('Checking this job made a real one')) {
+    const message = typeof data.message === 'string' && data.message !== '' ? data.message : result.text;
+    return { status: 'submitted', checkedAt, message: oneLine(message, SUBMIT_CHECK_CHARS * 2) };
+  }
+  return { status: 'unknown', checkedAt };
+}
 /** Checks sent at once for a card. */
 const CHECKS_IN_FLIGHT = 10;
 /** The note on a read whose check was cut off, so it never looks clean. */
@@ -281,6 +326,7 @@ export function interruptFor(c: Conversation, record: CallRecord, checking = tru
       afterMore,
       instructions,
       ...(notChecked ? { unchecked: true } : {}),
+      ...(record.check ? { check: record.check } : {}),
     },
   };
 }
@@ -691,10 +737,18 @@ export interface RunnerOptions {
 export interface RunnerShared {
   ratios: Map<string, number>;
   inflight: Map<string, Promise<void>>;
+  /**
+   * Clusters whose jobs are no longer checked with Slurm for as long as this
+   * per-user server runs: a check there made a real job, ood-api said checks
+   * are off, or one did not answer in time and so may have made one that was
+   * never cancelled. ood-api's own switch lasts only one helper, and each run
+   * starts its own.
+   */
+  checksOff: Set<string>;
 }
 
 export function newRunnerShared(): RunnerShared {
-  return { ratios: new Map(), inflight: new Map() };
+  return { ratios: new Map(), inflight: new Map(), checksOff: new Set() };
 }
 
 export class Runner {
@@ -707,6 +761,7 @@ export class Runner {
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
   private readonly injection: InjectionCheck | undefined;
+  private readonly checksOff: Set<string>;
   /**
    * Each conversation's estimate correction, kept from turn to turn while
    * the process runs. The oldest are dropped past RATIOS_KEPT.
@@ -727,6 +782,7 @@ export class Runner {
     const shared = options.shared ?? newRunnerShared();
     this.ratios = shared.ratios;
     this.inflight = shared.inflight;
+    this.checksOff = shared.checksOff;
     this.injection = this.settings.approvals.injection_check === 'off'
       ? undefined
       : new InjectionCheck(options.checkModel ?? this.model, this.settings.approvals.injection_model);
@@ -865,6 +921,12 @@ export class Runner {
           } else {
             record.answeredAt = iso(this.now());
             this.finish(c, record, 'declined', 'The user declined. Nothing was changed.');
+            // Slurm's reason for refusing goes in the call's own tool message, as data, so the model can
+            // propose a job Slurm would take. Not marked as a change's result: nothing ran.
+            if (record.check?.status === 'refuse') {
+              const own = c.messages.find((m) => m.role === 'tool' && m.toolCallId === record.id);
+              if (own?.role === 'tool') own.content = `Slurm would have refused this job: ${record.check.reason}`;
+            }
             c.turn.declined.push(fingerprint(record.name, record.arguments));
             fresh = true;
           }
@@ -1246,8 +1308,12 @@ export class Runner {
           await this.say(emitter, 'You declined that change, so I will not propose it again. Tell me if you want something different.', save);
           break;
         }
-        await checked('card');
-        await save((c) => this.propose(c, writes, input.runId));
+        // The reads are checked for instructions while Slurm is asked about any job, since the card waits for both.
+        // Both end before any error is raised, so no check goes on after the turn has ended.
+        const [carded, asked] = await Promise.allSettled([checked('card'), this.checkSubmits(tools, emitter, conversation, writes, signal, remaining)]);
+        if (carded.status === 'rejected') throw carded.reason;
+        if (asked.status === 'rejected') throw asked.reason;
+        await save((c) => this.propose(c, writes, input.runId, asked.value));
         break;
       }
       if (checkAll) await checked('step');
@@ -1525,8 +1591,72 @@ export class Runner {
     });
   }
 
+  /**
+   * Asks Slurm, through ood-api's check_submit_job, whether it would take each
+   * job this reply proposes to submit, so its card can say. Only ood-api's own
+   * submit_job, only when the check is offered and the site has not listed it
+   * in tools.writes, at most SUBMIT_CHECK_LIMIT different jobs, not a job
+   * already waiting on a card, and not one with native options, which the
+   * check does not take. A check that fails or is slow leaves its card
+   * without one.
+   *
+   * The model's own calls to the check stay changes, with a card, since a
+   * site's sbatch that ignores --test-only makes a real job of a check. This
+   * one runs only for a job the model has already proposed to submit; ood-api
+   * gives it only the script's #SBATCH lines and exit 0, cancels a job it
+   * made, and turns checks off, and the card says so.
+   */
+  private async checkSubmits(
+    tools: RunTools,
+    emitter: Emitter,
+    conversation: Conversation,
+    writes: { call: ToolCall; args: Record<string, unknown> }[],
+    signal: AbortSignal,
+    remaining: () => number,
+  ): Promise<Map<string, SubmitCheck>> {
+    const checks = new Map<string, SubmitCheck>();
+    const check = tools.available ? tools.find('check_submit_job') : undefined;
+    if (!check || check.server !== '' || listedAsWrite('check_submit_job', this.settings.tools.writes)) return checks;
+    const seen = new Set<string>();
+    let asked = 0;
+    for (const { call, args } of writes) {
+      if (asked >= SUBMIT_CHECK_LIMIT) break;
+      if (call.name !== 'submit_job') continue;
+      const cluster = typeof args.cluster_id === 'string' ? args.cluster_id : '';
+      if (this.checksOff.has(cluster)) continue;
+      const print = fingerprint(call.name, args);
+      if (seen.has(print)) continue;
+      seen.add(print);
+      if (conversation.calls.some((r) => r.state === 'pending' && !r.approved && fingerprint(r.name, r.arguments) === print)) continue;
+      const { native, ...rest } = args;
+      if (native !== undefined && native !== null && !(Array.isArray(native) && native.length === 0) && native !== '') continue;
+      if (signal.aborted) throw new Stopped();
+      asked += 1;
+      const step = `check:${call.id}`;
+      emitter.stepStarted(step, displayName('check_submit_job'));
+      const limitMs = Math.max(1000, Math.min(SUBMIT_CHECK_MS, remaining()));
+      try {
+        const child = await tools.idle('');
+        const result = await child.read('check_submit_job', rest, limitMs, signal);
+        const found = submitCheck(result, iso(this.now()));
+        if (found?.status === 'submitted' || checksTurnedOff(result)) this.checksOff.add(cluster);
+        if (found) checks.set(call.id, found);
+      } catch {
+        // A check that failed may have left the helper mid-call; the next call gets a new one.
+        tools.discard('');
+        if (signal.aborted) throw new Stopped();
+        // One that did not answer in time may have made a real job that was never cancelled, so it is not tried again there.
+        this.checksOff.add(cluster);
+        checks.set(call.id, { status: 'unknown', checkedAt: iso(this.now()) });
+      } finally {
+        emitter.stepFinished(step);
+      }
+    }
+    return checks;
+  }
+
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */
-  private propose(c: Conversation, writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[], runId: string): void {
+  private propose(c: Conversation, writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[], runId: string, checks: Map<string, SubmitCheck> = new Map()): void {
     const now = this.now();
     const expiresAt = iso(now + this.settings.approvals.expire_minutes * 60_000);
     const fresh = new Set<string>();
@@ -1562,6 +1692,7 @@ export class Runner {
         createdAt: iso(now),
         expiresAt,
         reported: false,
+        ...(checks.has(call.id) ? { check: checks.get(call.id)! } : {}),
       });
       fresh.add(call.id);
       tell(WAITING);

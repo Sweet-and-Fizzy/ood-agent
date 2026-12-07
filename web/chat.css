@@ -1273,6 +1273,19 @@ ood-agent-composer {
   margin-top: 0.125rem;
 }
 
+/* What Slurm said of a job, in the card's own colour; a refusal is a warning. */
+.approval-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.approval-check .ic {
+  margin-top: 0.125rem;
+}
+
 .approval-context {
   font-size: var(--t-sm);
 }

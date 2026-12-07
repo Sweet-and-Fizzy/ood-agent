@@ -6,7 +6,7 @@ Everything below is done on each portal host, as an account that can `sudo`.
 
 ## 1. Install ood-api for the assistant
 
-The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.1 or later. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
+The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.1 or later; with v0.7.0 or later, a job's card also says whether Slurm would take it. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
 
 Then write ood-api's settings, `/etc/ood/config/apps/ood-api/config.yml`, owned by root:
 
