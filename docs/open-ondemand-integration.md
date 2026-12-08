@@ -1,8 +1,8 @@
 # How ood-agent fits into Open OnDemand
 
-This is for anyone who runs or maintains Open OnDemand and wants to understand the assistant before installing it or reviewing it: how ood-agent and ood-api plug into Open OnDemand today, every place they touch it, which of those rely on something Open OnDemand doesn't publish as an interface, what that means when a site upgrades, and the upstream changes we'd like to contribute so the integration rests on supported interfaces. The [README](../README.md) covers what the assistant does for users, and [SECURITY.md](../SECURITY.md) covers its trust model.
+This is for anyone who runs or maintains Open OnDemand and wants to understand the assistant before installing it or reviewing it: how ood-agent and ood-api plug into Open OnDemand today, every place they touch it, which of those rely on something Open OnDemand doesn't publish as an interface, what that means when a site upgrades, and the upstream changes we'd like to contribute so the integration rests on supported interfaces. The [README](../README.md) covers what the assistant does for users, and [SECURITY.md](../SECURITY.md) covers its trust model. Every Open OnDemand file, setting and interface ood-api reads is listed here too, so the touchpoints and dependencies below apply to a site that runs ood-api without the assistant.
 
-ood-agent, [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) and [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) are maintained by the ConnectCI team, in the Sweet-and-Fizzy organization on GitHub. The current releases run on Open OnDemand 4.2.5, and 4.2.6, released in November, is next. Our Slurm demo image is built nightly against the 4.2 release and Open OnDemand's nightly builds, and ood-agent's nightly check of ood-api's tools runs on the 4.2 image.
+ood-agent, [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) and [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp) are maintained by the ConnectCI team, in the Sweet-and-Fizzy organization on GitHub. The current releases are tested on Open OnDemand 4.2.5. Our Slurm demo image is built nightly against the 4.2 release and Open OnDemand's nightly builds, and ood-agent's nightly check of ood-api's tools runs on the 4.2 image.
 
 ## The pieces
 
@@ -75,6 +75,7 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | Project Manager files | Lists projects, launchers and logged jobs, and links to the launcher's page; nothing is submitted | No |
 | Dashboard and Files URLs | Answers link to Dashboard, Files and launcher pages on the same portal | Informal |
 | `/etc/ood/config/agents.d/` | Root-owned Markdown with site policy, which ood-api serves to the assistant | New. If the Open OnDemand team would rather not have a new directory there, it can move under ood-api's own config directory |
+| `ood_portal.yml` `auth` (optional) | For clients outside the portal only, the site changes `AuthType` to `auth-openidc` and requires its own client's audience, so Apache accepts bearer tokens beside browser sessions. The assistant doesn't need it | Yes |
 | Dashboard plugin (optional) | ood-api's optional token page for clients outside the portal adds routes to the Dashboard through `/etc/ood/config/plugins/ood-api`. The assistant doesn't use it | Plugins are supported; the routes are ours |
 | The PUN log | ood-api writes a `key=value` line for every tool call with the user, parameters and outcome | Informal |
 | The user's home | Conversations under `~/<portal>/data/sys/ood-agent/<host>/`, beside the Dashboard's own data, where `<portal>` is `OOD_PORTAL` or `ondemand` and `<host>` is the portal host, readable only by the user and kept out of ood-api's file tools; and the model key file under `~/.config/ondemand/` when a site uses per-user keys | Informal |
@@ -109,13 +110,17 @@ Each keeps existing behaviour and would remove one of the dependencies above. We
 
 ## Profiles
 
-Sites at the Appverse meeting asked for the assistant to follow Open OnDemand profiles, and ood-agent's next release does. A `profiles:` block in its `config.yml`, keyed by the site's profile names, gives each profile its own name, starters, prompt and theme, and can leave out tools and tool servers, lower limits or make the injection check stricter. A profile can't change the model or loosen anything. Users can choose their profile, and with `host_based_profiles` they can reach another profile by using another hostname, so profiles tailor the assistant and aren't access control.
+Sites at the Appverse meeting asked for the assistant to follow Open OnDemand profiles, and ood-agent has since 0.2.0. A `profiles:` block in its `config.yml`, keyed by the site's profile names, gives each profile its own name, starters, prompt and theme, and can leave out tools and tool servers, lower limits or make the injection check stricter. A profile can't change the model or loosen anything. Users can choose their profile, and with `host_based_profiles` they can reach another profile by using another hostname, so profiles tailor the assistant and aren't access control.
 
 The page learns the profile the Dashboard chose from the `<meta name="profile">` tag in the Dashboard's layout. The panel reads it from the Dashboard page it sits on, and the assistant's full page fetches a Dashboard page once to read it. The page sends the profile to ood-agent's server with each request. This avoids repeating the Dashboard's selection logic, but the tag isn't documented for other apps. If it were, or if the Dashboard exposed the current profile another way, for example in the PUN's environment, ood-agent would have a supported interface to rely on.
 
 ## Packaging
 
 Today a site clones a release of each app into `/var/www/ood/apps/sys` and runs `bundle install` for ood-api; ood-agent's releases include its built files, so nothing is built on the portal host. A package built against `ondemand-nodejs` and `ondemand-ruby`, which touches its app config in `%post` and runs `update_nginx_stage` in `%posttrans` as the `ondemand` package does for its own apps, would make install and upgrade routine. Where it belongs, in the Appverse, as an optional `ondemand-*` package, or elsewhere, is an open question.
+
+## Clients outside the portal
+
+ood-api can also serve its tools to clients on users' own machines, such as Claude Code or a script, over HTTP MCP at `/pun/sys/ood-api/mcp` and over REST, through the portal's own Apache and the user's per-user server. That needs Apache to accept a bearer token from the site's identity provider beside the browser session, which is a change to the `auth` lines in `ood_portal.yml`, and Open OnDemand applies that to every app, so a token it accepts is a login to the whole portal. A site that wants a credential per client can turn on application tokens, which users manage on a page the optional Dashboard plugin adds. ood-api's [MCP authentication guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/mcp-auth.md) covers the setup and the trade-offs. None of this is needed for the assistant, which reaches ood-api through `bin/mcp-stdio` as the user, and a site can leave both routes closed with `mcp: false` and `rest: false`.
 
 ## What it doesn't do
 
