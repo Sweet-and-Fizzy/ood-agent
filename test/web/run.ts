@@ -1145,6 +1145,22 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const status = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
     check('connect: the server holds the token', status.connected);
 
+    // A connection that ended on the server during an answer, as a sign-in whose
+    // renewal failed does, shows on the bar once the answer ends, not a minute later.
+    await page.route('**/api/connect/xdmod', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: { available: true, connected: false, display: 'XDMoD' } })
+      : route.fallback());
+    h.model.push({ text: 'Answered while the connection ended.' });
+    await ask(page, 'anything');
+    await page.locator('.msg-assistant', { hasText: 'Answered while the connection ended.' }).waitFor();
+    await idle(page);
+    for (let i = 0; i < 100 && (await opener.getAttribute('aria-label')) !== 'Connect XDMoD'; i++) await page.waitForTimeout(50);
+    check('connect: an answer that ends finds a connection the server no longer has, and the bar offers Connect again',
+      (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
+    await page.unroute('**/api/connect/xdmod');
+    await page.reload();
+    await opener.waitFor();
+
     await opener.click();
     check('disconnect: the dialog says the token stays valid in XDMoD until revoked there or it expires',
       /stays valid in XDMoD until you revoke it there or it expires/.test((await dialog.textContent()) ?? ''));

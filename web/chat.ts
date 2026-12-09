@@ -279,6 +279,14 @@ export class AgentChat extends LitElement {
   };
   private readonly stayAlive = (): void => {
     if (Date.now() - this.lastActive > ACTIVE_FOR_MS) return;
+    this.recheckConnected();
+  };
+
+  // A connection the bar shows may have ended on the server: a sign-in whose
+  // renewal failed during an answer, or one disconnected in another tab.
+  // Asked on the keep-alive and when an answer ends, since an answer is
+  // where a renewal fails.
+  private recheckConnected(): void {
     for (const entry of this.config?.connects ?? []) {
       if (!entry.connected) continue;
       const asked = this.connectionChanges.get(entry.name) ?? 0;
@@ -286,7 +294,7 @@ export class AgentChat extends LitElement {
         if (!status.connected && asked === (this.connectionChanges.get(entry.name) ?? 0)) this.setConnected(entry.name, false, false);
       }, () => {});
     }
-  };
+  }
 
   // Back from the provider's tab: a sign-in finished there while no dialog
   // waited shows on the bar without a reload.
@@ -1171,6 +1179,7 @@ export class AgentChat extends LitElement {
         break;
       case 'RUN_FINISHED': {
         run.finished = true;
+        this.recheckConnected();
         const outcome = event.outcome;
         if (outcome?.type === 'interrupt' && outcome.interrupts?.length) {
           this.approvals = outcome.interrupts;
@@ -1193,6 +1202,7 @@ export class AgentChat extends LitElement {
       }
       case 'RUN_ERROR':
         run.finished = true;
+        this.recheckConnected();
         this.error = event.message ?? t('connection_closed');
         break;
     }
