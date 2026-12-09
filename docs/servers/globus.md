@@ -1,6 +1,6 @@
 # Globus
 
-The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. This needs a globus-mcp release that reads the user's token from a file the assistant writes and says which of its tools only read. Both are proposed upstream and not yet released.
+The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. This needs a globus-mcp release that reads the user's token from a file the assistant writes and says which of its tools only read. Both are changes we are proposing to globus-mcp and are not yet released, and `pass_as` below will follow the form the release takes.
 
 ```yaml
 servers:
