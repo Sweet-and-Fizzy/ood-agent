@@ -1,0 +1,90 @@
+diff --git a/README.md b/README.md
+index a8b7b65..0871fc8 100644
+--- a/README.md
++++ b/README.md
+@@ -163,6 +163,7 @@ See the [chart values](charts/prometheus-mcp-server/values.yaml) for all availab
+ | `PROMETHEUS_URL` | URL of your Prometheus server | Yes |
+ | `PROMETHEUS_URL_SSL_VERIFY` | Set to False to disable SSL verification | No |
+ | `PROMETHEUS_DISABLE_LINKS` | Set to True to disable Prometheus UI links in query results (saves context tokens) | No |
++| `PROMETHEUS_ISO_TIMES` | Set to True to add an ISO-8601 UTC time after each `[unix, value]` sample in query results, so readers need not convert Unix times | No |
+ | `PROMETHEUS_REQUEST_TIMEOUT` | Request timeout in seconds to prevent hanging requests (DDoS protection) | No (default: 30) |
+ | `PROMETHEUS_USERNAME` | Username for basic authentication | No |
+ | `PROMETHEUS_PASSWORD` | Password for basic authentication | No |
+diff --git a/src/prometheus_mcp_server/server.py b/src/prometheus_mcp_server/server.py
+index b8b6377..650989b 100644
+--- a/src/prometheus_mcp_server/server.py
++++ b/src/prometheus_mcp_server/server.py
+@@ -5,7 +5,7 @@ import json
+ from typing import Any, Dict, List, Optional, Union
+ from dataclasses import dataclass
+ import time
+-from datetime import datetime, timedelta
++from datetime import datetime, timedelta, timezone
+ from enum import Enum
+ 
+ import dotenv
+@@ -140,6 +140,8 @@ class PrometheusConfig:
+     url: str
+     url_ssl_verify: bool = True
+     disable_prometheus_links: bool = False
++    # Add an ISO-8601 UTC time after each [unix, value] sample
++    iso_times: bool = False
+     # Optional credentials
+     username: Optional[str] = None
+     password: Optional[str] = None
+@@ -160,6 +162,7 @@ config = PrometheusConfig(
+     url=os.environ.get("PROMETHEUS_URL", ""),
+     url_ssl_verify=os.environ.get("PROMETHEUS_URL_SSL_VERIFY", "True").lower() in ("true", "1", "yes"),
+     disable_prometheus_links=os.environ.get("PROMETHEUS_DISABLE_LINKS", "False").lower() in ("true", "1", "yes"),
++    iso_times=os.environ.get("PROMETHEUS_ISO_TIMES", "False").lower() in ("true", "1", "yes"),
+     username=os.environ.get("PROMETHEUS_USERNAME", ""),
+     password=os.environ.get("PROMETHEUS_PASSWORD", ""),
+     token=os.environ.get("PROMETHEUS_TOKEN", ""),
+@@ -176,6 +179,29 @@ config = PrometheusConfig(
+     request_timeout=int(os.environ.get("PROMETHEUS_REQUEST_TIMEOUT", "30")),
+ )
+ 
++def _iso_time(ts: Any) -> str:
++    """A Prometheus sample time (Unix seconds) as ISO-8601 UTC, such as 2026-12-08T17:04:00Z."""
++    return datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
++
++
++def with_iso_times(result: Any) -> Any:
++    """Adds an ISO-8601 UTC time after each [unix, value] sample of a vector or matrix result.
++
++    Unix times are easy to misread, for people and language models alike, so with
++    PROMETHEUS_ISO_TIMES each sample becomes [unix, value, iso_time].
++    """
++    if not isinstance(result, list):
++        return result
++    for series in result:
++        if not isinstance(series, dict):
++            continue
++        if isinstance(series.get("value"), list) and len(series["value"]) == 2:
++            series["value"] = [*series["value"], _iso_time(series["value"][0])]
++        if isinstance(series.get("values"), list):
++            series["values"] = [[t, v, _iso_time(t)] for t, v in series["values"]]
++    return result
++
++
+ def get_prometheus_auth():
+     """Get authentication for Prometheus based on provided credentials."""
+     if config.token:
+@@ -306,7 +332,7 @@ async def execute_query(query: str, time: Optional[str] = None) -> Dict[str, Any
+ 
+     result = {
+         "resultType": data["resultType"],
+-        "result": data["result"]
++        "result": with_iso_times(data["result"]) if config.iso_times else data["result"]
+     }
+ 
+     if not config.disable_prometheus_links:
+@@ -373,7 +399,7 @@ async def execute_range_query(query: str, start: str, end: str, step: str, ctx:
+ 
+     result = {
+         "resultType": data["resultType"],
+-        "result": data["result"]
++        "result": with_iso_times(data["result"]) if config.iso_times else data["result"]
+     }
+ 
+     if not config.disable_prometheus_links:
