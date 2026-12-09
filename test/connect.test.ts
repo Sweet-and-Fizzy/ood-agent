@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
-import { currentHolder } from '../server/store/holder.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Connections, NotConnected, checkToken, connectedFor, serverEnv, startServerFor } from '../server/connect.js';
@@ -261,7 +259,7 @@ function signedIn(connections: Connections, details: { scope?: string; identity?
 }
 
 function filesIn(root: string): string[] {
-  return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((name) => name.endsWith('.json') && !name.endsWith('holder.json')) : [];
+  return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((name) => name.endsWith('.json')) : [];
 }
 
 test('a server whose pass_as is file gets a Globus token file only it can read, in the store, named in its variable, and deleted when it exits', async () => {
@@ -328,27 +326,45 @@ test('a token file is removed when the server cannot even be spawned', async () 
   assert.deepEqual(filesIn(root), []);
 });
 
-test('clean-up removes only what is certainly unused: a gone process\'s directory on this host and boot, ended tokens anywhere, and empty directories', () => {
+test('clean-up goes by the files alone: ended tokens, unreadable files older than any token, and directories empty for a day, whichever process made them', () => {
   const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
-  const me = currentHolder();
-  const exited = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))']).stdout.toString());
   const token = (endsInSeconds: number) => JSON.stringify({ data: { DEFAULT: { rs: { expires_at_seconds: Math.floor(Date.now() / 1000) + endsInSeconds } } } });
-  const dirs: Record<string, { holder?: unknown; files: Record<string, string> }> = {
-    gone: { holder: { host: hostname(), process: { ...me, pid: exited } }, files: { 'a.json': token(3600) } },
-    reused: { holder: { host: hostname(), process: { ...me, start: 'an earlier start' } }, files: { 'a.json': token(3600) } },
-    live: { holder: { host: hostname(), process: me }, files: { 'a.json': token(3600) } },
-    rebooted: { holder: { host: hostname(), process: { ...me, boot: 'an earlier boot' } }, files: { 'ended.json': token(-60), 'live.json': token(3600) } },
-    elsewhere: { holder: { host: 'another-host', process: { ...me, pid: exited } }, files: { 'ended.json': token(-60), 'live.json': token(3600) } },
-    unreadable: { holder: '{not json', files: { 'a.json': token(3600) } },
-    empty: { files: {} },
-  };
-  for (const [name, { holder, files }] of Object.entries(dirs)) {
-    mkdirSync(join(root, name));
-    if (holder !== undefined) writeFileSync(join(root, name, 'holder.json'), typeof holder === 'string' ? holder : JSON.stringify(holder));
-    for (const [file, content] of Object.entries(files)) writeFileSync(join(root, name, file), content);
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+  const files: Record<string, string> = { 'p-a/ended.json': token(-60), 'p-a/live.json': token(3600), 'p-b/cut-new.json': '{"data":', 'p-b/cut-old.json': '{"data":', 'p-b/untimed-new.json': '{}', 'p-b/untimed-old.json': '{"data":{}}' };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), content);
   }
+  for (const old of ['p-b/cut-old.json', 'p-b/untimed-old.json']) utimesSync(join(root, old), daysAgo(4), daysAgo(4));
+  for (const name of ['p-empty-new', 'p-empty-old']) mkdirSync(join(root, name));
+  utimesSync(join(root, 'p-empty-old'), daysAgo(2), daysAgo(2));
   new TokenFiles(root).cleanUp();
-  assert.deepEqual(readdirSync(root).sort(), ['elsewhere', 'live', 'rebooted', 'unreadable']);
-  for (const kept of ['elsewhere', 'rebooted']) assert.deepEqual(readdirSync(join(root, kept)).sort(), ['holder.json', 'live.json'], `${kept}: only its ended token goes`);
-  assert.deepEqual(readdirSync(join(root, 'live')).sort(), ['a.json', 'holder.json']);
+  assert.deepEqual(readdirSync(root).sort(), ['p-a', 'p-b', 'p-empty-new']);
+  assert.deepEqual(readdirSync(join(root, 'p-a')), ['live.json'], 'a token still in use is kept, whoever wrote it');
+  assert.deepEqual(readdirSync(join(root, 'p-b')).sort(), ['cut-new.json', 'untimed-new.json'], 'a file that is unreadable or holds no token\'s end goes only once it is older than any token lasts');
+});
+
+test('clean-up leaves the process\'s own directory, however long it has been empty', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const files = new TokenFiles(root);
+  const own = join(files.write('{"data":{"DEFAULT":{"rs":{"expires_at_seconds":0}}}}'), '..');
+  files.cleanUp();
+  assert.deepEqual(readdirSync(own), [], 'its ended token goes');
+  const old = new Date(Date.now() - 2 * 86_400_000);
+  utimesSync(own, old, old);
+  files.cleanUp();
+  assert.ok(existsSync(own), 'its directory stays');
+});
+
+test('clean-up never throws, even when the tokens directory is not there', () => {
+  assert.doesNotThrow(() => new TokenFiles(join(tmpdir(), 'ood-agent-no-such-dir', 'tokens')).cleanUp());
+});
+
+test('a process whose directory another removed makes it again and writes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const files = new TokenFiles(root);
+  const first = files.write('{}');
+  rmSync(join(first, '..'), { recursive: true });
+  const second = files.write('{}');
+  assert.ok(existsSync(second));
 });

@@ -6,10 +6,8 @@
 // which ood-api's file tools refuse, so the model cannot read the files
 // through them, as it could in /tmp.
 import { randomBytes } from 'node:crypto';
-import { closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
-import { hostname } from 'node:os';
+import { closeSync, fchmodSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
-import { bootId, currentHolder, isHolder, startTime, type Holder } from '../store/holder.js';
 
 /** globus-sdk requires its version key to be text and reads nothing from it; this is the release whose format this follows. */
 const GLOBUS_SDK_FORMAT_FROM = '4.10.0';
@@ -52,58 +50,53 @@ export function globusTokenFile(token: FileToken): string {
   return JSON.stringify({ 'globus-sdk.version': GLOBUS_SDK_FORMAT_FROM, format_version: '2.0', data: { DEFAULT: { [token.resourceServer]: entry } } });
 }
 
-/** The file in each process's directory that says whose it is. */
-const HOLDER = 'holder.json';
+/** How long an empty directory is kept: one a stopped process left, or a running one's while it has no server. */
+const EMPTY_KEPT_MS = 24 * 60 * 60 * 1000;
+/** How long a token file that cannot be read is kept, such as one cut short when its process was killed; longer than any token lasts. */
+const UNREADABLE_KEPT_MS = 3 * 24 * 60 * 60 * 1000;
+/** How often a write first cleans up. */
+const CLEAN_EVERY_MS = 10 * 60 * 1000;
 
 export class TokenFiles {
   readonly #root: string;
   #directory?: string;
+  #cleanedAt = 0;
 
-  /** `root` is the store's tokens directory. A home shared between hosts may share it, so each directory says which host made it. */
+  /** `root` is the store's tokens directory, which several processes, on one host or several sharing a home, may use at once. */
   constructor(root: string) {
     this.#root = root;
   }
 
   /**
-   * Removes what processes that are gone left behind, such as one killed
-   * before it could delete its files, and only what is certainly not in use.
-   * A token file whose token has ended is removed whoever wrote it, which
-   * bounds how long any is kept to its token's lifetime. A process's
-   * directory is removed only when its holder says it is this host's, from
-   * this boot, and that process is certainly not running; one that cannot be
-   * read or told about is left. Runs at start and before each write.
+   * Removes what no server can be using, judged only by the files: a token
+   * file whose token has ended, one that cannot be read and is older than any
+   * token lasts, and a directory that has been empty for a day. Whether
+   * another process is still running is never asked, since a process in
+   * another host or container cannot be told apart from one that is gone. A
+   * process whose idle directory is removed makes it again when it next
+   * writes. Never throws.
    */
   cleanUp(now = Date.now()): void {
-    let names: string[];
-    try {
-      names = readdirSync(this.#root);
-    } catch {
-      return;
-    }
-    const host = hostname();
-    for (const name of names) {
-      const path = join(this.#root, name);
-      if (path === this.#directory) continue;
-      const holder = readHolder(path);
-      if (holder !== undefined && holder.host === host && holder.process.boot === bootId() && gone(holder.process)) {
-        rmSync(path, { recursive: true, force: true });
+    this.#cleanedAt = now;
+    for (const name of list(this.#root)) {
+      const directory = join(this.#root, name);
+      // Only real directories; a symlink here is not followed.
+      try {
+        if (!lstatSync(directory).isDirectory()) continue;
+      } catch {
         continue;
       }
-      removeEnded(path, now);
+      for (const file of list(directory)) removeIfUnused(join(directory, file), now);
+      if (directory === this.#directory) continue;
       try {
-        // Only an empty directory goes, such as one whose process died making it.
-        rmdirSync(path);
+        if (now - lstatSync(directory).mtimeMs > EMPTY_KEPT_MS) rmdirSync(directory);
       } catch {
-        // Not empty, or already gone.
+        // Not empty, already gone, or not a directory; left as it is.
       }
     }
   }
 
-  /**
-   * This process's directory, made again if something removed it. mkdtemp
-   * makes it 0700 under a random name; one that is not a directory of the
-   * user's, such as a symlink put in its place, is not used.
-   */
+  /** This process's directory, made again if something removed it. One that is not a directory of the user's, such as a symlink put in its place, is not used. */
   #ownDirectory(): string {
     if (this.#directory !== undefined) {
       try {
@@ -113,13 +106,15 @@ export class TokenFiles {
         // Gone; made again below.
       }
     }
-    const made = this.#makeDirectory();
+    mkdirSync(this.#root, { recursive: true, mode: 0o700 });
+    // mkdtemp makes it 0700 under a random name.
+    const made = mkdtempSync(join(this.#root, 'p-'));
     if (this.#directory === undefined) {
       process.once('exit', () => {
         try {
           if (this.#directory) rmSync(this.#directory, { recursive: true, force: true });
         } catch {
-          // Nothing more can be done as the process ends; the next start removes it.
+          // Nothing more can be done as the process ends; its files are removed once their tokens end.
         }
       });
     }
@@ -128,86 +123,61 @@ export class TokenFiles {
   }
 
   /**
-   * A new directory with its holder file. Another process's clean-up can
-   * remove a directory in the moment it is empty, before its holder file is
-   * written, so that is tried once more.
-   */
-  #makeDirectory(): string {
-    for (let attempt = 0; ; attempt++) {
-      mkdirSync(this.#root, { recursive: true, mode: 0o700 });
-      const made = mkdtempSync(join(this.#root, 'p-'));
-      try {
-        writeFileSync(join(made, HOLDER), JSON.stringify({ host: hostname(), process: currentHolder() }), { mode: 0o600 });
-        return made;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt > 0) throw error;
-      }
-    }
-  }
-
-  /**
    * Writes a new token file, readable only by the user whatever the umask,
    * and returns its path. The name is new and random, and the file is whole
-   * before anyone is told it.
+   * before anyone is told it. Another process may remove this one's directory
+   * in the moment it is empty, so that is tried once more.
    */
   write(content: string): string {
-    this.cleanUp();
-    const path = join(this.#ownDirectory(), `${randomBytes(12).toString('hex')}.json`);
-    const fd = openSync(path, 'wx', 0o600);
-    try {
-      fchmodSync(fd, 0o600);
-      writeSync(fd, content);
-    } catch (error) {
-      removeTokenFile(path);
-      throw error;
-    } finally {
-      closeSync(fd);
+    if (Date.now() - this.#cleanedAt > CLEAN_EVERY_MS) this.cleanUp();
+    for (let attempt = 0; ; attempt++) {
+      const path = join(this.#ownDirectory(), `${randomBytes(12).toString('hex')}.json`);
+      let fd: number;
+      try {
+        fd = openSync(path, 'wx', 0o600);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || attempt > 0) throw error;
+        continue;
+      }
+      try {
+        fchmodSync(fd, 0o600);
+        writeSync(fd, content);
+      } catch (error) {
+        removeTokenFile(path);
+        throw error;
+      } finally {
+        closeSync(fd);
+      }
+      return path;
     }
-    return path;
   }
 }
 
-function readHolder(path: string): { host: string; process: Holder } | undefined {
+function list(path: string): string[] {
   try {
-    const value: unknown = JSON.parse(readFileSync(join(path, HOLDER), 'utf8'));
-    if (typeof value !== 'object' || value === null) return undefined;
-    const { host, process: holder } = value as Record<string, unknown>;
-    return typeof host === 'string' && isHolder(holder) ? { host, process: holder } : undefined;
+    return readdirSync(path);
   } catch {
-    return undefined;
+    return [];
   }
 }
 
-/** Whether a process of this host and boot is certainly not running: no such pid, or one that started at another time. */
-function gone(holder: Holder): boolean {
+/**
+ * Removes a token file whose token has ended, and any other file, one that
+ * cannot be read or holds no token's end, once it is older than any token lasts.
+ */
+function removeIfUnused(path: string, now: number): void {
+  let ends: unknown[] = [];
   try {
-    process.kill(holder.pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true;
-    // EPERM: some other user's process has the pid now, so it is not this one.
-    return (error as NodeJS.ErrnoException).code === 'EPERM';
-  }
-  const start = startTime(holder.pid);
-  return start !== undefined && start !== holder.start;
-}
-
-/** Removes the token files in a directory whose token has ended. */
-function removeEnded(path: string, now: number): void {
-  let names: string[];
-  try {
-    names = readdirSync(path);
+    const value = JSON.parse(readFileSync(path, 'utf8')) as { data?: { DEFAULT?: Record<string, { expires_at_seconds?: unknown }> } };
+    ends = Object.values(value?.data?.DEFAULT ?? {}).map((entry) => entry?.expires_at_seconds);
   } catch {
-    return;
+    // Read as holding no token's end.
   }
-  for (const name of names) {
-    if (name === HOLDER || !name.endsWith('.json')) continue;
-    try {
-      const value = JSON.parse(readFileSync(join(path, name), 'utf8')) as { data?: { DEFAULT?: Record<string, { expires_at_seconds?: unknown }> } };
-      const ends = Object.values(value.data?.DEFAULT ?? {}).map((entry) => entry.expires_at_seconds);
-      if (ends.length > 0 && ends.every((end) => typeof end === 'number' && end * 1000 < now)) removeTokenFile(join(path, name));
-    } catch {
-      // Unreadable or not one of these; left as it is.
-    }
+  const timed = ends.length > 0 && ends.every((end) => typeof end === 'number');
+  try {
+    if (timed ? ends.every((end) => (end as number) * 1000 < now) : now - lstatSync(path).mtimeMs > UNREADABLE_KEPT_MS) removeTokenFile(path);
+  } catch {
+    // Already gone.
   }
 }
 

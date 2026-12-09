@@ -1160,6 +1160,15 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.unroute('**/api/connect/xdmod');
     await page.reload();
     await opener.waitFor();
+    // A connection the server still has leaves the bar as it is.
+    const checked = state.posts.length;
+    h.model.push({ text: 'Answered with the connection kept.' });
+    await ask(page, 'anything else');
+    await page.locator('.msg-assistant', { hasText: 'Answered with the connection kept.' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(300);
+    check('connect: an answer that ends leaves a connection the server still has on the bar',
+      (await opener.getAttribute('aria-label')) === 'XDMoD connected', String(state.posts.length - checked));
 
     await opener.click();
     check('disconnect: the dialog says the token stays valid in XDMoD until revoked there or it expires',
