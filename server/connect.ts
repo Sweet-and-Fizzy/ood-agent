@@ -3,9 +3,11 @@
 // here, in memory, and handed to its server's child on an inherited pipe.
 import { spawn } from 'node:child_process';
 import type { StartServer } from './agent/run.js';
-import { BASE_ENV, type Settings, type ToolServer } from './settings.js';
+import { BASE_ENV, type OAuth, type Settings, type ToolServer } from './settings.js';
 import { chosen, ensureFresh, usable } from './oauth.js';
 import { ToolChild } from './tools/child.js';
+import { globusTokenFile, lacksFileDetails, type FileToken, type TokenFiles } from './tools/token-file.js';
+import type { TokenPass } from './tools/transport.js';
 
 /** A connection is named by the tool server it is for. */
 export type ConnectionKind = string;
@@ -20,10 +22,12 @@ const AGENT_ENV = BASE_ENV.filter((name) => name !== 'TZ');
  */
 export interface Credential {
   /** `renewFailedAt`: when renewing it last failed for a reason that may pass, such as the provider being down. */
-  tokens: Record<string, { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number }>;
+  tokens: Record<string, { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number; scope?: string }>;
   verified: boolean;
   /** Who the provider says signed in, for the page; never checked against the Unix user. */
   account?: string;
+  /** The ID token's subject, which Globus's token storage file names the user by. */
+  identity?: string;
   /** The name of the provider's main token, its resource server. */
   main?: string;
 }
@@ -34,7 +38,22 @@ export interface Credential {
  */
 export function connectedFor(server: ToolServer, connections: Connections, kind: ConnectionKind): boolean {
   const oauth = server.connect?.oauth;
-  return oauth ? usable(oauth, connections.credential(kind)) : connections.connected(kind);
+  if (!oauth) return connections.connected(kind);
+  const credential = connections.credential(kind);
+  if (!usable(oauth, credential)) return false;
+  // A server given a token file needs details a sign-in from before the file
+  // was supported did not keep; until the user connects again it reads as not connected.
+  return !(server.connect && 'file' in server.connect.pass_as && fileToken(oauth, credential) === undefined);
+}
+
+/** What a token file holds for a sign-in, or undefined when the sign-in cannot fill one. */
+function fileToken(oauth: OAuth, credential: Credential | undefined): FileToken | undefined {
+  if (!credential) return undefined;
+  const resourceServer = chosen(oauth, credential);
+  const held = credential.tokens[resourceServer];
+  if (!held) return undefined;
+  const token = { resourceServer, secret: held.secret, expiresAt: held.expiresAt, scope: held.scope, identity: credential.identity };
+  return lacksFileDetails(token) ? undefined : token;
 }
 
 /** The name a pasted token is kept under. */
@@ -168,6 +187,8 @@ export function startServerFor(
   timeoutMs: number,
   startOodApi: (env: Record<string, string>) => Promise<ToolChild>,
   agentEnv: NodeJS.ProcessEnv = process.env,
+  /** Where a server whose pass_as is file gets its token file. */
+  tokenFiles?: TokenFiles,
 ): StartServer {
   return async (name, env = {}) => {
     if (name === '') return startOodApi(env);
@@ -177,6 +198,8 @@ export function startServerFor(
     if (server.url !== undefined) return ToolChild.connect(server.url, timeoutMs);
     let token = server.connect ? connections.get(name) : undefined;
     const oauth = server.connect?.oauth;
+    const passAs = server.connect?.pass_as;
+    let inFile: FileToken | undefined;
     if (oauth) {
       // A signed-in token is renewed before a child starts, so it lasts the answer where the provider allows.
       await ensureFresh(name, oauth, connections, (settings.limits.turn_seconds + 60) * 1000);
@@ -187,11 +210,22 @@ export function startServerFor(
       // nothing to renew it simply reads as not connected (see usable), and a
       // refresh token that could not be used just now is kept for the next try.
       token = held && (held.expiresAt === undefined || held.expiresAt > Date.now()) ? held.secret : undefined;
+      if (passAs && 'file' in passAs && token !== undefined) {
+        // A sign-in that cannot fill the file is not one the server can use; the user connects again.
+        inFile = fileToken(oauth, credential);
+        if (inFile === undefined) token = undefined;
+      }
     }
     if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
     const childEnv = serverEnv(server, agentEnv, env);
-    const tokenEnv = server.connect && 'env' in server.connect.pass_as ? server.connect.pass_as.env : undefined;
-    return ToolChild.start(server.command!, server.args, childEnv, timeoutMs, token, tokenEnv);
+    let pass: TokenPass | undefined;
+    if (passAs && 'env' in passAs) pass = { env: passAs.env };
+    else if (passAs && 'file' in passAs && inFile) {
+      // Never falls back to descriptor 3, which a server that reads a file does not expect.
+      if (!tokenFiles) throw new Error(`${server.display} needs a place for its token file`);
+      pass = { file: passAs.file, path: tokenFiles.write(globusTokenFile(inFile)) };
+    }
+    return ToolChild.start(server.command!, server.args, childEnv, timeoutMs, token, pass);
   };
 }
 

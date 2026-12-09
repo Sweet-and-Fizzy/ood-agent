@@ -5,7 +5,7 @@
 // returned.
 import { scrub, scrubError, scrubValue } from './scrub.js';
 import { Client, StreamableHTTPClientTransport, type Tool } from '@modelcontextprotocol/client';
-import { ChildTransport } from './transport.js';
+import { ChildTransport, type TokenPass } from './transport.js';
 
 /** How long a server at a url is given to answer that its session is over. */
 const END_SESSION_MS = 5000;
@@ -119,11 +119,11 @@ export class ToolChild {
 
   /**
    * With a token, the child is given it on descriptor 3 (`--token-fd 3`), or
-   * in the variable `tokenEnv` names, never in its arguments; its answers and
-   * standard error are scrubbed of it.
+   * as `pass` says, in a variable or a file, never in its arguments; its
+   * answers and standard error are scrubbed of it.
    */
-  static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string, tokenEnv?: string): Promise<ToolChild> {
-    const transport = new ChildTransport(command, args, env, undefined, token, tokenEnv);
+  static async start(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, token?: string, pass?: TokenPass): Promise<ToolChild> {
+    const transport = new ChildTransport(command, args, env, undefined, token, pass);
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     try {
       await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });

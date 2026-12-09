@@ -13,7 +13,8 @@
 // FAKE_TOOLS_CHART_FILE, with the xdmod set, adds usage_chart, which answers with
 // text and with that JSON as structuredContent.chart, as xdmod-mcp does. When
 // the JSON is a list, its `pick` argument chooses one (the first by default).
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport, serveStdio } from '@modelcontextprotocol/server/stdio';
 import { z } from 'zod';
@@ -37,6 +38,13 @@ if (tokenFd !== -1) {
 // A server whose pass_as is env gets its token in SVC_TOKEN.
 if (process.env.SVC_TOKEN !== undefined && process.env.FAKE_TOOLS_TOKEN_LOG) {
   appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `env-token=${process.env.SVC_TOKEN}\nfd-given=${tokenFd === -1 ? 'no' : 'yes'}\n`);
+}
+// A server whose pass_as is file gets the path of its token file in SVC_TOKEN_FILE;
+// the log gets the file's mode, its directory's, and what it holds.
+if (process.env.SVC_TOKEN_FILE !== undefined && process.env.FAKE_TOOLS_TOKEN_LOG) {
+  const path = process.env.SVC_TOKEN_FILE;
+  const mode = (p: string): string => (statSync(p).mode & 0o777).toString(8);
+  appendFileSync(process.env.FAKE_TOOLS_TOKEN_LOG, `${JSON.stringify({ path, mode: mode(path), dirMode: mode(dirname(path)), content: JSON.parse(readFileSync(path, 'utf8')), fd: tokenFd !== -1 })}\n`);
 }
 if (process.env.FAKE_TOOLS_PID_LOG) writeFileSync(process.env.FAKE_TOOLS_PID_LOG, String(process.pid));
 const log = process.env.FAKE_TOOLS_LOG;

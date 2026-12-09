@@ -39,7 +39,7 @@ export async function fakeProvider(options: { otherTokens?: boolean; idToken?: b
     serial += 1;
     const refresh = `refresh-${resource}-${serial}`;
     refreshTokens.add(refresh);
-    return { access_token: `access-${resource}-${serial}`, expires_in: provider.lifetime, resource_server: resource, refresh_token: refresh, token_type: 'Bearer' };
+    return { access_token: `access-${resource}-${serial}`, expires_in: provider.lifetime, resource_server: resource, refresh_token: refresh, token_type: 'Bearer', scope: `urn:${resource}:all` };
   };
   const server: Server = createServer((req, res) => {
     let body = '';
@@ -65,7 +65,7 @@ export async function fakeProvider(options: { otherTokens?: boolean; idToken?: b
         if (!form.code_verifier || challenge !== issuedFor.challenge) return answer(400, { error: 'invalid_grant', error_description: 'PKCE verification failed' });
         if (form.redirect_uri !== issuedFor.redirectUri || form.client_id !== issuedFor.clientId) return answer(400, { error: 'invalid_grant', error_description: 'redirect_uri or client mismatch' });
         const main = issued('auth.example.org');
-        const idClaims = Buffer.from(JSON.stringify({ preferred_username: 'alice@example.edu' })).toString('base64url');
+        const idClaims = Buffer.from(JSON.stringify({ preferred_username: 'alice@example.edu', sub: 'b0d5a0c6-0000-4000-8000-000000000001' })).toString('base64url');
         return answer(200, {
           ...main,
           ...(options.idToken ? { id_token: `x.${idClaims}.y` } : {}),

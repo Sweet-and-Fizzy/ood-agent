@@ -265,3 +265,24 @@ test('a renewal that comes back for another service is not used, and its token g
     await provider.close();
   }
 });
+
+test('a sign-in keeps each token\'s scope and the ID token\'s subject, and a renewal keeps the scope, for a server given a Globus token file', async () => {
+  const provider = await fakeProvider({ otherTokens: true, idToken: true });
+  try {
+    const oauth = settingsFor(provider.url, { token: 'transfer.example.org', refresh: true });
+    const signIns = new SignIns();
+    const { code, state } = provider.approve(signIns.start('globus', undefined, oauth));
+    const credential = await exchange(oauth, signIns.take(state, 'globus')!, code, undefined);
+    assert.equal(credential.tokens['transfer.example.org']!.scope, 'urn:transfer.example.org:all');
+    assert.equal(credential.identity, 'b0d5a0c6-0000-4000-8000-000000000001');
+    const connections = new Connections();
+    connections.setCredentialIf('globus', credential, connections.generation('globus'));
+    await ensureFresh('globus', oauth, connections, 2 * 3600 * 1000);
+    const renewed = connections.credential('globus')!;
+    assert.notEqual(renewed.tokens['transfer.example.org']!.secret, credential.tokens['transfer.example.org']!.secret, 'it was renewed');
+    assert.ok(renewed.tokens['transfer.example.org']!.scope?.endsWith(':all'));
+    assert.equal(renewed.identity, credential.identity);
+  } finally {
+    await provider.close();
+  }
+});

@@ -5,12 +5,20 @@
 // since a child's arguments and environment stay readable from /proc.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { scrubbingSink } from './scrub.js';
+import { removeTokenFile } from './token-file.js';
 import type { Writable } from 'node:stream';
 import { ReadBuffer, serializeMessage, type JSONRPCMessage, type Transport } from '@modelcontextprotocol/client';
 
 const MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 /** How long a closed child has to exit on its own before it is killed. */
 export const CLOSE_GRACE_MS = 5000;
+
+/**
+ * How a child gets its token, other than on descriptor 3: in one variable, or
+ * in a file already written whose path is in one variable. The transport
+ * deletes the file when the child exits.
+ */
+export type TokenPass = { env: string } | { file: string; path: string };
 
 export class ChildTransport implements Transport {
   onclose?: () => void;
@@ -22,8 +30,8 @@ export class ChildTransport implements Transport {
   private exited = false;
   /** Held only until it is given to the child; never a plain property, so inspect and JSON cannot show it. */
   #token?: string;
-  /** The variable the token goes in, for a server whose pass_as is env; unset, it goes on descriptor 3. */
-  readonly #tokenEnv?: string;
+  /** How the token goes to the child; unset, on descriptor 3. */
+  readonly #pass?: TokenPass;
   /** Writes what is left of the child's standard error, scrubbed, when it exits. */
   #flush?: () => void;
   private readonly stderr: (chunk: Buffer) => void;
@@ -35,10 +43,10 @@ export class ChildTransport implements Transport {
     /** Where the child's standard error goes; ood-api writes its audit records there. */
     stderr: (chunk: Buffer) => void = (chunk) => process.stderr.write(chunk),
     token?: string,
-    tokenEnv?: string,
+    pass?: TokenPass,
   ) {
     this.#token = token;
-    this.#tokenEnv = tokenEnv;
+    this.#pass = pass;
     if (token === undefined) {
       this.stderr = stderr;
     } else {
@@ -51,15 +59,26 @@ export class ChildTransport implements Transport {
 
   start(): Promise<void> {
     return new Promise((resolve, reject) => {
-      const inEnv = this.#tokenEnv !== undefined && this.#token !== undefined;
-      const token = inEnv ? undefined : this.#token;
-      const env = inEnv ? { ...this.env, [this.#tokenEnv!]: this.#token } : this.env;
-      if (inEnv) this.#token = undefined;
-      const child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
-        env,
-        stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
-        detached: true,
-      });
+      const pass = this.#token === undefined ? undefined : this.#pass;
+      const token = pass === undefined ? this.#token : undefined;
+      const env = pass === undefined ? this.env
+        : 'path' in pass ? { ...this.env, [pass.file]: pass.path }
+        : { ...this.env, [pass.env]: this.#token };
+      if (pass !== undefined) this.#token = undefined;
+      let child: ChildProcess;
+      try {
+        child = spawn(this.command, token === undefined ? this.args : [...this.args, '--token-fd', '3'], {
+          env,
+          stdio: token === undefined ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'],
+          detached: true,
+        });
+      } catch (error) {
+        // Thrown before a child exists, as for an argument list too long, so no close will come.
+        this.#token = undefined;
+        this.#removeFile();
+        reject(error);
+        return;
+      }
       this.child = child;
       // A helper that exits before reading its token (a bad config, a refused
       // token) breaks this pipe; that must not become an unhandled error. The
@@ -75,6 +94,7 @@ export class ChildTransport implements Transport {
       });
       child.once('error', (error) => {
         this.#token = undefined;
+        this.#removeFile();
         if (this.exited) return;
         this.exited = true;
         reject(error);
@@ -82,6 +102,7 @@ export class ChildTransport implements Transport {
         this.onclose?.();
       });
       child.once('close', () => {
+        this.#removeFile();
         if (this.exited) return;
         this.exited = true;
         this.#flush?.();
@@ -100,6 +121,10 @@ export class ChildTransport implements Transport {
       child.stderr?.on('data', this.stderr);
       child.stdin?.on('error', (error) => this.onerror?.(error));
     });
+  }
+
+  #removeFile(): void {
+    if (this.#pass !== undefined && 'path' in this.#pass) removeTokenFile(this.#pass.path);
   }
 
   send(message: JSONRPCMessage): Promise<void> {
