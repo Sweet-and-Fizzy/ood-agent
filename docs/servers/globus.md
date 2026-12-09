@@ -1,6 +1,6 @@
 # Globus
 
-The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. This needs a globus-mcp release that takes the user's token from the assistant and says which of its tools only read. Both are proposed upstream and not yet released, and `pass_as` below will change to match what the release takes.
+The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. This needs a globus-mcp release that reads the user's token from a file the assistant writes and says which of its tools only read. Both are proposed upstream and not yet released.
 
 ```yaml
 servers:
@@ -12,6 +12,10 @@ servers:
     prompt: >-
       The site's own collection is "Example Cluster" (<collection ID>).
       A path /home/<user>/... on the cluster is /~/... on that collection.
+      When Globus says more consent is needed for a collection, tell the user
+      the site can add that collection to the assistant's Globus sign-in, after
+      which they connect again; consent given in the Globus web app does not
+      reach the assistant.
     connect:
       sign_in: oauth
       oauth:
@@ -27,7 +31,7 @@ servers:
           - profile
           - "urn:globus:auth:scope:transfer.api.globus.org:all[*https://auth.globus.org/scopes/<collection ID>/data_access]"
         token: transfer.api.globus.org
-      pass_as: { env: GLOBUS_TRANSFER_ACCESS_TOKEN }
+      pass_as: { file: GLOBUS_TOKEN_FILE, format: globus }
       required: true
 tools:
   reads:
@@ -37,7 +41,7 @@ tools:
     - globus__globus_transfer_get_task_events
 ```
 
-`args` leaves out the Globus Compute tools, which need a login of their own and run code on a remote endpoint. `prompt` names the site's own collection and how paths on the cluster map to it, so "copy my results to the lab's storage" needs no collection ID from the user.
+`pass_as` hands the server the user's Transfer token in a file globus-mcp reads, which the assistant writes for each start of the server and deletes when it exits; see [Connect](../tool-servers.md#connect). `args` leaves out the Globus Compute tools, which need a login of their own and run code on a remote endpoint. `prompt` names the site's own collection and how paths on the cluster map to it, so "copy my results to the lab's storage" needs no collection ID from the user.
 
 ## Installing
 

@@ -44,8 +44,12 @@ export interface Theme {
   text?: string;
 }
 
-/** How a connected credential reaches the server: on descriptor 3, or in one environment variable. */
-export type PassAs = { fd: true } | { env: string };
+/**
+ * How a server gets its credential: on descriptor 3, in one variable, or in a
+ * file whose path is in one variable. `format: globus` is globus-sdk's token
+ * storage file, for a server such as globus-mcp that reads it itself.
+ */
+export type PassAs = { fd: true } | { env: string } | { file: string; format: 'globus' };
 
 /** A sign-in with an OAuth provider: the authorization code flow with PKCE, as a public client. */
 export interface OAuth {
@@ -433,10 +437,16 @@ function connect(value: unknown, where: string, name: string): NonNullable<ToolS
     }
     if (value.note !== undefined && typeof value.note !== 'string') fail(`${where}.note must be text`);
     const note = typeof value.note === 'string' ? value.note.trim() : undefined;
+    const oauth = oauthSettings(value.oauth, name, `${where}.oauth`);
+    const passAs = passing(value.pass_as, `${where}.pass_as`);
+    // The file names the user's identity, which comes from the ID token.
+    if ('file' in passAs && !oauth.scopes.includes('openid')) fail(`${where}.pass_as file needs the openid scope, for the user's identity`);
+    // Without token, the file would hold the provider's main token, Globus Auth's, not the service's.
+    if ('file' in passAs && oauth.token === undefined) fail(`${where}.pass_as file needs oauth.token, the resource server whose token the file holds`);
     return {
       sign_in: 'oauth',
-      oauth: oauthSettings(value.oauth, name, `${where}.oauth`),
-      pass_as: passing(value.pass_as, `${where}.pass_as`),
+      oauth,
+      pass_as: passAs,
       check_stdin: false,
       expect_user: false,
       required: flag(value.required, `${where}.required`, false),
@@ -451,6 +461,7 @@ function connect(value: unknown, where: string, name: string): NonNullable<ToolS
     : undefined;
   if (checkArgs !== undefined && checkArgs.length === 0) fail(`${where}.${value.check !== undefined ? 'check' : 'check_args'} must be a non-empty list of strings`);
   const passAs = passing(value.pass_as, `${where}.pass_as`);
+  if ('file' in passAs) fail(`${where}.pass_as file is for sign_in: oauth`);
   if (checkStdin && 'env' in passAs) fail(`${where}: check_args reads the token on standard input; use check with pass_as env`);
   const address = text(value.url, `${where}.url`);
   if (!/^https:\/\/[^\s\\]+$/i.test(address)) fail(`${where}.url must be an https address`);
@@ -471,12 +482,18 @@ function connect(value: unknown, where: string, name: string): NonNullable<ToolS
 
 function passing(value: unknown, where: string): PassAs {
   if (value === undefined || value === 'fd') return { fd: true };
-  if (!isRecord(value) || Object.keys(value).length !== 1 || typeof value.env !== 'string') fail(`${where} must be fd or a mapping with env: NAME`);
-  const name = value.env;
-  if (!ENV_NAME.test(name) || name.startsWith('OOD_API_') || BASE_ENV.includes(name) || LOADER_ENV.test(name)) {
-    fail(`${where}.env must be an environment variable name, not one a server always gets, not one that tells a program what to load, and not start with OOD_API_ (${name})`);
+  const file = isRecord(value) && value.file !== undefined;
+  const keys = isRecord(value) ? Object.keys(value).sort().join(',') : '';
+  if (!isRecord(value) || (file ? keys !== 'file,format' : keys !== 'env') || typeof (file ? value.file : value.env) !== 'string') {
+    fail(`${where} must be fd, a mapping with env: NAME, or a mapping with file: NAME and format: globus`);
   }
-  return { env: name };
+  if (file && value.format !== 'globus') fail(`${where}.format must be globus`);
+  const name = (file ? value.file : value.env) as string;
+  const key = file ? 'file' : 'env';
+  if (!ENV_NAME.test(name) || name.startsWith('OOD_API_') || BASE_ENV.includes(name) || LOADER_ENV.test(name)) {
+    fail(`${where}.${key} must be an environment variable name, not one a server always gets, not one that tells a program what to load, and not start with OOD_API_ (${name})`);
+  }
+  return file ? { file: name, format: 'globus' } : { env: name };
 }
 
 function charts(value: unknown, where: string): NonNullable<ToolServer['charts']> {
@@ -535,8 +552,9 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   }
   const prompt = entry.prompt === undefined ? undefined : text(entry.prompt, `${where}.prompt`).trim();
   const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`, name);
-  if (connecting && 'env' in connecting.pass_as && env.includes(connecting.pass_as.env)) {
-    fail(`${where}.env passes ${connecting.pass_as.env} through, which connect.pass_as sets to the user's credential`);
+  const credentialEnv = connecting && ('env' in connecting.pass_as ? connecting.pass_as.env : 'file' in connecting.pass_as ? connecting.pass_as.file : undefined);
+  if (credentialEnv !== undefined && env.includes(credentialEnv)) {
+    fail(`${where}.env passes ${credentialEnv} through, which connect.pass_as sets to the user's credential`);
   }
   if (prompt !== undefined && Buffer.byteLength(prompt) > MAX_SERVER_PROMPT_BYTES) fail(`${where}.prompt is over ${MAX_SERVER_PROMPT_BYTES} bytes`);
   return {

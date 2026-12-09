@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { Runner, SHUTDOWN, newRunnerShared } from './agent/run.js';
 import { Connections, startServerFor } from './connect.js';
+import { TokenFiles } from './tools/token-file.js';
 import { giveBack } from './oauth.js';
 import { createApp, type AppState } from './http/app.js';
 import { ModelClient } from './model/client.js';
@@ -47,9 +48,11 @@ function state(): AppState {
   const connections = new Connections();
   const timeoutMs = settings.limits.read_seconds * 1000;
   // ood-api keeps the agent's whole environment.
-  const startServer = startServerFor(settings, connections, timeoutMs, (env) =>
-    ToolChild.start(settings.ood_api.command, [], { ...process.env, ...env }, timeoutMs),
-  );
+  // Token files go in the store, which ood-api's file tools refuse, never in /tmp.
+  const tokenFiles = new TokenFiles(join(store.root, 'tokens'));
+  tokenFiles.cleanUp();
+  const startOodApi = (env: Record<string, string>): Promise<ToolChild> => ToolChild.start(settings.ood_api.command, [], { ...process.env, ...env }, timeoutMs);
+  const startServer = startServerFor(settings, connections, timeoutMs, startOodApi, process.env, tokenFiles);
   const shared = newRunnerShared();
   // Every profile has the same model and endpoints; a client per runner
   // carries the profile's own limits.model_seconds.

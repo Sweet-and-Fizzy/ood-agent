@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Connections, checkToken, serverEnv, startServerFor } from '../server/connect.js';
+import { Connections, NotConnected, checkToken, connectedFor, serverEnv, startServerFor } from '../server/connect.js';
+import { TokenFiles } from '../server/tools/token-file.js';
 import { interpret } from '../server/settings.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { fakeCheckCommand } from './helpers/fake-check-command.js';
@@ -233,4 +235,136 @@ test('a signed-in token past its end is not given, and nothing is cleared, so a 
   connections.setCredentialIf('svc', { tokens: { main: { secret: 'old', expiresAt: expired, refresh: 'r' } }, verified: false, main: 'main' }, connections.generation('svc'));
   await assert.rejects(start('svc'), /not connected/);
   assert.equal(connections.credential('svc')!.tokens.main!.refresh, 'r', 'a refresh token that could not be used now is kept');
+});
+
+function globusServer(command: string) {
+  const oauth = { authorize_url: 'https://p.example/a', token_url: 'https://127.0.0.1:1/t', client_id: 'c', scopes: ['openid', 'urn:transfer:all'], callback: 'paste', redirect_uri: 'https://p.example/code', token: 'transfer.api.globus.org' };
+  const loaded = interpret({
+    enabled: true,
+    model: { base_url: 'https://m', name: 'm' },
+    servers: { svc: { command, args: ['serve'], env: ['FAKE_TOOLS_TOKEN_LOG', 'FAKE_BAD'], display: 'Globus', connect: { sign_in: 'oauth', oauth, pass_as: { file: 'SVC_TOKEN_FILE', format: 'globus' }, required: true } } },
+  });
+  if (!loaded.ok) throw new Error(loaded.reason);
+  return loaded.settings;
+}
+
+const IDENTITY = 'b0d5a0c6-0000-4000-8000-000000000001';
+const TRANSFER_SCOPE = 'urn:globus:auth:scope:transfer.api.globus.org:all';
+
+function signedIn(connections: Connections, details: { scope?: string; identity?: string } = { scope: TRANSFER_SCOPE, identity: IDENTITY }): number {
+  const expiresAt = Date.now() + 3600_000;
+  const token = { secret: 't0k-file', expiresAt, ...(details.scope === undefined ? {} : { scope: details.scope }) };
+  connections.setCredentialIf('svc', { tokens: { 'transfer.api.globus.org': token }, verified: false, main: 'transfer.api.globus.org', ...(details.identity === undefined ? {} : { identity: details.identity }) }, connections.generation('svc'));
+  return expiresAt;
+}
+
+function filesIn(root: string): string[] {
+  return existsSync(root) ? readdirSync(root, { recursive: true }).map(String).filter((name) => name.endsWith('.json')) : [];
+}
+
+test('a server whose pass_as is file gets a Globus token file only it can read, in the store, named in its variable, and deleted when it exits', async () => {
+  const { command, log } = fakeToolsCommand('svc');
+  const tokenLog = join(log, '..', 'svc-file.log');
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const settings = globusServer(command);
+  const connections = new Connections();
+  const expiresAt = signedIn(connections);
+  const start = startServerFor(settings, connections, 10_000, () => Promise.reject(new Error('no')), { HOME: '/tmp', PATH: process.env.PATH, FAKE_TOOLS_TOKEN_LOG: tokenLog }, new TokenFiles(root));
+  const child = await start('svc');
+  const seen = JSON.parse(readFileSync(tokenLog, 'utf8')) as { path: string; mode: string; dirMode: string; content: unknown; fd: boolean };
+  try {
+    assert.ok(seen.path.startsWith(`${root}/p-`), 'in this process\'s directory under the store');
+    assert.equal(seen.mode, '600');
+    assert.equal(seen.dirMode, '700');
+    assert.equal(seen.fd, false, 'not also on descriptor 3');
+    assert.deepEqual(seen.content, {
+      'globus-sdk.version': '4.10.0',
+      format_version: '2.0',
+      data: { DEFAULT: { 'transfer.api.globus.org': { resource_server: 'transfer.api.globus.org', identity_id: IDENTITY, scope: TRANSFER_SCOPE, access_token: 't0k-file', refresh_token: null, expires_at_seconds: Math.floor(expiresAt / 1000), token_type: 'Bearer' } } },
+    });
+    assert.ok(existsSync(seen.path));
+  } finally {
+    child.close();
+  }
+  for (let i = 0; i < 100 && existsSync(seen.path); i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!existsSync(seen.path), 'the file is deleted once the server exits');
+});
+
+test('a sign-in from before token files were supported reads as not connected for a file server, and asks for Connect, writing nothing', async () => {
+  const { command } = fakeToolsCommand('svc');
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const settings = globusServer(command);
+  const connections = new Connections();
+  signedIn(connections, {});
+  assert.equal(connectedFor(settings.servers.svc!, connections, 'svc'), false);
+  const start = startServerFor(settings, connections, 10_000, () => Promise.reject(new Error('no')), { HOME: '/tmp', PATH: process.env.PATH }, new TokenFiles(root));
+  await assert.rejects(start('svc'), NotConnected);
+  assert.deepEqual(filesIn(root), []);
+  signedIn(connections);
+  assert.equal(connectedFor(settings.servers.svc!, connections, 'svc'), true);
+});
+
+test('a scope with dependent scopes reads as not connected rather than being written to a file the server would refuse', async () => {
+  const { command } = fakeToolsCommand('svc');
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const connections = new Connections();
+  signedIn(connections, { scope: `${TRANSFER_SCOPE}[*https://auth.globus.org/scopes/x/data_access]`, identity: IDENTITY });
+  const start = startServerFor(globusServer(command), connections, 10_000, () => Promise.reject(new Error('no')), { HOME: '/tmp', PATH: process.env.PATH }, new TokenFiles(root));
+  assert.equal(connectedFor(globusServer(command).servers.svc!, connections, 'svc'), false, 'the page offers Connect');
+  await assert.rejects(start('svc'), NotConnected);
+  assert.deepEqual(filesIn(root), []);
+});
+
+test('a token file is removed when the server cannot even be spawned', async () => {
+  const { command } = fakeToolsCommand('svc');
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const connections = new Connections();
+  signedIn(connections);
+  // A NUL in the environment makes spawn throw before any child exists.
+  const start = startServerFor(globusServer(command), connections, 10_000, () => Promise.reject(new Error('no')), { HOME: '/tmp', PATH: process.env.PATH, FAKE_BAD: 'a\0b' }, new TokenFiles(root));
+  await assert.rejects(start('svc'), /null bytes|ERR_INVALID_ARG_VALUE/);
+  assert.deepEqual(filesIn(root), []);
+});
+
+test('clean-up goes by the files alone: ended tokens, unreadable files older than any token, and directories empty for a day, whichever process made them', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const token = (endsInSeconds: number) => JSON.stringify({ data: { DEFAULT: { rs: { expires_at_seconds: Math.floor(Date.now() / 1000) + endsInSeconds } } } });
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000);
+  const files: Record<string, string> = { 'p-a/ended.json': token(-60), 'p-a/live.json': token(3600), 'p-b/cut-new.json': '{"data":', 'p-b/cut-old.json': '{"data":', 'p-b/untimed-new.json': '{}', 'p-b/untimed-old.json': '{"data":{}}' };
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
+    writeFileSync(join(root, path), content);
+  }
+  for (const old of ['p-b/cut-old.json', 'p-b/untimed-old.json']) utimesSync(join(root, old), daysAgo(4), daysAgo(4));
+  for (const name of ['p-empty-new', 'p-empty-old']) mkdirSync(join(root, name));
+  utimesSync(join(root, 'p-empty-old'), daysAgo(2), daysAgo(2));
+  new TokenFiles(root).cleanUp();
+  assert.deepEqual(readdirSync(root).sort(), ['p-a', 'p-b', 'p-empty-new']);
+  assert.deepEqual(readdirSync(join(root, 'p-a')), ['live.json'], 'a token still in use is kept, whoever wrote it');
+  assert.deepEqual(readdirSync(join(root, 'p-b')).sort(), ['cut-new.json', 'untimed-new.json'], 'a file that is unreadable or holds no token\'s end goes only once it is older than any token lasts');
+});
+
+test('clean-up leaves the process\'s own directory, however long it has been empty', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const files = new TokenFiles(root);
+  const own = join(files.write('{"data":{"DEFAULT":{"rs":{"expires_at_seconds":0}}}}'), '..');
+  files.cleanUp();
+  assert.deepEqual(readdirSync(own), [], 'its ended token goes');
+  const old = new Date(Date.now() - 2 * 86_400_000);
+  utimesSync(own, old, old);
+  files.cleanUp();
+  assert.ok(existsSync(own), 'its directory stays');
+});
+
+test('clean-up never throws, even when the tokens directory is not there', () => {
+  assert.doesNotThrow(() => new TokenFiles(join(tmpdir(), 'ood-agent-no-such-dir', 'tokens')).cleanUp());
+});
+
+test('a process whose directory another removed makes it again and writes', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ood-agent-tokens-test-'));
+  const files = new TokenFiles(root);
+  const first = files.write('{}');
+  rmSync(join(first, '..'), { recursive: true });
+  const second = files.write('{}');
+  assert.ok(existsSync(second));
 });

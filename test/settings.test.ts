@@ -388,6 +388,13 @@ for (const [label, server, reason] of [
   ['no scopes', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: [] } } }, /at least one scope/],
   ['a scope with a space', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: ['openid email'] } } }, /list each scope/],
   ['an unknown oauth setting', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, client_secret: 's' } } }, /unknown setting .*client_secret/],
+  ['a token file for a pasted token', { command: '/x', display: 'X', connect: { sign_in: 'token', url: 'https://x/', pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } }, /file is for sign_in: oauth/],
+  ['a token file without the openid scope', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, scopes: ['email'] }, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } }, /needs the openid scope/],
+  ['a token file of an unknown format', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: OAUTH, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'json' } } }, /format must be globus/],
+  ['a token file without a format', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: OAUTH, pass_as: { file: 'GLOBUS_TOKEN_FILE' } } }, /file: NAME and format: globus/],
+  ['a token file named by a variable that tells a program what to load', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: OAUTH, pass_as: { file: 'PYTHONPATH', format: 'globus' } } }, /pass_as\.file/],
+  ['a token file without oauth.token', { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: OAUTH, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } }, /needs oauth\.token/],
+  ['a token file variable the server passes through', { command: '/x', display: 'X', env: ['GLOBUS_TOKEN_FILE'], connect: { sign_in: 'oauth', oauth: { ...OAUTH, token: 'transfer.api.globus.org' }, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } }, /sets to the user's credential/],
 ] as const) {
   test(`a server with ${label} turns the app off`, () => {
     const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: server } });
@@ -605,4 +612,10 @@ test('a server is a command or a url: a url is https, or http to this host with 
   refused({ command: '/bin/docs', local_http: true }, /local_http is for a server at a url/);
   refused({ url: 'https://user:secret@mcp.example.edu/mcp' }, /user name or password/);
   refused({}, /command/);
+});
+
+test('an oauth sign-in can hand its token over in a Globus token file', () => {
+  const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, token: 'transfer.api.globus.org' }, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } } } });
+  if (!r.ok) throw new Error(r.reason);
+  assert.deepEqual(r.settings.servers.xdmod!.connect!.pass_as, { file: 'GLOBUS_TOKEN_FILE', format: 'globus' });
 });

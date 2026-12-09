@@ -6,6 +6,14 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `connect.pass_as: {file: NAME, format: globus}` hands a signed-in server its token in a file in globus-sdk's token storage format, for globus-mcp, which reads its tokens from one. Each start of the server gets its own file, readable only by the user, kept in the assistant's data, which ood-api's file tools refuse, and deleted when the server exits. A sign-in now keeps each token's scope and the user's identity, which the file needs, so a user who connected before connects again.
+
+### Fixed
+
+- When an answer ends, the page asks again which accounts are still connected, so a sign-in whose renewal failed during the answer shows Connect at once rather than up to a minute later.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added

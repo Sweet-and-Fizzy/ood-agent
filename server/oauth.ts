@@ -151,18 +151,23 @@ function refusal(body: Record<string, unknown>, status: number, secrets: string[
   return new SignInError(`the provider refused (${code}${description})`, body.error === 'invalid_grant');
 }
 
-/** Who signed in, from an id_token's claims. Decoded only, for display: it came straight from the token endpoint. */
-function accountOf(idToken: unknown): string | undefined {
+/** An id_token's claims, decoded only: it came straight from the token endpoint. */
+function claimsOf(idToken: unknown): Record<string, unknown> | undefined {
   if (typeof idToken !== 'string') return undefined;
   const payload = idToken.split('.')[1];
   if (!payload) return undefined;
   try {
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as Record<string, unknown>;
-    const name = [claims.preferred_username, claims.email, claims.sub].find((value): value is string => typeof value === 'string' && value !== '');
-    return name?.replace(/[^\x20-\x7e]/g, '').slice(0, 120);
+    const claims: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    return typeof claims === 'object' && claims !== null && !Array.isArray(claims) ? (claims as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** Who signed in, for display. */
+function accountOf(claims: Record<string, unknown> | undefined): string | undefined {
+  const name = [claims?.preferred_username, claims?.email, claims?.sub].find((value): value is string => typeof value === 'string' && value !== '');
+  return name?.replace(/[^\x20-\x7e]/g, '').slice(0, 120);
 }
 
 type Tokens = Credential['tokens'];
@@ -176,6 +181,7 @@ function tokenOf(entry: Record<string, unknown>, now: number): [string, Tokens[s
     secret: entry.access_token,
     ...(seconds === undefined ? {} : { expiresAt: now + seconds * 1000 }),
     ...(typeof entry.refresh_token === 'string' && entry.refresh_token !== '' ? { refresh: entry.refresh_token } : {}),
+    ...(typeof entry.scope === 'string' && entry.scope !== '' ? { scope: entry.scope } : {}),
   }];
 }
 
@@ -228,8 +234,10 @@ export async function exchange(oauth: OAuth, attempt: Attempt, code: string, iss
   }
   revoke(oauth, unused);
   const credential: Credential = { tokens: { [which]: kept }, verified: false, main: which };
-  const account = accountOf(body.id_token);
+  const claims = claimsOf(body.id_token);
+  const account = accountOf(claims);
   if (account) credential.account = account;
+  if (typeof claims?.sub === 'string' && claims.sub !== '') credential.identity = claims.sub;
   return credential;
 }
 
@@ -251,7 +259,7 @@ async function renew(oauth: OAuth, credential: Credential, name: string, now = D
   const [, fresh] = found;
   // A renewal that does not say how long it lasts is not taken to last forever.
   const expiresAt = fresh.expiresAt ?? (old.expiresAt === undefined ? undefined : now + RENEWED_WITHOUT_LIFETIME_MS);
-  return { ...credential, tokens: { ...credential.tokens, [name]: { secret: fresh.secret, ...(expiresAt === undefined ? {} : { expiresAt }), refresh: fresh.refresh ?? old.refresh } } };
+  return { ...credential, tokens: { ...credential.tokens, [name]: { secret: fresh.secret, ...(expiresAt === undefined ? {} : { expiresAt }), refresh: fresh.refresh ?? old.refresh, ...((fresh.scope ?? old.scope) === undefined ? {} : { scope: fresh.scope ?? old.scope }) } } };
 }
 
 /** Renewals under way, per set of connections and server, so only one is made at a time. */
