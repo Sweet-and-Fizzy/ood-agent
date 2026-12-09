@@ -12,22 +12,22 @@ servers:
     display: Grafana
     prompt: >-
       Grafana's Prometheus datasource holds node_exporter metrics for the cluster's nodes,
-      one instance label per node, and no per-job metrics; for a job's memory or CPU use,
-      use the job tools. Users open Grafana at https://grafana.example.edu,
+      one instance label per node; for a job's memory or CPU use, use the job tools.
+      Users open Grafana at https://grafana.example.edu,
       so a link to a dashboard is that address followed by its path.
 ```
 
-`--disable-write` leaves out every tool that changes Grafana, such as updating a dashboard or silencing an alert. `--enabled-tools` keeps the tools for searching dashboards and folders, reading dashboards and datasources, querying Prometheus and making links into Grafana. Without it the server offers 64 tools and about 90 KB of descriptions, more than the 64 KB the assistant takes from one server, so some would be left out; with it, 17 tools and about 24 KB. `prompt` says what the site's metrics hold, so a question about a job goes to the job tools, and where users open Grafana, so links to dashboards open there; see [Links](#links).
+`--disable-write` leaves out every tool that changes Grafana, such as updating a dashboard or silencing an alert. `--enabled-tools` keeps the tools for searching dashboards and folders, reading dashboards and datasources, querying Prometheus and making links into Grafana. Without it the server offers 64 tools and about 90 KB of descriptions, more than the 64 KB the assistant takes from one server, so some would be left out; with it, 17 tools and about 24 KB. `prompt` says what the site's metrics hold, so a question about a job goes to the job tools; a site whose Prometheus also holds Jobstats' per-job metrics names them as the [Prometheus page](prometheus.md) does, and where users open Grafana, so links to dashboards open there; see [Links](#links).
 
-These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2, on its own host and reached over http, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
+These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2 on its own host, which the server reached at an http address, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
 
 ## Installing
 
 Install the server on the portal host from its [releases](https://github.com/grafana/mcp-grafana/releases), checking the archive against the release's checksum, as `/opt/mcp-grafana/bin/mcp-grafana`. It is a single binary and needs nothing else.
 
-In Grafana, add a service account with the Viewer role and give it a token, from Grafana's administration pages or its API. A Viewer can read dashboards and query datasources; in testing, Grafana refused it when it tried to create a folder. Save the token in `/etc/mcp-grafana/token`; [Who sees what](#who-sees-what) says who should be able to read it.
+In Grafana, add a service account with the Viewer role and give it a token, from Grafana's administration pages or its API. A Viewer can read dashboards and query datasources; in testing, Grafana refused it when it tried to create a folder. Save the token in `/etc/mcp-grafana/token`, owned by root; [Who sees what](#who-sees-what) says which users it should be readable by.
 
-The server reads its settings from its environment, and a server gets only the variables its `env` names, so a short script owned by root sets them and starts the server. Save it as `/opt/mcp-grafana/serve`:
+The server reads its settings from its environment, and a server gets only a few of the assistant's own variables, such as `HOME` and `PATH`, plus those its `env` names, so a short script owned by root sets them and starts the server. Save it as `/opt/mcp-grafana/serve`:
 
 ```sh
 #!/bin/sh
@@ -57,9 +57,9 @@ Dashboard search gives each dashboard's path without Grafana's address, and the 
 
 The server reads as the service account, not as the user, so every user's assistant sees the same dashboards and metrics, those the Viewer role can see. At a Jobstats site this is the trust model already in place: the site's Grafana dashboards take a job ID as a template variable and the `jobstats` command reads Prometheus with no credentials, so any user can already look up any job's metrics, and which jobs are their own is a convention. With a Viewer token and `--disable-write`, the assistant sees what `jobstats` and the site's dashboards already let every user see. Node metrics describe the whole node, so on a node shared by several jobs they cannot be put down to any one job.
 
-For per-job metrics, the [Prometheus page](prometheus.md) has a `prompt` that has the model find the user's own jobs with the job tools before it asks about one, which keeps it to them in ordinary use; it is a help to the model, not a boundary. We tested it with the Prometheus server.
+For per-job metrics, the [Prometheus page](prometheus.md) has a `prompt` that has the model find the user's own jobs with the job tools before it asks about one, so it answers about them. We tested it with the Prometheus server.
 
-The token is the site's, and the server runs as each user, so any user who can start the server can read the token, and with it read Grafana as the service account outside the assistant too. A token file readable by everyone, mode 644, suits a Grafana whose dashboards are already open to every user.
+The server runs as each user and reads the token as that user, so the users who can read the token file are the ones who can read Grafana as the service account, through the assistant or otherwise. Give the file to the users who should have that access: every user, at a site whose Grafana dashboards are already open to all of them, or a staff group.
 
 A site whose Grafana is not already open to users, and that wants only staff to have it through the assistant, gives the script and the token file to a staff group, owned by root, with modes 750 and 640:
 
@@ -69,6 +69,6 @@ chmod 750 /opt/mcp-grafana/serve
 chmod 640 /etc/mcp-grafana/token
 ```
 
-For a user outside the group, the server cannot start, the log says `ood-agent: tool server grafana could not start (spawn /opt/mcp-grafana/serve EACCES)`, and the model tells the user Grafana is unavailable and answers without it. Staff get Grafana's answers once their per-user server starts again with the new group. A [profile](../settings.md#profiles) with `servers_off: [grafana]` leaves the server out of that profile's assistant, but a user can choose another profile, so it is not a restriction.
+For a user outside the group, the server cannot start, the log says `ood-agent: tool server grafana could not start (spawn /opt/mcp-grafana/serve EACCES)`, and the model tells the user Grafana is unavailable and answers without it. Staff get Grafana's answers once their per-user server starts again with the new group. Who can use the server is set by these permissions; a [profile](../settings.md#profiles) with `servers_off: [grafana]` only leaves it out of that profile's assistant, for users who pick it.
 
 Enforcing per-user access is possible but more than most sites run: mcp-grafana's `--require-user-credentials` mode serves over HTTP and reads as each user's own Grafana account, from a header set by a sign-in proxy in front of it. The assistant does not send a user's identity to a server at a url, and we have not tested it.
