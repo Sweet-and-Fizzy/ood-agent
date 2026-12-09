@@ -8,6 +8,8 @@ ood-api's tools are always offered. A site can add other MCP servers under `serv
 |---|---|
 | [XDMoD](servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
 | [Globus](servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |
+| [Grafana](servers/grafana.md) | The site's dashboards, and node metrics through Grafana's Prometheus datasource |
+| [Prometheus](servers/prometheus.md) | Node metrics, such as CPU and memory over time, by PromQL query |
 
 ## Adding a server
 
