@@ -251,3 +251,60 @@ test('a redirect from the model endpoint is a failure and is not followed', asyn
   await new Promise((resolve) => redirector.close(resolve));
   await model.close();
 });
+
+test('a refusal carries its status, and an unreachable endpoint is marked as a network failure', async () => {
+  const model = await startFakeModel();
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  model.push({ status: 503 });
+  await assert.rejects(client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => e.status === 503 && e.network !== true);
+  await model.close();
+  const gone = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  await assert.rejects(gone.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, () => {}), (e: ModelError) => e.network === true && e.status === undefined);
+});
+
+test('only a failure to connect is a network failure', async () => {
+  const model = await startFakeModel();
+  const ask = (client: ModelClient, onText: (t: string) => void = () => {}) =>
+    client.reply([{ role: 'user', content: 'x' }], [], new AbortController().signal, onText).then(
+      () => assert.fail('expected a failure'),
+      (e: unknown) => e as ModelError,
+    );
+  const client = new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: 5000 });
+  model.push({ text: 'hello' });
+  const thrown = await ask(client, () => {
+    throw new Error('callback broke');
+  });
+  assert.notEqual(thrown.network, true, 'an exception from the text callback');
+  await model.close();
+
+  const consoleError = console.error;
+  console.error = () => {}; // the library reports the unparsable chunk
+  const broken = createServer((_request, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end('data: {not json\n\n');
+  });
+  await new Promise<void>((resolve) => broken.listen(0, '127.0.0.1', resolve));
+  const { port } = broken.address() as AddressInfo;
+  const malformed = await ask(new ModelClient({ baseURL: `http://127.0.0.1:${port}/v1`, model: 'm', timeoutMs: 5000 }));
+  console.error = consoleError;
+  assert.notEqual(malformed.network, true, 'a malformed stream');
+  broken.closeAllConnections();
+  await new Promise((resolve) => broken.close(resolve));
+
+  const redirector = createServer((_request, response) => {
+    response.writeHead(307, { location: 'http://127.0.0.1:1/' });
+    response.end();
+  });
+  await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve));
+  const redirected = await ask(new ModelClient({ baseURL: `http://127.0.0.1:${(redirector.address() as AddressInfo).port}/v1`, model: 'm', timeoutMs: 5000 }));
+  assert.notEqual(redirected.network, true, 'a redirect refusal');
+  redirector.closeAllConnections();
+  await new Promise((resolve) => redirector.close(resolve));
+
+  const closed = createServer();
+  await new Promise<void>((resolve) => closed.listen(0, '127.0.0.1', resolve));
+  const closedPort = (closed.address() as AddressInfo).port;
+  await new Promise((resolve) => closed.close(resolve));
+  const refused = await ask(new ModelClient({ baseURL: `http://127.0.0.1:${closedPort}/v1`, model: 'm', timeoutMs: 5000 }));
+  assert.equal(refused.network, true, 'a closed port');
+});

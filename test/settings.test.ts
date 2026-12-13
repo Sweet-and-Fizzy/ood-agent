@@ -181,7 +181,7 @@ test('model.local_http allows plain http to this host on any port, for both endp
   assert.ok(!named.ok && /not localhost/.test(named.reason), 'localhost on a high port, which may be ::1 as well as 127.0.0.1, is refused');
   for (const ok of ['http://127.0.0.1:8000/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:8000/v1']) {
     const r = chat(ok);
-    assert.ok(r.ok && r.settings.model.local_http === true, ok);
+    assert.ok(r.ok && r.settings.source.kind === 'single' && r.settings.source.model.local_http === true, ok);
   }
   const check = chat('https://llm.example.edu/v1', { approvals: { injection_base_url: 'http://127.0.0.1:8001/v1', injection_model: 'small' } });
   assert.ok(check.ok, 'it covers the check endpoint');
@@ -196,7 +196,7 @@ test('model.local_http allows plain http to this host on any port, for both endp
   const off = interpret({ enabled: true, model: { base_url: 'http://127.0.0.1:8000/v1', name: 'm', local_http: false } }, false);
   assert.ok(!off.ok, 'false keeps the rule');
   const plain = interpret({ enabled: true, model: { base_url: 'https://llm.example.edu/v1', name: 'm' } }, false);
-  assert.ok(plain.ok && plain.settings.model.local_http === undefined);
+  assert.ok(plain.ok && plain.settings.source.kind === 'single' && plain.settings.source.model.local_http === undefined);
 });
 
 test('in development, plain http to this host may use any port, and only to this host', () => {
@@ -504,7 +504,7 @@ test('a profile may change presentation and narrow, never loosen, and forProfile
   assert.deepEqual(Object.keys(cls.servers), []);
   assert.equal(cls.approvals.injection_check, 'all');
   assert.equal(cls.limits.steps_per_turn, 4);
-  assert.equal(cls.model, top.model, 'a profile never changes the model');
+  assert.equal(cls.source, top.source, 'a profile never changes the model');
   assert.equal(forProfile(top, 'empty').ui.name, 'Research Assistant');
   assert.equal(forProfile(top, 'nonesuch'), top, 'a name the settings do not define gives the top level');
   assert.equal(forProfile(top, undefined), top);

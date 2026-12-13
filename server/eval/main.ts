@@ -10,7 +10,7 @@
 import { join } from 'node:path';
 import { InjectionCheck } from '../agent/injection.js';
 import { ModelClient } from '../model/client.js';
-import { loadSettings, readCheckKey, readModelKey } from '../settings.js';
+import { loadSettings, readCheckKey, readModelKey, singleModel } from '../settings.js';
 import { loadCases, readAnswer, scoreReads, type ReadResult } from './approvals.js';
 
 function option(name: string, fallback: string): string {
@@ -25,14 +25,15 @@ async function main(): Promise<number> {
   if (!loaded.ok) throw new Error(loaded.reason);
   for (const warning of loaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = loaded;
+  const single = singleModel(settings);
   const model = new ModelClient({
-    baseURL: settings.model.base_url,
-    model: settings.model.name,
+    baseURL: single.base_url,
+    model: single.name,
     apiKey: readModelKey(settings),
     timeoutMs: settings.limits.model_seconds * 1000,
     maxTokens: settings.context.max_tokens,
   });
-  const checkModel = settings.approvals.injection_model ?? settings.model.name;
+  const checkModel = settings.approvals.injection_model ?? single.name;
   const checkUrl = settings.approvals.injection_base_url;
   const checkClient = checkUrl === undefined
     ? model

@@ -3,6 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { EventType } from '@ag-ui/core';
+import type { Conversation } from '../shared/conversation.js';
 import { exportMarkdown } from '../server/agent/export.js';
 import { createApp } from '../server/http/app.js';
 import { harness, type Harness } from './helpers/harness.js';
@@ -143,4 +144,26 @@ test('an answer that reports a change approved under a later question is not tri
   await assert.rejects(h.run({ forwardedProps: { regenerate: true } }), (error: Error & { status?: number }) => error.status === 409 && /reports on a change/.test(error.message));
   server.close();
   await h.close();
+});
+
+test('an export names the model that wrote an answer, and a move', () => {
+  const at = new Date(0).toISOString();
+  const conversation: Conversation = {
+    id: 'AAAAAAAAAAAAAAAAAAAAAA', title: 'T', createdAt: at, updatedAt: at, runIds: [], turn: { steps: 0, elapsedMs: 0, declined: [] }, calls: [],
+    messages: [
+      { id: 'u1', role: 'user', content: 'one', createdAt: at },
+      { id: 'a1', role: 'assistant', content: 'First.', createdAt: at, model: { entry: 'a', host: 'llm.example.edu', project: 'pzs0694' } },
+      { id: 'u2', role: 'user', content: 'two', createdAt: at },
+      { id: 'a2', role: 'assistant', content: 'Second.', createdAt: at, model: { entry: 'b', host: 'llm.example.edu', moved_from: 'a', moved_why: 'unavailable' } },
+      { id: 'u3', role: 'user', content: 'three', createdAt: at },
+      { id: 'a3', role: 'assistant', content: 'Third.', createdAt: at, model: { entry: 'b', host: 'llm.example.edu', moved_from: 'a', moved_why: 'access' } },
+      { id: 'u4', role: 'user', content: 'four', createdAt: at },
+      { id: 'a4', role: 'assistant', content: 'Fourth.', createdAt: at },
+    ],
+  };
+  const text = exportMarkdown(conversation, 'Assistant', new Date(0));
+  assert.match(text, /First\.\n\nModel: a \(llm\.example\.edu, project pzs0694\)\n/);
+  assert.match(text, /Second\.\n\nModel: b \(llm\.example\.edu, after a was unavailable\)\n/);
+  assert.match(text, /Third\.\n\nModel: b \(llm\.example\.edu, after access changed\)\n/);
+  assert.equal((text.match(/^Model: /gm) ?? []).length, 3, 'an answer with no recorded model has no line');
 });

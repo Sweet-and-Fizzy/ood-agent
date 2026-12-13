@@ -3,6 +3,7 @@
 // however it ends.
 import { EventType, type BaseEvent, type Interrupt, type Message } from '@ag-ui/core';
 import type { ChartPayload } from '@connectci/xdmod-charts';
+import type { AnswerModel } from '../../shared/conversation.js';
 import { randomId } from '../store/files.js';
 
 export type Send = (event: BaseEvent) => void;
@@ -60,6 +61,11 @@ export class Emitter {
   toolResult(toolCallId: string, messageId: string, content: string): void {
     this.endText();
     this.emit({ type: EventType.TOOL_CALL_RESULT, toolCallId, messageId, content, role: 'tool' });
+  }
+
+  /** The model that wrote an answer after a move, for the page alone; a reload gets it from the saved answer. */
+  answerModel(messageId: string, model: AnswerModel): void {
+    this.emit({ type: EventType.CUSTOM, name: 'answer_model', value: { messageId, model } });
   }
 
   /** A tool call's chart, for the page alone; keyed by the call's id. */

@@ -25,6 +25,8 @@ export interface Step {
   status?: number;
   /** The error message sent with `status`. */
   error?: string;
+  /** Closes the connection without answering, as a network failure does. */
+  drop?: boolean;
   /** Sends the text and then never ends, until the client goes away. */
   hang?: boolean;
   /** Reports this prompt size in a usage chunk, when the request asked for usage. */
@@ -143,6 +145,10 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
       }
       const step = isCheck(record) ? (checkScript.shift() ?? { text: NO_INSTRUCTIONS }) : (script.shift() ?? { text: 'no step scripted' });
       if (step.delayMs) await new Promise((r) => setTimeout(r, step.delayMs));
+      if (step.drop) {
+        request.socket.destroy();
+        return;
+      }
       if (step.status) {
         response.writeHead(step.status, { 'content-type': 'application/json' });
         response.end(JSON.stringify({ error: { message: step.error ?? 'scripted failure' } }));

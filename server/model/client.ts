@@ -3,7 +3,7 @@
 // always a step the run takes and shows. The one exception is a request
 // refused because it asked for token usage, which is sent again once
 // without asking.
-import OpenAI, { APIError } from 'openai';
+import OpenAI, { APIConnectionError, APIError } from 'openai';
 import type { ChatCompletionMessageParam, ChatCompletionTool } from 'openai/resources/chat/completions';
 import { ThinkFilter } from './think.js';
 
@@ -40,6 +40,10 @@ export class ModelError extends Error {
     readonly tooLong = false,
     /** The endpoint's own words, on one line and clipped, for the operator's log. */
     readonly detail?: string,
+    /** The HTTP status the endpoint answered with, when it answered. */
+    readonly status?: number,
+    /** The endpoint could not be reached at all. */
+    readonly network?: boolean,
   ) {
     super(message);
   }
@@ -58,6 +62,17 @@ const DETAIL_CHARS = 300;
 function detailOf(message: string): string {
   const line = message.replace(/\s+/g, ' ').trim();
   return line.length > DETAIL_CHARS ? `${line.slice(0, DETAIL_CHARS)}…` : line;
+}
+/**
+ * The request never reached an endpoint: the library's connection error, but
+ * not our own refusal to follow a redirect, which is a misconfigured address.
+ */
+function connectFailure(error: unknown): boolean {
+  if (!(error instanceof APIConnectionError)) return false;
+  for (let cause: unknown = error; cause instanceof Error; cause = cause.cause) {
+    if (/redirect/i.test(cause.message)) return false;
+  }
+  return true;
 }
 /** How endpoints word a refusal of the usage request. */
 const USAGE_REFUSED = /stream_options|include_usage/i;
@@ -122,9 +137,9 @@ export class ModelClient {
       if (limit.aborted) return new ModelError('timeout', `the model did not finish within ${this.options.timeoutMs / 1000} s`);
       if (error instanceof APIError && error.status !== undefined) {
         const tooLong = (error.status === 400 || error.status === 413 || error.status === 422) && TOO_LONG.test(error.message);
-        return new ModelError('failed', `the model endpoint answered ${error.status}${tooLong ? ': the request is too long for the model' : ''}`, tooLong, detailOf(error.message));
+        return new ModelError('failed', `the model endpoint answered ${error.status}${tooLong ? ': the request is too long for the model' : ''}`, tooLong, detailOf(error.message), error.status);
       }
-      return new ModelError('failed', `the model endpoint could not be reached (${(error as Error).message})`);
+      return new ModelError('failed', `the model endpoint could not be reached (${(error as Error).message})`, false, undefined, undefined, connectFailure(error));
     };
 
     const filter = new ThinkFilter();

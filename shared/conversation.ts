@@ -38,7 +38,28 @@ export interface AssistantMessage {
    * sees it.
    */
   rating?: Rating;
+  /** The catalog entry that wrote this answer, its endpoint's host and project, and the entry it moved from, if it did. */
+  model?: AnswerModel;
 }
+
+/** Which model wrote an answer, with a catalog of models. */
+export interface AnswerModel {
+  entry: string;
+  host: string;
+  project?: string;
+  moved_from?: string;
+  moved_why?: 'unavailable' | 'access';
+}
+
+/** The model a conversation is pinned to, with a catalog: its entry, the entry's class, and the project of a {project} entry. */
+export interface Pin {
+  entry: string;
+  class: 'general' | 'restricted';
+  project?: string;
+}
+
+/** Why a turn used no model: the user's groups could not be read, or the site's policy gave none. */
+export type RefusalReason = 'groups' | 'unavailable' | 'access_changed' | 'choose_project' | 'no_model' | 'misconfigured';
 
 /**
  * Whether a read contained instructions addressed to the assistant, with a
@@ -81,12 +102,15 @@ export interface ToolMessage {
 
 /**
  * Something the agent tells the model, such as the outcome of an approval
- * answered after the model's turn. The page does not show it.
+ * answered after the model's turn. The page does not show it. A note with
+ * `refusal` is instead the user's: why the turn used no model. The page shows
+ * it, and the model never sees it.
  */
 export interface NoteMessage {
   id: string;
   role: 'note';
   content: string;
+  refusal?: RefusalReason;
   createdAt: string;
 }
 
@@ -190,6 +214,8 @@ export interface Conversation {
   renamed?: boolean;
   /** Answers the user asked to have tried again, kept for the record but no longer shown or sent to the model. */
   replaced?: ReplacedAnswer[];
+  /** With a catalog of models, the model the conversation is pinned to. Written only from what the pool chose. */
+  model?: Pin;
 }
 
 export type Rating = 'helpful' | 'not_helpful';
