@@ -19,12 +19,12 @@
   "dependencies": {
     "@ag-ui/core": "1.0.5",
     "@connectci/xdmod-charts": "^0.3.0",
-    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/client": "2.5.0",
     "@observablehq/plot": "0.6.19",
     "dompurify": "3.5.1",
     "lit": "3.3.3",
-    "marked": "18.4.0",
-    "openai": "7.69.0",
+    "marked": "18.4.1",
+    "openai": "7.72.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
