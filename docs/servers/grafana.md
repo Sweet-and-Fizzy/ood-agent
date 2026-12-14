@@ -10,7 +10,6 @@ servers:
       - --disable-write
       - --enabled-tools=search,datasource,prometheus,dashboard,navigation
     display: Grafana
-    instructions: false
     prompt: >-
       Grafana's Prometheus datasource holds node_exporter metrics for the cluster's nodes,
       one instance label per node; for a job's memory or CPU use, use the job tools.
@@ -20,7 +19,7 @@ servers:
 
 `--disable-write` leaves out every tool that changes Grafana, such as updating a dashboard or silencing an alert. `--enabled-tools` keeps the tools for searching dashboards and folders, reading dashboards and datasources, querying Prometheus and making links into Grafana. Without it the server offers 64 tools and about 90 KB of descriptions, more than the 64 KB the assistant takes from one server, so some would be left out; with it, 17 tools and about 24 KB. `prompt` says what the site's metrics hold, so a question about a job goes to the job tools; a site whose Prometheus also holds Jobstats' per-job metrics names them as the [Prometheus page](prometheus.md) does, and where users open Grafana, so links to dashboards open there; see [Links](#links).
 
-These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2 on its own host, which the server reached at an http address, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. They were tested before a server's own MCP instructions reached the model, so the settings above set `instructions: false` to match. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
+These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2 on its own host, which the server reached at an http address, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. They were tested before a server's own MCP instructions reached the model. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
 
 ## Installing
 

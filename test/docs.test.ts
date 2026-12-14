@@ -111,14 +111,13 @@ test('docs: the Globus example loads, with its token file', () => {
 test('docs: the Grafana example loads', () => {
   const settings = loads('servers/grafana.md', '# Grafana');
   assert.equal(settings.servers.grafana?.command, '/opt/mcp-grafana/serve');
-  // Tested before servers' own instructions reached the model.
-  assert.equal(settings.servers.grafana?.instructions, false);
+  assert.notEqual(settings.servers.grafana?.instructions, false, 'the server’s own instructions reach the model');
 });
 
 test('docs: the Prometheus example loads', () => {
   const settings = loads('servers/prometheus.md', '# Prometheus');
   assert.deepEqual(settings.tools.reads, ['prometheus__execute_query', 'prometheus__execute_range_query']);
-  assert.equal(settings.servers.prometheus?.instructions, false);
+  assert.notEqual(settings.servers.prometheus?.instructions, false);
 });
 
 test('docs: the XDMoD example loads', () => {
