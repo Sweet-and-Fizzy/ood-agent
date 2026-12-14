@@ -8,6 +8,7 @@ servers:
     command: /opt/prometheus-mcp/serve
     display: Prometheus
     egress: false
+    instructions: false
     prompt: >-
       Prometheus holds node_exporter metrics for the cluster's nodes, one instance label per node,
       and per-job metrics from cgroup_exporter: cgroup_memory_rss_bytes, cgroup_memory_used_bytes,
@@ -22,7 +23,7 @@ tools:
 
 `prompt` tells the model what the site's Prometheus holds and has it find the user's own jobs with the job tools, which list only that user's jobs, before it asks Prometheus about one. Without a prompt, asked how busy the cluster was, the model searched Prometheus for Slurm metrics that were not there. A site with node metrics only says so instead, as "Prometheus holds node_exporter metrics for the cluster's nodes, one instance label per node, and no per-job metrics; for a job's memory or CPU use, use the job tools."
 
-These settings were tested with prometheus-mcp-server 1.6.2, with the patch below, against Prometheus 3.16.0, node_exporter 1.13.1 and cgroup_exporter 0.3.4 reading the cgroups of Slurm 22.05 jobs, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B.
+These settings were tested with prometheus-mcp-server 1.6.2, with the patch below, against Prometheus 3.16.0, node_exporter 1.13.1 and cgroup_exporter 0.3.4 reading the cgroups of Slurm 22.05 jobs, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. They were tested before a server's own MCP instructions reached the model, so the settings above set `instructions: false` to match.
 
 ## Installing
 

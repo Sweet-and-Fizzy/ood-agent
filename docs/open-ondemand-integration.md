@@ -56,6 +56,9 @@ Every place the apps touch Open OnDemand, and whether it's a published interface
 | `nginx_stage app_reset` | The panel loads on Dashboard pages before a user has opened the assistant, so `sys/ood-agent` is registered once per site ahead of time: touch its config file and run `app_reset`, as the `ondemand` package does for its own apps | Partly: `app_reset` is documented; pre-registering this way is what Open OnDemand's packages do, not documented for other apps |
 | `/etc/ood/config/apps/<app>/` | Each app's own root-owned `config.yml` | Yes |
 | `ondemand.d` `custom_javascript_files` | Loads a small loader from `/var/www/ood/public` that adds the assistant's panel to every Dashboard page | Yes, with a workaround (below) |
+| `/var/www/ood/public` for the client metadata document | A tool server that signs users in can have its client ID metadata document served from `/public`, which Open OnDemand serves without a sign-in in its default configuration | Yes |
+| The portal session cookie's `SameSite` | A provider sends the browser back to the assistant's sign-in callback from its own site, which carries the portal's session only when its cookie is not `SameSite=Strict` | Informal |
+| Passenger's `passenger_pool_idle_time` | While a tool server is connected, an open assistant or Dashboard page asks after it every minute, so the idle timeout does not stop the app and end the connection | Yes |
 | Browser storage on the portal origin | The panel keeps whether it's open and which conversation it shows in `localStorage` and `sessionStorage` | Informal |
 | Bootstrap theme | The panel reads `data-bs-theme` and the primary colour so it matches a site's custom theme | Informal |
 | Dashboard CSP | The panel works with `csp_enabled: true` (tested on 4.2.5) | Yes |
@@ -125,7 +128,7 @@ ood-api can also serve its tools to clients on users' own machines, such as Clau
 ## What it doesn't do
 
 - It doesn't launch interactive sessions or submit Project Manager launchers. It links to the Dashboard page where the user does that.
-- It doesn't give the model a shell, or reach anything beyond ood-api's tools and the tool servers a site adds.
+- It doesn't give the model a shell, or reach anything beyond ood-api's tools, the tool servers a site adds, and the sign-in providers in its settings.
 - It sends nothing to us, the ood-agent developers. Conversations stay in the user's home, and questions go to the site's model endpoint, and to any tool server the site adds at a url as the arguments of a call.
 - It doesn't yet translate its interface or prompts. Its strings are in one place, ready for Open OnDemand's locales.
 
