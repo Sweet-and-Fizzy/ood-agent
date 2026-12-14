@@ -109,7 +109,7 @@ The full walkthrough is in [docs/installation.md](docs/installation.md). In shor
 |---|---|
 | [Installation](docs/installation.md) | Install, turn on, check it works, troubleshoot, upgrade |
 | [Settings](docs/settings.md) | Every setting in `config.yml`, conversations and the site's policies |
-| [Models](docs/models.md) | Choosing and checking a model, sizing the injection check, measuring answers |
+| [Models](docs/models.md) | Choosing and checking a model, using several models by group, sizing the injection check, measuring answers |
 | [More tool servers](docs/tool-servers.md) | Adding any MCP server, Connect and sign-in, charts |
 | [XDMoD](docs/servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
 | [Globus](docs/servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |

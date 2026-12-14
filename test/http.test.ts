@@ -8,6 +8,7 @@ import { verifyEvents } from '@ag-ui/client';
 import { from, lastValueFrom, toArray } from 'rxjs';
 import { CUT_OFF, SHUTDOWN } from '../server/agent/run.js';
 import { CSP, createApp } from '../server/http/app.js';
+import { GroupsUnavailable } from '../server/models/groups.js';
 import { forProfile, type Settings } from '../server/settings.js';
 import { randomId } from '../server/store/files.js';
 import { fakeCheckCommand } from './helpers/fake-check-command.js';
@@ -754,4 +755,183 @@ test('an oauth sign-in by pasted code, and a disconnect while it is under way dr
     await h.close();
     await provider.close();
   }
+});
+
+test('config lists projects only when there is a choice', async () => {
+  const project = { base_url: 'https://{project}.ai.example.edu/v1', project_groups: 'PZS[0-9]+' };
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const configOf = async (groups: () => Promise<string[]>, entries: Record<string, Record<string, unknown>>, use: string[]) => {
+    const h = await harness({}, undefined, { catalog: { entries, access: { rules: [{ use }] }, fakes: ['pzs0001', 'pzs0694'], groups } });
+    if (h.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+    const app = createApp({
+      base: BASE,
+      publicDir: '/nonexistent',
+      state: {
+        enabled: true,
+        settings: h.settings,
+        store: h.store,
+        runner: h.runner,
+        connections: h.connections,
+        probe: h.startServer,
+        models: { pool: h.pool!, catalog: h.settings.source.catalog, groups },
+      },
+      username: 'alice',
+    });
+    const server = createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}/api/config`);
+      return (await response.json()) as { projects?: string[]; model?: string; models?: Record<string, string> };
+    } finally {
+      server.close();
+    }
+  };
+  const both = async () => ['PZS0694', 'PZS0001'];
+  assert.deepEqual((await configOf(both, { p: { ...plain, ...project }, a: plain }, ['p', 'a'])).projects, ['pzs0001', 'pzs0694']);
+  assert.equal((await configOf(async () => ['PZS0001'], { p: { ...plain, ...project }, a: plain }, ['p', 'a'])).projects, undefined, 'one project is no choice');
+  assert.equal((await configOf(both, { p: { ...plain, ...project }, a: plain }, ['a', 'p'])).projects, undefined, 'the project entry second');
+  const unreadable = async (): Promise<string[]> => {
+    throw new GroupsUnavailable('no id');
+  };
+  assert.equal((await configOf(unreadable, { p: { ...plain, ...project }, a: plain }, ['p', 'a'])).projects, undefined, 'groups unavailable');
+});
+
+test('config names the model a new conversation would get first', async () => {
+  const project = { base_url: 'https://{project}.ai.example.edu/v1', project_groups: 'PZS[0-9]+' };
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const configOf = async (groups: () => Promise<string[]>, entries: Record<string, Record<string, unknown>>, use: string[]) => {
+    const h = await harness({}, undefined, { catalog: { entries, access: { rules: [{ use }] }, fakes: ['pzs0001'], groups } });
+    if (h.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+    const app = createApp({
+      base: BASE,
+      publicDir: '/nonexistent',
+      state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer, models: { pool: h.pool!, catalog: h.settings.source.catalog, groups } },
+      username: 'alice',
+    });
+    const server = createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}/api/config`);
+      return { body: (await response.json()) as { model?: string; models?: Record<string, string> } };
+    } finally {
+      server.close();
+    }
+  };
+  const one = async () => ['PZS0001'];
+  const first = await configOf(one, { a: { ...plain, display: 'Alpha' }, b: plain }, ['a', 'b']);
+  assert.equal(first.body.model, 'Alpha', 'the first entry, by its display name');
+  assert.deepEqual(first.body.models, { a: 'Alpha', b: 'b' }, 'the id stands in for a missing display, for the entries the user may use');
+  assert.equal((await configOf(one, { p: { ...plain, ...project }, a: plain }, ['p', 'a'])).body.model, 'p', 'a {project} entry with one project');
+  assert.equal((await configOf(async () => [], { p: { ...plain, ...project }, a: plain }, ['p', 'a'])).body.model, 'a', 'no project, so the next entry');
+  const unreadable = async (): Promise<string[]> => {
+    throw new GroupsUnavailable('no id');
+  };
+  const none = await configOf(unreadable, { a: plain }, ['a']);
+  assert.equal(none.body.model, undefined, 'groups unavailable');
+  assert.equal(none.body.models, undefined, 'no names are given when the access is not known');
+});
+
+test('config writes an unexpected error reading projects to stderr and omits projects', async () => {
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const project = { base_url: 'https://{project}.ai.example.edu/v1', project_groups: 'PZS[0-9]+' };
+  const failing = async (): Promise<string[]> => {
+    throw new Error('boom');
+  };
+  const h = await harness({}, undefined, { catalog: { entries: { p: { ...plain, ...project }, a: plain }, access: { rules: [{ use: ['p', 'a'] }] }, fakes: ['pzs0001'], groups: failing } });
+  if (h.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+  const app = createApp({
+    base: BASE,
+    publicDir: '/nonexistent',
+    state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer, models: { pool: h.pool!, catalog: h.settings.source.catalog, groups: failing } },
+    username: 'alice',
+  });
+  const server = createServer(app);
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const logged: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string) => (logged.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}/api/config`);
+    assert.equal(((await response.json()) as { projects?: string[] }).projects, undefined);
+  } finally {
+    process.stderr.write = write;
+    server.close();
+  }
+  assert.ok(logged.join('').includes('ood-agent: projects: boom\n'), logged.join(''));
+});
+
+test('the rating log names the entry, host and project that wrote the answer', async () => {
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const logOf = async (h: Harness, change: (answer: { model?: unknown }) => void): Promise<string> => {
+    const { url, origin, server } = await serve(h);
+    const lines: string[] = [];
+    const write = process.stderr.write.bind(process.stderr);
+    try {
+      const id = h.conversation();
+      h.model.push({ text: 'An answer.' });
+      await h.say('a question');
+      let answer = '';
+      await h.store.change(id, (c) => {
+        const last = c.messages.filter((m) => m.role === 'assistant').at(-1)!;
+        change(last as { model?: unknown });
+        answer = last.id;
+      });
+      process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+      const rated = await fetch(`${url}/api/threads/${id}/messages/${answer}/rating`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify({ rating: 'helpful' }) });
+      assert.equal(rated.status, 200);
+    } finally {
+      process.stderr.write = write;
+      server.close();
+      await h.close();
+    }
+    return lines.filter((l) => l.includes('rating helpful')).join('');
+  };
+  const catalog = () => harness({}, undefined, { catalog: { entries: { a: plain, b: plain }, access: { rules: [{ use: ['a', 'b'] }] }, groups: async () => [] } });
+
+  assert.match(await logOf(await catalog(), (a) => (a.model = { entry: 'a', host: 'llm.example.edu', project: 'pzs0694' })), / model=a host=llm\.example\.edu project=pzs0694( |\n)/);
+  assert.match(await logOf(await catalog(), (a) => (a.model = { entry: 'a', host: 'llm.example.edu' })), / model=a host=llm\.example\.edu\n/);
+  assert.match(await logOf(await catalog(), (a) => delete a.model), / model=unknown\n/, 'an answer with no recorded model');
+  const forged = await logOf(await catalog(), (a) => (a.model = { entry: 'a', host: 'x\nood-agent: rating helpful conversation=forged', project: 'p z\nfake' }));
+  assert.match(forged, / model=a host=unknown\n$/, 'a host with a newline is not written');
+  assert.equal(forged.split('\n').length, 2, 'one line, nothing forged');
+  assert.match(await logOf(await catalog(), (a) => (a.model = { entry: 'not-an-entry\nx', host: 'llm.example.edu' })), / model=unknown host=llm\.example\.edu\n$/, 'an entry the catalog does not have');
+  assert.match(await logOf(await harness(), () => {}), / model=[^ ]+\n/, 'a single model is named as before');
+  assert.doesNotMatch(await logOf(await harness(), () => {}), /unknown|host=/);
+});
+
+test('the page is told only of the models the user may use, and of those that answered a conversation', async () => {
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const entries = { a: { ...plain, display: 'Alpha' }, s: { ...plain, class: 'restricted', display: 'Secure model' } };
+  const access = { restricted: [{ groups: ['hipaa-*'], use: ['s'] }], rules: [{ use: ['a'] }] };
+  const run = async (groups: string[]) => {
+    const h = await harness({}, undefined, { catalog: { entries, access, groups: async () => groups } });
+    if (h.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+    const app = createApp({
+      base: BASE,
+      publicDir: '/nonexistent',
+      state: { enabled: true, settings: h.settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer, models: { pool: h.pool!, catalog: h.settings.source.catalog, groups: async () => groups } },
+      username: 'alice',
+    });
+    const server = createServer(app);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const root = `http://127.0.0.1:${(server.address() as AddressInfo).port}${BASE}`;
+    try {
+      const config = (await (await fetch(`${root}/api/config`)).json()) as { models?: Record<string, string> };
+      const id = h.store.create().id;
+      await h.store.change(id, (c) => {
+        const at = new Date().toISOString();
+        c.messages.push({ id: 'u1', role: 'user', content: 'q', createdAt: at }, { id: 'm1', role: 'assistant', content: 'a', createdAt: at, model: { entry: 's', host: 'x.example.edu', moved_from: 'gone', moved_why: 'access' } as never });
+      });
+      const thread = (await (await fetch(`${root}/api/threads/${id}`)).json()) as { models?: Record<string, string> };
+      return { config, thread };
+    } finally {
+      server.close();
+      await h.close();
+    }
+  };
+  const general = await run(['staff']);
+  assert.deepEqual(general.config.models, { a: 'Alpha' }, 'a general user is not told of the restricted entry');
+  assert.deepEqual(general.thread.models, { s: 'Secure model', gone: 'gone' }, 'the conversation names its answerer, and the id for an entry the catalog lost');
+  const restricted = await run(['hipaa-x']);
+  assert.deepEqual(restricted.config.models, { s: 'Secure model' });
 });

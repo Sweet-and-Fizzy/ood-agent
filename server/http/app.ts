@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import type { BaseEvent } from '@ag-ui/core';
 import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
-import { Refusal, readRunInput, regenerateRefusal, type Runner, type StartServer } from '../agent/run.js';
+import { Refusal, accessFor, readRunInput, regenerateRefusal, type Runner, type RunnerModels, type StartServer } from '../agent/run.js';
+import { GroupsUnavailable } from '../models/groups.js';
 import { checkToken, connectedFor, type Connections, type Credential } from '../connect.js';
 import { SignIns, SignInError, exchange, giveBack, revoke, type Attempt } from '../oauth.js';
 import { PROFILE_NAME, type OAuth, type Settings, type ToolServer } from '../settings.js';
@@ -46,6 +47,8 @@ export type AppState =
       runner: Runner;
       connections: Connections;
       probe: StartServer;
+      /** With a catalog of models: what the page's project choice is read from. */
+      models?: RunnerModels;
       /**
        * The settings and runner for an Open OnDemand profile. A name the
        * settings do not define, or none, gives the top-level ones.
@@ -249,6 +252,29 @@ const ASSET_TYPES: Record<string, string> = {
   'app.css': 'text/css; charset=utf-8',
 };
 
+const LOG_HOST = /^[A-Za-z0-9.-]{1,253}$/;
+const LOG_PROJECT = /^[a-z0-9-]{1,63}$/;
+
+/** Entry, host and project for the rating log. They come from a file the user can write, so only values that pass their own checks are written. */
+function loggedModel(answered: { entry: string; host: string; project?: string }, entries: Record<string, unknown>): string {
+  const entry = typeof answered.entry === 'string' && Object.hasOwn(entries, answered.entry) ? answered.entry : 'unknown';
+  const host = typeof answered.host === 'string' && LOG_HOST.test(answered.host) ? answered.host : 'unknown';
+  const project = typeof answered.project === 'string' && LOG_PROJECT.test(answered.project) ? ` project=${answered.project}` : '';
+  return `${entry} host=${host}${project}`;
+}
+
+/** The names to show for the models that answered a conversation, which the user may no longer be able to use; the id for one the catalog no longer has. */
+function modelNamesIn(c: Conversation, entries: Record<string, { display?: string }>): Record<string, string> {
+  const names: Record<string, string> = {};
+  for (const message of c.messages) {
+    if (message.role !== 'assistant' || !message.model) continue;
+    for (const id of [message.model.entry, message.model.moved_from]) {
+      if (typeof id === 'string' && !Object.hasOwn(names, id)) names[id] = Object.hasOwn(entries, id) ? (entries[id]!.display ?? id) : id;
+    }
+  }
+  return names;
+}
+
 export function createApp(options: AppOptions): RequestListener & {
   activeRuns: Map<string, { runId: string; stop: AbortController }>;
   stopTurns(reason: string, waitMs: number): Promise<string[]>;
@@ -278,6 +304,22 @@ export function createApp(options: AppOptions): RequestListener & {
     return result;
   };
 
+  /** For a site with several models: what the page shows of them, and the projects a new conversation may choose from. Undefined parts when the groups cannot be read. */
+  const modelInfo = async (models: RunnerModels | undefined, checking: boolean): Promise<{ projects?: string[]; model?: string; models?: Record<string, string> }> => {
+    if (!models) return {};
+    try {
+      const found = { ...(await accessFor(models)), checking };
+      // Only the entries this user may use, so the page never names one they may not.
+      const names = found.access.ok ? Object.fromEntries(found.access.entries.flatMap((id) => (Object.hasOwn(models.catalog.entries, id) ? [[id, models.catalog.entries[id]!.display ?? id]] : []))) : {};
+      const first = models.pool.firstEntry(found);
+      const projects = models.pool.projectChoices(found);
+      return { models: names, ...(first !== undefined ? { model: names[first]! } : {}), ...(projects ? { projects } : {}) };
+    } catch (error) {
+      if (!(error instanceof GroupsUnavailable)) process.stderr.write(`ood-agent: projects: ${error instanceof Error ? error.message : String(error)}\n`);
+      return {};
+    }
+  };
+
   const config = async (req: IncomingMessage): Promise<unknown> => {
     const state = options.state;
     if (!state.enabled) {
@@ -287,6 +329,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const ui = settings.ui;
     const connecting = connectServers(settings);
     const legacy = legacyServer(state.settings, settings);
+    const { projects, model, models: modelNames } = await modelInfo(state.models, settings.approvals.injection_check !== 'off');
     return {
       enabled: true,
       name: ui.name,
@@ -297,6 +340,9 @@ export function createApp(options: AppOptions): RequestListener & {
       ...(ui.support_url ? { supportUrl: ui.support_url } : {}),
       ...(ui.privacy_url ? { privacyUrl: ui.privacy_url } : {}),
       toolsAvailable: await toolsAvailable(),
+      ...(projects ? { projects } : {}),
+      ...(modelNames ? { models: modelNames } : {}),
+      ...(model !== undefined ? { model } : {}),
       connects: connecting.map(([name, server]) => ({
         name,
         display: server.display,
@@ -338,6 +384,9 @@ export function createApp(options: AppOptions): RequestListener & {
       // Whether the last answer can be tried again, so the page shows the button only then.
       retry: !activeRuns.has(id) && regenerateRefusal(c) === undefined,
       ratings: ratingsOf(c),
+      // The project a catalog conversation is pinned to, so the page can say which.
+      ...(c.model?.project !== undefined ? { project: c.model.project } : {}),
+      ...(state.models ? { models: modelNamesIn(c, state.models.catalog.entries) } : {}),
     };
   };
 
@@ -685,7 +734,15 @@ export function createApp(options: AppOptions): RequestListener & {
       // For the site: the per-user server log is where an admin can count
       // ratings. No text from the conversation is ever written here.
       const rated = profiled(state, req);
-      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${state.settings.model.name}${rated.profile ? ` profile=${rated.profile}` : ''}\n`);
+      const wrote = state.store.read(id).messages.find((m) => m.id === messageId);
+      const answered = wrote?.role === 'assistant' ? wrote.model : undefined;
+      const which =
+        rated.settings.source.kind === 'single'
+          ? rated.settings.source.model.name
+          : answered
+            ? loggedModel(answered, rated.settings.source.catalog.entries)
+            : 'unknown';
+      process.stderr.write(`ood-agent: rating ${rating} conversation=${id} message=${messageId} model=${which}${rated.profile ? ` profile=${rated.profile}` : ''}\n`);
       return send(res, 200, { message_id: messageId, rating });
     }
     if (parts[2] === 'ratings' && parts.length === 3 && method === 'GET') {

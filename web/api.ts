@@ -75,6 +75,12 @@ export interface Config {
   privacyUrl?: string;
   /** The accounts the user can connect, such as XDMoD, one per tool server. */
   connects?: Connectable[];
+  /** The projects a new conversation may choose from; only when there is a choice. */
+  projects?: string[];
+  /** With several models: each entry's id and the name to show. Absent for a single model, which shows no label. */
+  models?: Record<string, string>;
+  /** The name of the model a new conversation would get first. */
+  model?: string;
 }
 
 export interface Connectable {
@@ -146,7 +152,7 @@ export interface ReadWarning {
 
 export type Message =
   | { id: string; role: 'user'; content: string }
-  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[]; readWarning?: ReadWarning } }
+  | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[]; readWarning?: ReadWarning; refusal?: string; model?: { entry: string; moved_from?: string; moved_why?: 'unavailable' | 'access' } } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
 export interface Interrupt {
@@ -210,6 +216,10 @@ export interface Thread {
   retry?: boolean;
   /** The user's ratings, by message id. */
   ratings?: Record<string, Rating>;
+  /** The project the conversation is pinned to, with a catalog of models. */
+  project?: string;
+  /** With a catalog: the display names of the models that answered, by entry id, even ones the user can no longer use. */
+  models?: Record<string, string>;
 }
 
 /** As in the ACCESS agent's rating contract. */
@@ -236,6 +246,9 @@ export interface AgEvent {
   metadata?: { label?: string };
   messages?: Message[];
   message?: string;
+  /** A custom event's name and value: `answer_model` carries `{ messageId, model }` for an answer that moved. */
+  name?: string;
+  value?: { messageId?: string; model?: { entry: string; moved_from?: string; moved_why?: 'unavailable' | 'access' } };
   outcome?: { type: 'success' | 'cancelled' | 'interrupt'; interrupts?: Interrupt[] };
   /** `cutShort` when the turn's answer stopped at the model's length limit. */
   result?: { answers?: { interruptId: string; state: string; outcome?: string }[]; cutShort?: boolean };
@@ -372,7 +385,7 @@ export const api = {
   async run(
     threadId: string,
     runId: string,
-    input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean },
+    input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean; project?: string },
     signal: AbortSignal,
     onEvent: (event: AgEvent) => void,
   ): Promise<void> {
@@ -383,7 +396,7 @@ export const api = {
       tools: [],
       context: timeZoneContext(),
       ...(input.resume ? { resume: input.resume } : {}),
-      ...(input.regenerate ? { forwardedProps: { regenerate: true } } : {}),
+      ...(input.regenerate || input.project ? { forwardedProps: { ...(input.regenerate ? { regenerate: true } : {}), ...(input.project ? { project: input.project } : {}) } } : {}),
     };
     const response = await fetch(at(`api/threads/${threadId}/runs`), {
       method: 'POST',

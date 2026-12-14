@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import { listedAsWrite } from './tools/classify.js';
+import { parseCatalog, type ModelCatalog } from './models/catalog.js';
 
 export const DEFAULT_SETTINGS_PATH = '/etc/ood/config/apps/ood-agent/config.yml';
 export const DEFAULT_HELPER = '/var/www/ood/apps/sys/ood-api/bin/mcp-stdio';
@@ -121,8 +122,19 @@ export interface ToolServer {
   egress?: boolean;
 }
 
+/** The one model of a settings file with a model: block. */
+export interface SingleModel {
+  base_url: string;
+  name: string;
+  api_key_file?: string;
+  local_http?: boolean;
+}
+
+/** Where the chat model comes from: the model: block, or the models: catalog with model_access:. */
+export type ModelSource = { kind: 'single'; model: SingleModel } | { kind: 'catalog'; catalog: ModelCatalog };
+
 export interface Settings {
-  model: { base_url: string; name: string; api_key_file?: string; local_http?: boolean };
+  source: ModelSource;
   ood_api: { command: string };
   /**
    * writes: tools that always need approval. off: tools never offered. An
@@ -205,6 +217,8 @@ const KNOWN: Record<string, readonly string[] | null> = {
   enabled: null,
   strict: null,
   model: ['base_url', 'name', 'api_key_file', 'local_http'],
+  models: null,
+  model_access: null,
   ood_api: ['command'],
   tools: ['writes', 'off', 'reads'],
   servers: null,
@@ -222,7 +236,7 @@ const CSS_COLOUR = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,30}|(rgb|hsl)a?\([0-9.,%\s/]+
 
 class Invalid extends Error {}
 
-function fail(message: string): never {
+export function fail(message: string): never {
   throw new Invalid(message);
 }
 
@@ -230,7 +244,7 @@ function fail(message: string): never {
 // setting that matters, such as a tools.writes entry, a server's egress, a
 // limit, the model key or the site prompt, so it turns the app off rather
 // than being ignored. ui, context and ood_api stay lenient.
-const GUARDED = new Set(['tools', 'approvals', 'servers', 'limits', 'model', 'prompt', 'storage']);
+const GUARDED = new Set(['tools', 'approvals', 'servers', 'limits', 'model', 'models', 'model_access', 'prompt', 'storage']);
 
 // How this interpretation treats unknown keys, and what it has ignored.
 let reading = { strict: false, warnings: [] as string[], development: false };
@@ -241,7 +255,7 @@ function unknown(where: string, guarded: boolean): void {
   reading.warnings.push(`ignored unknown setting ${where}`);
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -256,13 +270,13 @@ function section(raw: Record<string, unknown>, name: string): Record<string, unk
   return value;
 }
 
-function text(value: unknown, name: string, fallback?: string): string {
+export function text(value: unknown, name: string, fallback?: string): string {
   if (value === undefined && fallback !== undefined) return fallback;
   if (typeof value !== 'string' || value.trim() === '') fail(`${name} must be a non-empty string`);
   return value;
 }
 
-function positive(value: unknown, name: string, fallback: number): number {
+export function positive(value: unknown, name: string, fallback: number): number {
   if (value === undefined) return fallback;
   if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
     fail(`${name} must be a positive whole number`);
@@ -270,7 +284,7 @@ function positive(value: unknown, name: string, fallback: number): number {
   return value;
 }
 
-function flag(value: unknown, name: string, fallback: boolean): boolean {
+export function flag(value: unknown, name: string, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   if (typeof value !== 'boolean') fail(`${name} must be true or false`);
   return value;
@@ -290,7 +304,7 @@ function strings(value: unknown, name: string): string[] {
   return value;
 }
 
-function contextSettings(raw: Record<string, unknown>): ContextSettings {
+export function contextSettings(raw: Record<string, unknown>): ContextSettings {
   const window = positive(raw.window_tokens, 'context.window_tokens', DEFAULT_CONTEXT.window_tokens);
   // The thresholds keep the defaults' proportions of the window unless set.
   const scaled = (key: 'clear_after_tokens' | 'step_tokens'): number =>
@@ -578,7 +592,7 @@ function hostName(value: unknown): string | undefined {
   return value;
 }
 
-function url(value: unknown, name: string, anyPort: boolean, flagName = 'model.local_http', exact = false): string {
+export function url(value: unknown, name: string, anyPort: boolean, flagName = 'model.local_http', exact = false): string {
   const raw = text(value, name);
   let parsed: URL;
   try {
@@ -605,7 +619,7 @@ function url(value: unknown, name: string, anyPort: boolean, flagName = 'model.l
 /** Where key files live: ood-api's file tools refuse everything under it. */
 const KEY_DIR = '~/.config/ondemand/';
 
-function keyFile(value: unknown, name: string): string {
+export function keyFile(value: unknown, name: string): string {
   const path = text(value, name);
   if (!path.startsWith(KEY_DIR) || path.split('/').includes('..')) fail(`${name} must be a path under ${KEY_DIR}`);
   return path;
@@ -760,7 +774,11 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
       return { ok: false, reason: raw.enabled === undefined ? 'enabled is not set' : 'enabled is not true' };
     }
 
-    const model = section(raw, 'model');
+    // A site has one model, or a catalog of them with who may use which.
+    const catalogued = raw.models !== undefined;
+    if (catalogued && raw.model !== undefined) fail('use either model or models, not both');
+    if (!catalogued && raw.model_access !== undefined) fail('model_access is only for models');
+    const model = catalogued ? {} : section(raw, 'model');
     const oodApi = section(raw, 'ood_api');
     const tools = section(raw, 'tools');
     const limits = section(raw, 'limits');
@@ -771,21 +789,36 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
     const storage = section(raw, 'storage');
     const host = hostName(storage.host_name);
     const localHttp = flag(model.local_http, 'model.local_http', false);
+    if (catalogued) {
+      // Each entry has its own check and its own sizes, so one value here could not fit them all.
+      for (const key of ['injection_model', 'injection_base_url', 'injection_api_key_file']) {
+        if (approvals[key] !== undefined) fail(`approvals.${key} cannot be set with models; set check on each model`);
+      }
+      for (const key of ['window_tokens', 'reply_tokens', 'clear_after_tokens', 'step_tokens']) {
+        if (context[key] !== undefined) fail(`context.${key} cannot be set with models; it follows from each model's window_tokens`);
+      }
+    }
+    const contexts = contextSettings(context);
 
     const settings: Settings = {
-      model: {
-        base_url: url(model.base_url, 'model.base_url', localHttp || development),
-        name: text(model.name, 'model.name'),
-        ...(model.api_key_file === undefined ? {} : { api_key_file: keyFile(model.api_key_file, 'model.api_key_file') }),
-        ...(localHttp ? { local_http: true } : {}),
-      },
+      source: catalogued
+        ? { kind: 'catalog', catalog: parseCatalog(raw.models, raw.model_access, { keep_results: contexts.keep_results, bytes_per_token: contexts.bytes_per_token }, development) }
+        : {
+            kind: 'single',
+            model: {
+              base_url: url(model.base_url, 'model.base_url', localHttp || development),
+              name: text(model.name, 'model.name'),
+              ...(model.api_key_file === undefined ? {} : { api_key_file: keyFile(model.api_key_file, 'model.api_key_file') }),
+              ...(localHttp ? { local_http: true } : {}),
+            },
+          },
       ood_api: { command: text(oodApi.command, 'ood_api.command', DEFAULT_HELPER) },
       tools: { writes: strings(tools.writes, 'tools.writes'), off: strings(tools.off, 'tools.off'), reads: strings(tools.reads, 'tools.reads') },
       servers: servers(raw.servers),
       limits: Object.fromEntries(
         Object.entries(DEFAULT_LIMITS).map(([key, fallback]) => [key, positive(limits[key], `limits.${key}`, fallback)]),
       ) as unknown as Limits,
-      context: contextSettings(context),
+      context: contexts,
       approvals: {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
         injection_check: injectionMode(approvals.injection_check),
@@ -807,7 +840,7 @@ export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV 
       storage: host === undefined ? {} : { host_name: host },
       profiles: {},
     };
-    if (localHttp && ![settings.model.base_url, settings.approvals.injection_base_url].some((address) => address !== undefined && /^http:/i.test(address))) {
+    if (settings.source.kind === 'single' && localHttp && ![settings.source.model.base_url, settings.approvals.injection_base_url].some((address) => address !== undefined && /^http:/i.test(address))) {
       fail('model.local_http is only for an http address on this host in model.base_url or approvals.injection_base_url');
     }
     if (settings.approvals.injection_base_url !== undefined && settings.approvals.injection_model === undefined) {
@@ -922,7 +955,13 @@ export function expandHome(path: string, home = homedir()): string {
  * configured.
  */
 export function readModelKey(settings: Settings, home = homedir()): string | undefined {
-  return readKeyFile(settings.model.api_key_file, home);
+  return readKeyFile(singleModel(settings).api_key_file, home);
+}
+
+/** The model: block's model, for what works with one model only, such as the eval tools. */
+export function singleModel(settings: Settings): SingleModel {
+  if (settings.source.kind !== 'single') throw new Error('the eval tools need a single model: block');
+  return settings.source.model;
 }
 
 /** The key for the check's own endpoint, under the same rules. */
@@ -935,7 +974,7 @@ function within(path: string, dir: string): boolean {
   return inside !== '' && !inside.startsWith('..') && !isAbsolute(inside);
 }
 
-function readKeyFile(configured: string | undefined, home: string): string | undefined {
+export function readKeyFile(configured: string | undefined, home: string): string | undefined {
   if (configured === undefined) return undefined;
   const base = join(home, '.config', 'ondemand');
   const path = resolve(expandHome(configured, home));

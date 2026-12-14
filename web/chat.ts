@@ -14,7 +14,7 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import { isMac, loadChart, type AgentThread } from './thread.js';
 import { plainText, setToolResults } from './markdown.js';
-import { argText, chartFrom, chartLabels, itemsFrom, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
+import { argText, chartFrom, chartLabels, itemsFrom, movedLine, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
 // OOD serves every app under /pun/; the Dashboard is the system app beside this one.
@@ -122,6 +122,7 @@ export class AgentChat extends LitElement {
     answering: { state: true },
     ratings: { state: true },
     canRetry: { state: true },
+    project: { state: true },
     loading: { state: true },
     busy: { state: true },
     streamingId: { state: true },
@@ -159,6 +160,8 @@ export class AgentChat extends LitElement {
   declare calls: CallView[];
   declare ratings: Record<string, Rating>;
   declare canRetry: boolean;
+  /** The project the open conversation is pinned to, with a catalog of models. */
+  declare project: string;
   declare loading: boolean;
   declare busy: boolean;
   declare streamingId: string | null;
@@ -216,6 +219,7 @@ export class AgentChat extends LitElement {
     this.calls = [];
     this.ratings = {};
     this.canRetry = false;
+    this.project = '';
     this.loading = false;
     this.busy = false;
     this.streamingId = null;
@@ -481,11 +485,49 @@ export class AgentChat extends LitElement {
     this.approvals = view.approvals;
     this.ratings = view.ratings ?? {};
     this.canRetry = view.retry === true;
+    this.project = view.project ?? '';
+    this.threadModels = view.models ?? {};
+    // The picker comes from the config read at page load, which had no projects if the groups could not be read then.
+    if (this.waitingForProject() && !this.config?.projects?.length) void this.refreshProjects();
     const ids = new Set(view.approvals.map((a) => a.id));
     this.decisions = new Map([...this.decisions].filter(([id]) => ids.has(id)));
     this.answering = view.answering;
     this.answeringRun = view.runId ?? null;
     this.schedulePoll();
+  }
+
+  /** Reads the projects again, for a refusal that asks for one when the page loaded without any. */
+  private async refreshProjects(): Promise<void> {
+    try {
+      const fresh = await api.config();
+      if (this.config && fresh.projects?.length) this.config = { ...this.config, projects: fresh.projects };
+    } catch {
+      // The refusal stays as it is; the next one tries again.
+    }
+  }
+
+  private modelRefresh = 0;
+  /** Names of the models that answered the open conversation, which may include ones the user can no longer use. */
+  private threadModels: Record<string, string> = {};
+
+  /** Entry ids to names: this user's models, and those that answered this conversation. */
+  private namesOfModels(): Record<string, string> {
+    return { ...this.threadModels, ...this.config?.models };
+  }
+
+  /** Reads which model, and which projects, a new conversation would get now; an entry may have gone down since the page loaded. */
+  private async refreshModel(): Promise<void> {
+    if (!this.config?.models) return;
+    // Only the latest request's answer is used, however they arrive.
+    const mine = ++this.modelRefresh;
+    try {
+      const fresh = await api.config();
+      if (!this.config || mine !== this.modelRefresh) return;
+      const { projects, model, models } = fresh;
+      this.config = { ...this.config, ...(projects ? { projects } : { projects: undefined }), ...(model !== undefined ? { model } : { model: undefined }), ...(models ? { models } : {}) };
+    } catch {
+      // The label stays as it was.
+    }
   }
 
   private stopPolling(): void {
@@ -526,6 +568,8 @@ export class AgentChat extends LitElement {
     this.ratings = {};
     this.thank(null);
     this.canRetry = false;
+    this.project = '';
+    this.threadModels = {};
     this.approvals = [];
     this.decisions = new Map();
     this.calls = [];
@@ -537,6 +581,7 @@ export class AgentChat extends LitElement {
 
   private newConversation(): void {
     this.reset(null);
+    void this.refreshModel();
     this.listOpen = false;
     void this.focusComposer();
   }
@@ -547,6 +592,7 @@ export class AgentChat extends LitElement {
     this.loading = true;
     await this.reload();
     this.loading = false;
+    if (this.items.length === 0) void this.refreshModel();
     // On a narrow page the list gives way to the thread. On a wide one focus
     // stays in the list, so moving through it is not interrupted.
     this.listOpen = false;
@@ -989,7 +1035,7 @@ export class AgentChat extends LitElement {
 
   // -- runs ---------------------------------------------------------------
 
-  private async send(text: string): Promise<void> {
+  private async send(text: string, project?: string): Promise<void> {
     if (this.run !== null) return;
     this.error = '';
     this.notice = '';
@@ -1012,7 +1058,7 @@ export class AgentChat extends LitElement {
     this.items = [...this.items, { kind: 'user', id: message.id, text }];
     this.approvals = [];
     this.decisions = new Map();
-    const accepted = await this.stream({ message, resume });
+    const accepted = await this.stream({ message, resume, ...(project ? { project } : {}) });
     if (!accepted) {
       this.thread?.withdrawQuestion();
       this.items = this.items.filter((item) => item.id !== message.id);
@@ -1048,7 +1094,7 @@ export class AgentChat extends LitElement {
   }
 
   /** Runs one event stream into the thread. Resolves to whether the server accepted it. */
-  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean }): Promise<boolean> {
+  private async stream(input: { message?: { id: string; content: string }; resume?: Answer[]; regenerate?: boolean; project?: string }): Promise<boolean> {
     const threadId = this.currentId;
     if (threadId === null) return false;
     this.stopPolling();
@@ -1167,6 +1213,17 @@ export class AgentChat extends LitElement {
           tool.chart = chart;
           this.touch();
           this.chartArrived(tool.id);
+        }
+        break;
+      }
+      case 'CUSTOM': {
+        const model = event.name === 'answer_model' ? event.value?.model : undefined;
+        if (event.value?.messageId && model?.moved_from) {
+          const item = this.assistantItem(event.value.messageId);
+          const moved = movedLine(this.items, this.items.indexOf(item), { entry: model.entry, from: model.moved_from, why: model.moved_why ?? 'unavailable' });
+          item.entry = model.entry;
+          if (moved) item.moved = moved;
+          this.touch();
         }
         break;
       }
@@ -1292,7 +1349,7 @@ export class AgentChat extends LitElement {
   }
 
   /** Answers the last question again, in place of its answer. */
-  private async retry(): Promise<void> {
+  private async retry(project?: string): Promise<void> {
     if (this.run !== null || !this.canRetry) return;
     this.error = '';
     this.notice = '';
@@ -1304,7 +1361,7 @@ export class AgentChat extends LitElement {
     this.canRetry = false;
     // The button goes with the answer, so focus goes to the message box.
     void this.focusComposer();
-    const accepted = await this.stream({ regenerate: true });
+    const accepted = await this.stream({ regenerate: true, ...(project ? { project } : {}) });
     if (!accepted) {
       this.thread?.withdrawQuestion();
       this.items = before;
@@ -1515,6 +1572,29 @@ export class AgentChat extends LitElement {
     else this.find<HTMLElement>('.list-toggle')?.focus();
   }
 
+  /** The projects to pick from: offered for a conversation with no question yet, and while the last turn waits for one. */
+  private projectChoices(): string[] {
+    const projects = this.config?.projects ?? [];
+    return !this.loading && this.project === '' && (this.items.length === 0 || this.waitingForProject()) ? projects : [];
+  }
+
+  /** With several models: the model of the latest answer that recorded one, else the one a new conversation would get. */
+  private modelName(): string {
+    if (!this.config?.models) return '';
+    const names = this.namesOfModels();
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const item = this.items[i]!;
+      if (item.kind === 'assistant' && item.entry !== undefined) return names[item.entry] ?? item.entry;
+    }
+    // A conversation with no answer yet is shown the model it would get; one with answers but no recorded model (a refusal, or from before the catalog) shows none.
+    return this.items.some((item) => item.kind === 'assistant') ? '' : (this.config?.model ?? '');
+  }
+
+  private waitingForProject(): boolean {
+    const last = this.items.at(-1);
+    return last?.kind === 'assistant' && last.refusal === 'choose_project';
+  }
+
   /** The conversation's questions, oldest first, kept as one array while the items are the same. */
   private questions(): string[] {
     if (this.questionsOf !== this.items) {
@@ -1617,7 +1697,7 @@ export class AgentChat extends LitElement {
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
-              .ratings=${this.ratings} .canRetry=${this.canRetry} .scheme=${this.scheme} .widget=${widget}
+              .ratings=${this.ratings} .canRetry=${this.canRetry} .modelNames=${this.namesOfModels()} .scheme=${this.scheme} .widget=${widget}
               @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}
@@ -1631,7 +1711,9 @@ export class AgentChat extends LitElement {
                 .history=${this.questions()} .questionNav=${this.questions().length >= 2 && this.threadScrolls}
                 @oa-question=${(event: CustomEvent<{ step: -1 | 1 }>) => this.thread?.goToQuestion(event.detail.step)}
                 @oa-announce=${(event: CustomEvent<{ text: string }>) => this.announce(event.detail.text)}
-                @oa-send=${(event: CustomEvent<{ text: string }>) => this.send(event.detail.text)} @oa-stop=${this.stop}></ood-agent-composer>` : html`
+                @oa-send=${(event: CustomEvent<{ text: string; project?: string }>) => this.send(event.detail.text, event.detail.project)} @oa-stop=${this.stop}
+                .projects=${this.projectChoices()} .project=${this.project} .retryProject=${this.waitingForProject()} .modelName=${this.modelName()}
+                @oa-retry=${(event: CustomEvent<{ project?: string }>) => this.retry(event.detail.project)}></ood-agent-composer>` : html`
               <p class="off" role="status">${this.config?.notice ?? ''}</p>`}`;
     // The Dashboard page has its own main landmark; the widget's panel is a labelled dialog.
     return html`

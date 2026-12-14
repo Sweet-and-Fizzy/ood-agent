@@ -120,6 +120,7 @@ export class AgentThread extends LitElement {
     paneKey: { attribute: false },
     ratings: { attribute: false },
     canRetry: { attribute: false },
+    modelNames: { attribute: false },
     scheme: { attribute: false },
     widget: { attribute: false },
     atEnd: { state: true },
@@ -134,7 +135,7 @@ export class AgentThread extends LitElement {
       if (item.kind === 'user') {
         if (last) ids.add(last);
         last = undefined;
-      } else if (item.text.trim() !== '') last = item.id;
+      } else if (item.text.trim() !== '' && !item.refusal) last = item.id;
     }
     if (last && this.streamingId !== last) ids.add(last);
     return ids;
@@ -159,6 +160,8 @@ export class AgentThread extends LitElement {
   declare ratings: Record<string, Rating>;
   /** The last answer can be tried again. */
   declare canRetry: boolean;
+  /** Entry ids to the names shown to users, when the site has several models. */
+  declare modelNames: Record<string, string>;
   /** The colour scheme the page is in, for charts' series colours. */
   declare scheme: 'light' | 'dark';
   /** Shown as a widget on another page, whose own CSP may not allow drawing a chart's PNG. */
@@ -211,6 +214,7 @@ export class AgentThread extends LitElement {
     this.paneKey = null;
     this.ratings = {};
     this.canRetry = false;
+    this.modelNames = {};
     this.scheme = 'light';
     this.widget = false;
     this.atEnd = true;
@@ -644,6 +648,7 @@ export class AgentThread extends LitElement {
         ${item.tools.map((tool) => this.tool(tool))}
         ${this.charts.has(item.id) ? this.chart(this.charts.get(item.id) as TurnChart, item.id) : nothing}
         ${item.incomplete ? html`<p class="stopped">${icon('stop')}${t(item.incomplete === 'stopped' ? 'stopped' : item.incomplete === 'interrupted' ? 'interrupted' : item.incomplete === 'length' ? 'cut_length' : 'cut_off')}</p>` : nothing}
+        ${item.moved ? html`<p class="moved">${t(item.moved.why === 'access' ? 'answered_by_access' : 'answered_by_unavailable', { entry: this.modelNames[item.moved.entry] ?? item.moved.entry, from: this.modelNames[item.moved.from] ?? item.moved.from })}</p>` : nothing}
         ${!streaming && item.readWarning ? this.readWarning(item.readWarning) : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;
@@ -818,7 +823,7 @@ export class AgentThread extends LitElement {
         <button type="button" class="btn ghost icon-btn" data-act="copy" aria-label=${copied ? t('copied') : t('copy_message')} title=${copied ? t('copied') : t('copy_message')}
                 @click=${() => this.emit('oa-copy', { item })}>${icon(copied ? 'check' : 'copy')}</button>
         ${this.rateable.has(item.id) ? html`${rate('helpful', t('rate_helpful'), 'thumbUp')}${rate('not_helpful', t('rate_not_helpful'), 'thumbDown')}` : nothing}
-        ${last && this.canRetry && !this.busy && this.approvals.length === 0 ? html`
+        ${last && this.canRetry && (item.refusal === undefined || item.refusal === 'unavailable' || item.refusal === 'groups') && !this.busy && this.approvals.length === 0 ? html`
           <button type="button" class="btn ghost icon-btn" data-act="retry" aria-label=${t('try_again')} title=${t('try_again')}
                   @click=${() => this.emit('oa-retry')}>${icon('retry')}</button>` : nothing}
         ${this.ratedId === item.id ? html`<span class="rated-note" aria-hidden="true">${t('rated_thanks')}</span>` : nothing}

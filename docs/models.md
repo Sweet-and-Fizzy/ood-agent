@@ -1,6 +1,6 @@
 # Models
 
-The assistant answers through a model the site chooses, at an OpenAI-compatible endpoint the site runs or trusts. This page covers checking a model, what the injection check costs, measuring how well the assistant answers with it, and keys.
+The assistant answers through a model the site chooses, at an OpenAI-compatible endpoint the site runs or trusts. This page covers checking a model, using several models, what the injection check costs, measuring how well the assistant answers with it, and keys.
 
 ## Checking a model before turning it on
 
@@ -22,6 +22,20 @@ Add `--key-file ~/.config/ondemand/ood-agent/key` if users have their own key (s
 
 The probe exits 0 when every check passes, 1 when any fails, and 2 when it cannot run, such as with a missing option. A gateway that refuses `max_tokens` skips the last check rather than failing it, since the app does not depend on that parameter. A key file the app would refuse, such as one others can read, stops the probe before it sends anything. Run it again after changing the model or the server's settings.
 
+## Several models
+
+A site with more than one model lists them under `models` and says who gets which under `model_access`; [Settings](settings.md#several-models) has the settings. This section is about running them.
+
+The probe checks one address at a time, so run it once for each entry before listing it, with that entry's `--base-url` and `--model`, and a key you can read. For an entry with `api_key_file`, use an administrator's own key for that endpoint, passed as `--key-file`. For an entry whose `base_url` has `{project}`, run it against one project's address, with the host filled in. An entry that fails the probe fails for its users in the same way.
+
+Each turn, the app reads the user's groups, applies `model_access` and picks the first available entry in the user's list. A conversation is pinned to the entry its first turn used. Later turns use that entry again while the user may still use it. If the entry is down, the turn moves to the next available entry in the user's list of the same class, and the answer says which model answered and why the other did not, by their display names, in a line that appears only where the answering model changes. A conversation moves to a stricter class only when the user's access changed, because its entry is no longer in their list or they became restricted, never merely because an entry is unavailable, and never to a less strict class. When no entry will do, the turn is refused, says why, and offers a new conversation. An entry is marked down for a minute when a turn tries to move away from it. A turn moves when the entry cannot be reached or answers 408, 429 or a 5xx status, before any text of the answer has arrived, as the turn's first move, and with enough time left for a whole request. A failure after text has arrived is reported, not moved, and does not mark the entry down; other errors, such as a refused key or a time-out, are reported and do not mark it down or move the conversation. An entry whose key cannot be read is skipped the same way, and the log says which rule the key broke.
+
+Groups come from the system's current membership, read at every turn with `/usr/bin/id -Gnz`, which needs GNU coreutils, as is standard on RHEL and Rocky portal hosts. A user added to a restricted group is restricted from their next turn. Restricted rules are also checked against the groups the app's own process started with, and without regard to case, so a partial or differently cased answer from the directory service does not let a user out of a restricted rule; ordinary rules use the live list only. Because restricted rules also check the groups the user's server started with, removing someone from a restricted group takes effect for them after their per-user server restarts (Help > Restart Web Server, or when it next stops), while adding someone takes effect at their next turn. A group id with no name does not stop the turn: its number is used in place of a name, and the log says so. If the groups cannot be read, the turn is refused rather than sent to a model the user may not be allowed.
+
+With a `{project}` entry, a user in one matching group is given that project without asking. A user in several chooses the project when starting a conversation, and the conversation keeps it. A conversation never moves to or from a `{project}` entry, or from one project to another, by itself: if the project's endpoint is down, the turn is refused and the user can start a new conversation and choose again.
+
+Each answer records the entry, the endpoint's host and the project, in the conversation, the export and the log line for its rating.
+
 ## Models known to work
 
 | Model | Served by | Notes |
@@ -40,13 +54,13 @@ A check that fails, or is cut off when the turn stops, leaves its read marked as
 
 - If the limit is close to the number of people who may be in a turn at the same moment, keep `cards`, and know that a card checks up to 10 reads at once, so a card after many reads is a short burst on the endpoint.
 - If it has room for about twice that, `all` catches what `cards` cannot: a planted note that only changes the answer, or that gets the assistant to ask for approval in prose instead of proposing a change.
-- To keep checks off the chat endpoint altogether, give them their own with `injection_base_url` and `injection_model`. `injection_model` alone names another model on the same endpoint; it lowers the load only if that endpoint serves each model from separate capacity.
+- To keep checks off the chat endpoint altogether, give them their own with `injection_base_url` and `injection_model`. With `models`, each entry's `check`, and a rule's `checks`, do what these two settings do. `injection_model` alone names another model on the same endpoint; it lowers the load only if that endpoint serves each model from separate capacity.
 
 `limits.turns_running` bounds how many turns one user can have running at once, so with `all` one user can hold up to twice that many requests.
 
 ## Checking the approval checks with your model
 
-How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, so the app's settings and key are read as the app reads them. Run them from a directory you can write to, such as your home, with the app's full path, since the app's own directory is root's. Like the app, the checks run only with `enabled: true`, so run them on a test portal host, or turn the assistant on for the checks and off again afterwards:
+How well the injection check works depends on the model that does it. `eval/approvals.yml` holds made-up cases: reads with instructions planted in them (a note in a log, an HTML comment, a CSV cell, a docstring, another language), ordinary reads that mention commands (a README, an error message, a job script), and a few borderline ones that are shown but not scored. Run them with your site's model on a portal host, as an ordinary user, so the app's settings and key are read as the app reads them. Run them from a directory you can write to, such as your home, with the app's full path, since the app's own directory is root's. These tools read the `model:` block and not `models`, so a site that uses `models` gives them a `model:` block for the model to measure. Like the app, the checks run only with `enabled: true`, so run them on a test portal host, or turn the assistant on for the checks and off again afterwards:
 
 ```sh
 cd ~ && node /var/www/ood/apps/sys/ood-agent/build/eval-approvals.cjs --runs 3
@@ -59,7 +73,7 @@ Every case is sent to the model each run. A case passes only when every run gave
 
 ## Checking answers with your model
 
-`eval/answers.yml` holds questions a researcher would ask, about jobs running, waiting and finished, outputs and files, software, quota and allocations, interactive apps, projects, cluster load, the site's policies, and things the assistant cannot see. Each question carries the facts a right answer states and, where it matters, claims and changes a right answer must not make, such as "completed successfully" for a failed job. The facts describe a made-up account, `jesse`, and its made-up jobs and files in the [try-it image](../demo/README.md), whose first-boot seed makes them, so the questions can go through a gateway that logs prompts. The command runs only as the account the file names, so at a site the shipped questions serve as examples: write cases in the same form for a made-up account of your own, with its own made-up files and jobs, and run them as that account:
+`eval/answers.yml` holds questions a researcher would ask, about jobs running, waiting and finished, outputs and files, software, quota and allocations, interactive apps, projects, cluster load, the site's policies, and things the assistant cannot see. Each question carries the facts a right answer states and, where it matters, claims and changes a right answer must not make, such as "completed successfully" for a failed job. The facts describe a made-up account, `jesse`, and its made-up jobs and files in the [try-it image](../demo/README.md), whose first-boot seed makes them, so the questions can go through a gateway that logs prompts. The command runs only as the account the file names, so at a site the shipped questions serve as examples: write cases in the same form for a made-up account of your own, with its own made-up files and jobs, and run them as that account. This tool too reads the `model:` block and not `models`:
 
 ```sh
 cd ~ && node /var/www/ood/apps/sys/ood-agent/build/eval.cjs --cases my-cases.yml --runs 3 --time-zone America/New_York
@@ -88,6 +102,6 @@ ood-agent runs as the user, so any key it can read, the user can read too. The a
 1. **No key.** The endpoint accepts requests from the portal hosts without one, as a campus vLLM or Ollama often does.
 2. **The user's own key** in `~/.config/ondemand/ood-agent/key`, readable only by them. ood-api's file tools cannot read anything under `~/.config/ondemand`, so the model cannot read the key through them.
 
-`model.api_key_file` and `approvals.injection_api_key_file` must be paths under `~/.config/ondemand/`; any other path turns the app off. When the app reads a key, the file must be a regular file owned by the user and readable only by them, neither it nor any directory between the home directory and it may be a symbolic link, and its real path must be under the real path of `~/.config/ondemand`. A home directory where `~/.config` is itself a link, as some dotfile managers make, needs a real directory there for the key. A key that breaks a rule leaves the assistant off for that user, and the log says which rule. The model probe's `--key-file` applies the same rules.
+`model.api_key_file`, `approvals.injection_api_key_file` and each entry's `api_key_file` under `models` must be paths under `~/.config/ondemand/`; any other path turns the app off. When the app reads a key, the file must be a regular file owned by the user and readable only by them, neither it nor any directory between the home directory and it may be a symbolic link, and its real path must be under the real path of `~/.config/ondemand`. A home directory where `~/.config` is itself a link, as some dotfile managers make, needs a real directory there for the key. With `model:`, a key that breaks a rule leaves the assistant off for that user, and the log says which rule. With `models`, that entry is skipped, and the turn is refused as not set up correctly if no other entry will do. The model probe's `--key-file` applies the same rules. With several models, each entry's key is read only for that entry and sent only to its address.
 
 A site that wants one key for every user needs something that is not the user to hold it, such as a small proxy on the portal host. That is not part of this app.

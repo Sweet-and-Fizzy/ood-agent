@@ -20,17 +20,29 @@ export class AgentComposer extends LitElement {
     config: { attribute: false },
     history: { attribute: false },
     questionNav: { attribute: false },
+    projects: { attribute: false },
+    project: { attribute: false },
+    retryProject: { attribute: false },
+    modelName: { attribute: false },
   };
 
   declare busy: boolean;
   declare waiting: boolean;
   declare notice: string;
   /** The site's disclaimer and links, from its settings. */
-  declare config: Pick<Config, 'disclaimer' | 'supportUrl' | 'privacyUrl'> | null;
+  declare config: Pick<Config, 'disclaimer' | 'supportUrl' | 'privacyUrl' | 'models'> | null;
   /** The conversation's questions, oldest first, for Up and Down to bring back. */
   declare history: string[];
   /** Offers Previous and Next question, under the box, once a conversation has two questions. */
   declare questionNav: boolean;
+  /** The projects to choose from, for a conversation that has none yet; none for no choice. */
+  declare projects: string[];
+  /** The project the conversation is pinned to, shown once it has one. */
+  declare project: string;
+  /** The last turn is waiting for a project: the picker offers Try again. */
+  declare retryProject: boolean;
+  /** The name of the model answering this conversation, or the one a new one would get; empty for none. */
+  declare modelName: string;
   private refocus = false;
   /** Which question Up or Down brought back, while it is unchanged in the box. */
   private recalled: number | null = null;
@@ -43,6 +55,10 @@ export class AgentComposer extends LitElement {
     this.config = null;
     this.history = [];
     this.questionNav = false;
+    this.projects = [];
+    this.project = '';
+    this.retryProject = false;
+    this.modelName = '';
   }
 
   override createRenderRoot(): HTMLElement {
@@ -97,7 +113,28 @@ export class AgentComposer extends LitElement {
     if (text === '' || this.busy) return;
     this.recalled = null;
     this.setValue('');
-    this.dispatchEvent(new CustomEvent('oa-send', { detail: { text }, bubbles: true }));
+    this.dispatchEvent(new CustomEvent('oa-send', { detail: { text, project: this.chosenProject() }, bubbles: true }));
+  }
+
+  /** The project picked in the box above the message, when it is offered. */
+  private chosenProject(): string | undefined {
+    return this.projects.length > 0 ? this.querySelector<HTMLSelectElement>('select.project-select')?.value || this.projects[0] : undefined;
+  }
+
+  private picker() {
+    if (this.projects.length === 0) {
+      // With a model label the project is part of it, so it is not said twice.
+      return this.project && !this.modelName ? html`<p class="project-line">${t('project_pinned', { project: this.project })}</p>` : nothing;
+    }
+    return html`
+      <div class="project-picker">
+        <label for="composer-project">${t('project_label')}</label>
+        <select id="composer-project" class="project-select">
+          ${this.projects.map((name) => html`<option value=${name}>${name}</option>`)}
+        </select>
+        ${this.retryProject ? html`<button type="button" class="btn project-retry" ?disabled=${this.busy}
+          @click=${() => this.dispatchEvent(new CustomEvent('oa-retry', { detail: { project: this.chosenProject() }, bubbles: true }))}>${t('try_again')}</button>` : nothing}
+      </div>`;
   }
 
   // Enter sends and Shift+Enter makes a new line, except while an input
@@ -198,6 +235,7 @@ export class AgentComposer extends LitElement {
     const hint = this.busy ? t('input_running') : this.waiting ? t('input_waiting') : t(this.history.length > 0 ? 'input_hint_recall' : 'input_hint');
     return html`
       <form class="composer" @submit=${(event: Event) => { event.preventDefault(); this.send(); }}>
+        ${this.picker()}
         <div class="composer-box">
           <textarea rows="1" aria-label=${t('input_label')} placeholder=${t('input_placeholder')} aria-describedby="composer-hint composer-notice"
                     @keydown=${this.onKeydown} @input=${this.grow}></textarea>
@@ -205,7 +243,8 @@ export class AgentComposer extends LitElement {
             ? html`<button type="button" class="btn stop" @click=${() => this.dispatchEvent(new CustomEvent('oa-stop', { bubbles: true }))}>${icon('stop')}${t('stop')}</button>`
             : html`<button type="submit" class="btn primary icon-btn send" aria-label=${t('send')} title=${t('send')}>${icon('send')}</button>`}
         </div>
-        <div class="composer-meta">
+        <div class="composer-meta" ?data-models=${this.config?.models !== undefined}>
+          ${this.config?.models ? html`<p class="model-label" aria-live="polite">${this.modelName ? t(this.project && this.projects.length === 0 ? 'model_label_project' : 'model_label', { model: this.modelName, project: this.project }) : ''}</p>` : nothing}
           ${this.questionNav ? this.questionButtons() : nothing}
           <p id="composer-notice" class="notice">${this.notice ? html`${icon('info')}<span>${this.notice}</span>` : nothing}</p>
           <p id="composer-hint" class="hint" ?data-explains=${this.waiting || this.busy}>${hint}</p>

@@ -47,7 +47,8 @@ export function modelHistory(conversation: Conversation, systemPrompt: string): 
         out.push({ role: 'user', content: message.content });
         break;
       case 'note':
-        out.push({ role: 'user', content: `${NOTE_PREFIX} ${message.content}` });
+        // Why a turn used no model is the user's to read, not the model's.
+        if (message.refusal === undefined) out.push({ role: 'user', content: `${NOTE_PREFIX} ${message.content}` });
         break;
       case 'tool':
         out.push({ role: 'tool', tool_call_id: message.toolCallId, content: message.content });
@@ -113,7 +114,8 @@ export interface WarnedRead {
 }
 
 /**
- * The page's copy: user, assistant and tool messages, without the notes. The
+ * The page's copy: user, assistant and tool messages, without the notes
+ * except those saying why a turn used no model, shown as the assistant's. The
  * charts of a turn's tool messages go on the turn's last assistant message,
  * its final answer, as `metadata.charts`. So do the reads of the turn found
  * to hold instructions addressed to the assistant, or that could not be
@@ -201,13 +203,15 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
         const key = conversation.messages[at]?.id ?? END;
         deferred.set(key, [...(deferred.get(key) ?? []), message]);
       } else noteRead(message);
+    } else if (message.role === 'note' && message.refusal !== undefined) {
+      out.push({ id: message.id, role: 'assistant', content: message.content, metadata: { refusal: message.refusal } });
     } else if (message.role === 'assistant') {
       earlier = message.earlierReads ?? [];
       answer = {
         id: message.id,
         role: 'assistant',
         content: message.content,
-        ...(message.incomplete ? { metadata: { incomplete: message.incomplete } } : {}),
+        ...(message.incomplete || message.model ? { metadata: { ...(message.incomplete ? { incomplete: message.incomplete } : {}), ...(message.model ? { model: message.model } : {}) } } : {}),
         ...(message.toolCalls?.length
           ? { toolCalls: message.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
           : {}),

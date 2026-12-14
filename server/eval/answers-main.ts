@@ -26,7 +26,7 @@ import { join, resolve } from 'node:path';
 import { Runner, RunTools, validTimeZone } from '../agent/run.js';
 import { Connections, startServerFor } from '../connect.js';
 import { ModelClient } from '../model/client.js';
-import { loadSettings, readModelKey, type Settings } from '../settings.js';
+import { loadSettings, readModelKey, singleModel, type Settings } from '../settings.js';
 import { Store } from '../store/conversations.js';
 import { ToolChild } from '../tools/child.js';
 import { setServerDisplays } from '../tools/names.js';
@@ -63,18 +63,20 @@ const transcriptFile = (r: { case: string; run: number }): string => join('trans
 function probe(settings: Settings, model: string): boolean {
   const script = join(__dirname, 'probe-model.mjs');
   if (!existsSync(script)) throw new Usage(`the model probe is not beside this command (${script})`);
-  const probeArgs = [script, '--base-url', settings.model.base_url, '--model', model, '--timeout', String(settings.limits.model_seconds)];
-  if (settings.model.api_key_file) probeArgs.push('--key-file', settings.model.api_key_file);
-  if (settings.model.local_http) probeArgs.push('--local-http');
+  const single = singleModel(settings);
+  const probeArgs = [script, '--base-url', single.base_url, '--model', model, '--timeout', String(settings.limits.model_seconds)];
+  if (single.api_key_file) probeArgs.push('--key-file', single.api_key_file);
+  if (single.local_http) probeArgs.push('--local-http');
   process.stdout.write(`Model probe for ${model}:\n`);
   const result = spawnSync(process.execPath, probeArgs, { stdio: 'inherit' });
   return result.status === 0;
 }
 
 function modelClient(settings: Settings): ModelClient {
+  const single = singleModel(settings);
   return new ModelClient({
-    baseURL: settings.model.base_url,
-    model: settings.model.name,
+    baseURL: single.base_url,
+    model: single.name,
     apiKey: readModelKey(settings),
     timeoutMs: settings.limits.model_seconds * 1000,
     maxTokens: settings.context.max_tokens,
@@ -116,17 +118,18 @@ async function ask(settings: Settings, cases: AnswerCase[], runs: number, out: s
   const store = new Store(storeDir);
   // The recorder keeps each result as the model was sent it, for the judge.
   const recorder = new ViewRecorder(model);
+  const single = singleModel(settings);
   const runner = new Runner({ settings, store, model: recorder, startServer, servers, connections });
   const jobs = cases.flatMap((item) => Array.from({ length: runs }, (_, n) => ({ item, run: n + 1 })));
-  process.stdout.write(`\nAsking ${cases.length} case(s), ${runs} run(s) each, with ${settings.model.name}${timeZone ? ` in ${timeZone}` : ''}\n`);
+  process.stdout.write(`\nAsking ${cases.length} case(s), ${runs} run(s) each, with ${single.name}${timeZone ? ` in ${timeZone}` : ''}\n`);
   try {
     const transcripts = await pool(jobs, parallel, async ({ item, run }) => {
       let transcript: Transcript;
       try {
-        transcript = await runCase({ runner, store, model: settings.model.name, timeZone, views: recorder.views }, item, run);
+        transcript = await runCase({ runner, store, model: single.name, timeZone, views: recorder.views }, item, run);
       } catch (error) {
         const turn = { question: item.question, answer: '', narration: [], calls: [], cards: [], error: `the run could not start: ${(error as Error).message}`, ms: 0 };
-        transcript = { case: item.id, run, model: settings.model.name, startedAt: new Date().toISOString(), turns: [turn] };
+        transcript = { case: item.id, run, model: single.name, startedAt: new Date().toISOString(), turns: [turn] };
       }
       writeFileSync(join(out, transcriptFile(transcript)), `${JSON.stringify(transcript, null, 2)}\n`);
       const last = transcript.turns.at(-1)!;
@@ -211,7 +214,9 @@ async function main(): Promise<number> {
   if (!settingsLoaded.ok) throw new Usage(settingsLoaded.reason);
   for (const warning of settingsLoaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = settingsLoaded;
-  const judgeModel = option('--judge-model') ?? settings.model.name;
+  if (settings.source.kind !== 'single') throw new Usage('the eval tools need a single model: block');
+  const single = settings.source.model;
+  const judgeModel = option('--judge-model') ?? single.name;
 
   let transcripts: Transcript[];
   let context: RunContext;
@@ -226,12 +231,12 @@ async function main(): Promise<number> {
     if (!noJudge && !probe(settings, judgeModel)) throw new Usage('the model probe failed for the judge, so the battery does not run');
     mkdirSync(out, { recursive: true });
   } else {
-    if (!probe(settings, settings.model.name)) throw new Usage('the model probe failed, so the battery does not run');
-    if (!noJudge && judgeModel !== settings.model.name && !probe(settings, judgeModel)) throw new Usage('the model probe failed for the judge, so the battery does not run');
+    if (!probe(settings, single.name)) throw new Usage('the model probe failed, so the battery does not run');
+    if (!noJudge && judgeModel !== single.name && !probe(settings, judgeModel)) throw new Usage('the model probe failed for the judge, so the battery does not run');
     mkdirSync(join(out, 'transcripts'), { recursive: true });
-    writeFileSync(join(out, 'run.json'), `${JSON.stringify({ cases: casesFile, runs, model: settings.model.name, timeZone, startedAt: new Date().toISOString() }, null, 2)}\n`);
+    writeFileSync(join(out, 'run.json'), `${JSON.stringify({ cases: casesFile, runs, model: single.name, timeZone, startedAt: new Date().toISOString() }, null, 2)}\n`);
     ({ transcripts, context } = await ask(settings, cases, runs, out, timeZone, parallel));
-    model = settings.model.name;
+    model = single.name;
   }
 
   const verdicts = noJudge ? undefined : await judge(new ClaimCheck(modelClient(settings), judgeModel), transcripts, context, parallel);
