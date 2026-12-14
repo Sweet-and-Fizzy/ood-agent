@@ -1,3 +1,4 @@
+// The examples in the docs must load, so they cannot go stale unnoticed.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -37,4 +38,14 @@ test('docs: the generic remote-server example loads', () => {
   assert.ok(block);
   const loaded = interpret({ ...minimal, ...(parse(block[1] ?? '') as object) }, false);
   assert.equal(loaded.ok, true, `settings load: ${JSON.stringify(loaded)}`);
+});
+
+test('docs: the Several models example in settings.md loads', () => {
+  const doc = readFileSync('docs/settings.md', 'utf8');
+  const section = doc.slice(doc.indexOf('## Several models'));
+  const block = /```yaml\n([\s\S]*?)```/.exec(section);
+  assert.ok(block, 'the section has a yaml example');
+  const loaded = interpret({ enabled: true, ...(parse(block[1]!) as Record<string, unknown>) }, false);
+  assert.ok(loaded.ok, loaded.ok ? '' : loaded.reason);
+  assert.equal(loaded.settings.source.kind, 'catalog');
 });

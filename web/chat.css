@@ -839,6 +839,12 @@ tbody tr:last-child td {
   font-size: var(--t-sm);
 }
 
+.moved {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
 .actions {
   display: flex;
   gap: 2px;
@@ -1038,6 +1044,37 @@ ood-agent-composer {
   border-radius: var(--r);
 }
 
+/* The project to use for a new conversation, above the message box. */
+.project-picker,
+.project-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  margin: 0 0 var(--s-2);
+  color: var(--muted);
+  font-size: var(--t-xs);
+}
+
+.project-picker label {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.project-select {
+  min-height: 1.75rem;
+  padding: 0.125rem var(--s-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r);
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.project-select:focus-visible {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
 .composer-meta {
   display: flex;
   justify-content: space-between;
@@ -1072,10 +1109,30 @@ ood-agent-composer {
   margin-top: 0.0625rem;
 }
 
+.model-label {
+  flex: 0 1 auto;
+  margin-inline-end: auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.model-label:empty {
+  display: none;
+}
+
 .hint {
   flex: none;
   max-width: 55%;
   text-align: end;
+}
+
+.composer-meta[data-models] {
+  flex-wrap: wrap;
+}
+
+.composer-meta[data-models] .hint {
+  margin-inline-start: auto;
 }
 
 .hint[data-explains] {

@@ -6,13 +6,17 @@ import type { Interrupt } from '@ag-ui/core';
 import type { Tool } from '@modelcontextprotocol/client';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
 import { isChartWorthy, parsePayload, type ChartPayload } from '@connectci/xdmod-charts';
+import { userInfo } from 'node:os';
 import {
   advance,
   newTurn,
+  type AnswerModel,
   type AssistantMessage,
   type CallRecord,
   type Conversation,
   type Message,
+  type Pin,
+  type RefusalReason,
   CHECK_SKIPPED_PREFIX,
   type ReadCheck,
   type SubmitCheck,
@@ -23,7 +27,10 @@ import {
 import { NotConnected, ScopeMissing, TokenRefused, connectedFor, type ConnectionKind, type Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
-import type { Settings, ToolServer } from '../settings.js';
+import { resolveAccess, type Access } from '../models/access.js';
+import type { ModelCatalog } from '../models/catalog.js';
+import { ModelPool, type Choice } from '../models/pool.js';
+import type { ContextSettings, Settings, ToolServer } from '../settings.js';
 import { randomId } from '../store/files.js';
 import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
@@ -105,6 +112,8 @@ export interface RunInput {
   regenerate?: boolean;
   /** The user's IANA time zone, as their browser reports it. */
   timeZone?: string;
+  /** The project the user chose for a new conversation, with a catalog of models. */
+  project?: string;
 }
 
 export interface AnswerResult {
@@ -131,6 +140,7 @@ export type StartServer = (name: string, env?: Record<string, string>) => Promis
 
 const MAX_MESSAGE_CHARS = 32_000;
 const RUN_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const PROJECT = /^[a-z0-9-]{1,63}$/;
 const RESPONSE_SCHEMA = {
   type: 'object',
   properties: { approve: { type: 'boolean' } },
@@ -380,7 +390,17 @@ export function readRunInput(body: unknown): RunInput {
     : undefined;
   const regenerate = isRecord(forwardedProps) && forwardedProps.regenerate === true;
   if (regenerate && (message || answers.length > 0)) throw new Refusal(400, 'trying again takes no new message or answers');
-  return { threadId, runId, ...(message ? { message } : {}), resume: answers, ...(validTimeZone(timeZone) ? { timeZone } : {}), ...(regenerate ? { regenerate } : {}) };
+  // A project is a host label, so anything else is ignored rather than passed on.
+  const project = isRecord(forwardedProps) && typeof forwardedProps.project === 'string' && PROJECT.test(forwardedProps.project) ? forwardedProps.project : undefined;
+  return {
+    threadId,
+    runId,
+    ...(message ? { message } : {}),
+    resume: answers,
+    ...(validTimeZone(timeZone) ? { timeZone } : {}),
+    ...(regenerate ? { regenerate } : {}),
+    ...(project !== undefined ? { project } : {}),
+  };
 }
 
 const REPLACED_KEPT = 10;
@@ -395,15 +415,18 @@ function restoreIfUnanswered(c: Conversation): void {
   const earlier = c.replaced?.at(-1);
   if (!last || last.answer.some((m) => m.role === 'assistant') || earlier?.after !== c.messages[last.question]!.id) return;
   c.replaced = c.replaced!.slice(0, -1);
+  // The earlier answer goes straight after its question; a note saying why this try used no model stays below it.
   const kept = new Set(last.answer);
-  c.messages = [...c.messages.filter((m) => !kept.has(m)), ...earlier.messages];
+  const rest = c.messages.filter((m) => !kept.has(m));
+  c.messages = [...rest.slice(0, last.question + 1), ...earlier.messages, ...rest.slice(last.question + 1)];
 }
 
-/** The last question and everything answered since, if any. */
-function lastExchange(c: Conversation): { question: number; answer: Message[] } | undefined {
+/** The last question and everything answered since, if any, with any notes saying why a turn used no model. */
+function lastExchange(c: Conversation): { question: number; answer: Message[]; refusals: Message[] } | undefined {
   const question = c.messages.map((m) => m.role).lastIndexOf('user');
   if (question < 0) return undefined;
-  return { question, answer: c.messages.slice(question + 1).filter((m) => m.role === 'assistant' || m.role === 'tool') };
+  const after = c.messages.slice(question + 1);
+  return { question, answer: after.filter((m) => m.role === 'assistant' || m.role === 'tool'), refusals: after.filter((m) => m.role === 'note' && m.refusal !== undefined) };
 }
 
 /**
@@ -413,7 +436,8 @@ function lastExchange(c: Conversation): { question: number; answer: Message[] } 
  */
 export function regenerateRefusal(c: Conversation): string | undefined {
   const last = lastExchange(c);
-  if (!last || !last.answer.some((m) => m.role === 'assistant')) return 'there is no answer to try again';
+  // A question that used no model, such as one waiting for a project, can be asked again.
+  if (!last || (!last.answer.some((m) => m.role === 'assistant') && last.refusals.length === 0)) return 'there is no answer to try again';
   const asked = new Set(last.answer.flatMap((m) => (m.role === 'assistant' ? (m.toolCalls ?? []).map((t) => t.id) : [])));
   if (c.calls.some((r) => asked.has(r.id) || r.merged.some((id) => asked.has(id)))) return 'This answer asked for a change, so it cannot be tried again. Ask again instead.';
   // A change asked for earlier but answered or finished since this question
@@ -781,12 +805,34 @@ export class RunTools {
   }
 }
 
-export interface RunnerOptions {
+/** The site's catalog of models, the process's pool of them, and the user's current groups, read on every turn. */
+export interface RunnerModels {
+  pool: ModelPool;
+  catalog: ModelCatalog;
+  groups: () => Promise<string[]>;
+  /** The groups the process started with; with the live ones they decide restricted rules. Unset, there are none. */
+  processGroups?: () => Promise<string[]>;
+}
+
+/** The user's live groups and the models they may use now. Throws GroupsUnavailable when either list cannot be read. */
+export async function accessFor(models: RunnerModels): Promise<{ groups: string[]; access: Access }> {
+  const [groups, fixed] = await Promise.all([models.groups(), models.processGroups ? models.processGroups() : Promise.resolve([])]);
+  return { groups, access: resolveAccess(models.catalog, groups, fixed) };
+}
+
+export type RunnerOptions = RunnerCommon &
+  (
+    | {
+        model: Pick<ModelClient, 'reply'>;
+        /** The injection check's own endpoint, when the site gives it one; the chat model's otherwise. */
+        checkModel?: Pick<ModelClient, 'reply'>;
+      }
+    | { models: RunnerModels }
+  );
+
+export interface RunnerCommon {
   settings: Settings;
   store: Store;
-  model: Pick<ModelClient, 'reply'>;
-  /** The injection check's own endpoint, when the site gives it one; the chat model's otherwise. */
-  checkModel?: Pick<ModelClient, 'reply'>;
   startServer: StartServer;
   /** The tool servers a run may start: `''` (ood-api) and the site's `servers`. */
   servers: string[];
@@ -822,16 +868,57 @@ export function newRunnerShared(): RunnerShared {
   return { ratios: new Map(), inflight: new Map(), checksOff: new Set() };
 }
 
+/** What the user is told when their groups could not be read, so no model was chosen. */
+export const GROUPS_UNAVAILABLE = 'Your groups could not be checked, so no model was used. Try again in a moment.';
+
+/** What the user is told when the model a turn moved to cannot hold even the site's prompt. */
+export const FALLBACK_TOO_SMALL = 'The fallback model is too small for this conversation. Start a new conversation.';
+
+const CLASS_RANK: Record<Pin['class'], number> = { general: 0, restricted: 1 };
+
+/** The model a turn uses, and what goes with it: the check, the context sizes and the record on each answer. */
+interface TurnModel {
+  client: Pick<ModelClient, 'reply'>;
+  injection: InjectionCheck | undefined;
+  context: ContextSettings;
+  /** The key of the conversation's estimate correction, which is the model's own. */
+  ratioKey: string;
+  /** With a catalog: what was chosen, recorded on each answer. */
+  choice?: Choice;
+  record?: AnswerModel;
+}
+
+/**
+ * The pin to store after a selection: the new one when there was none, its class rose, or the conversation moved
+ * because access to the pinned entry changed. A move because the entry is down keeps the old pin, so the
+ * conversation returns when the entry recovers.
+ */
+function pinAfter(stored: Pin | undefined, chosen: Pin, movedWhy?: 'unavailable' | 'access'): Pin | undefined {
+  const valid = stored !== undefined && typeof stored.entry === 'string' && Object.hasOwn(CLASS_RANK, stored.class);
+  return !valid || CLASS_RANK[chosen.class] > CLASS_RANK[stored.class] || movedWhy === 'access' ? chosen : undefined;
+}
+
+/** The account name for the log; never conversation text. */
+function userName(): string {
+  try {
+    return userInfo().username;
+  } catch {
+    return 'unknown';
+  }
+}
+
 export class Runner {
   private readonly settings: Settings;
   private readonly store: Store;
-  private readonly model: Pick<ModelClient, 'reply'>;
+  /** One model and its check for every conversation, or a catalog chosen from on every turn. */
+  private readonly source: { kind: 'single'; client: Pick<ModelClient, 'reply'>; injection: InjectionCheck | undefined } | ({ kind: 'catalog' } & RunnerModels);
   private readonly startServer: StartServer;
   private readonly servers: string[];
   private readonly connections: Connections;
   private readonly now: () => number;
   private readonly checkpoint: (point: string) => Promise<void> | void;
-  private readonly injection: InjectionCheck | undefined;
+  /** Whether reads are checked for instructions, whichever model checks them. */
+  private readonly checking: boolean;
   private readonly checksOff: Set<string>;
   /**
    * Each conversation's estimate correction, kept from turn to turn while
@@ -844,7 +931,15 @@ export class Runner {
   constructor(options: RunnerOptions) {
     this.settings = options.settings;
     this.store = options.store;
-    this.model = options.model;
+    this.checking = this.settings.approvals.injection_check !== 'off';
+    this.source =
+      'models' in options
+        ? { kind: 'catalog', ...options.models }
+        : {
+            kind: 'single',
+            client: options.model,
+            injection: this.checking ? new InjectionCheck(options.checkModel ?? options.model, this.settings.approvals.injection_model) : undefined,
+          };
     this.startServer = options.startServer;
     this.servers = options.servers;
     this.connections = options.connections;
@@ -854,9 +949,46 @@ export class Runner {
     this.ratios = shared.ratios;
     this.inflight = shared.inflight;
     this.checksOff = shared.checksOff;
-    this.injection = this.settings.approvals.injection_check === 'off'
-      ? undefined
-      : new InjectionCheck(options.checkModel ?? this.model, this.settings.approvals.injection_model);
+  }
+
+  /** The turn's model from what the pool chose. */
+  private turnModel(id: string, choice: Choice): TurnModel {
+    const { entry, project, moved } = choice;
+    return {
+      client: choice.client,
+      injection: this.checking ? new InjectionCheck(choice.check.client, choice.check.name) : undefined,
+      context: entry.context,
+      ratioKey: `${id}:${entry.id}:${project ?? ''}`,
+      choice,
+      record: {
+        entry: entry.id,
+        host: choice.host,
+        ...(project !== undefined ? { project } : {}),
+        ...(moved ? { moved_from: moved.from, moved_why: moved.why } : {}),
+      },
+    };
+  }
+
+  /** The user's groups and the models they may use now; undefined when the groups could not be read. */
+  private async access(models: RunnerModels): Promise<{ groups: string[]; access: Access } | undefined> {
+    try {
+      return await accessFor(models);
+    } catch (error) {
+      // The detail may name the system's own words; it is for the log only.
+      process.stderr.write(`ood-agent: ${(error as Error).message}\n`);
+      return undefined;
+    }
+  }
+
+  /** Tells the user why the turn used no model, saved as a note so it is never taken for an answer or shown to the model. */
+  private async refuse(emitter: Emitter, reason: RefusalReason, message: string, save: (f: (c: Conversation) => void) => Promise<void>): Promise<void> {
+    process.stderr.write(`ood-agent: no model for user=${userName()} reason=${reason}\n`);
+    const messageId = randomId();
+    emitter.text(message, messageId);
+    emitter.endText();
+    await save((c) => {
+      c.messages.push({ id: messageId, role: 'note', content: message, refusal: reason, createdAt: iso(this.now()) });
+    });
   }
 
   /**
@@ -1009,9 +1141,11 @@ export class Runner {
           const refusal = regenerateRefusal(c);
           if (refusal) throw new Refusal(409, refusal);
           const last = lastExchange(c)!;
-          const replaced = new Set(last.answer);
-          // Kept for the record and the export; the last few are enough.
-          c.replaced = [...(c.replaced ?? []), { after: c.messages[last.question]!.id, at: iso(this.now()), messages: last.answer }].slice(-REPLACED_KEPT);
+          const replaced = new Set([...last.answer, ...last.refusals]);
+          // Kept for the record and the export; the last few are enough. Why a turn used no model is not an answer to keep.
+          if (last.answer.length > 0) {
+            c.replaced = [...(c.replaced ?? []), { after: c.messages[last.question]!.id, at: iso(this.now()), messages: last.answer }].slice(-REPLACED_KEPT);
+          }
           c.messages = c.messages.filter((m) => !replaced.has(m));
           // A fresh turn, but the changes the user declined in it stay declined.
           c.turn = { ...newTurn(), declined: c.turn.declined };
@@ -1106,7 +1240,9 @@ export class Runner {
     // a time, so a turn holds at most one check and one chat request on the
     // endpoints at once, and a read is checked once. They stop with the run,
     // and a read whose check did not finish is marked so.
-    const checkAll = this.injection !== undefined && this.settings.approvals.injection_check === 'all';
+    const checkAll = this.checking && this.settings.approvals.injection_check === 'all';
+    // The turn's model, chosen just before its first request.
+    let using: TurnModel | undefined;
     const checkStop = new AbortController();
     const stopChecks = (): void => checkStop.abort();
     signal.addEventListener('abort', stopChecks, { once: true });
@@ -1114,8 +1250,10 @@ export class Runner {
     let checksRunning = 0;
     const checkInBackground = (): void => {
       checksRunning++;
+      // A check goes to the check of the model that read it, even if the turn moves on to another.
+      const injection = using?.injection;
       checking = checking
-        .then(() => this.checkReads(undefined, checkStop.signal, () => conversation, save, 'step'))
+        .then(() => this.checkReads(injection, undefined, checkStop.signal, () => conversation, save, 'step'))
         .catch((error: unknown) => {
           if (!checkStop.signal.aborted) process.stderr.write(`ood-agent: checking a read failed (${(error as Error).message})\n`);
         })
@@ -1193,7 +1331,30 @@ export class Runner {
       }
       stopIfAsked();
 
-      const context = new ContextView(this.settings.context, this.ratios.get(id));
+      // With a catalog, the model is chosen now, after any approved change has run, so a refusal never strands one.
+      const source = this.source;
+      const models = source.kind === 'catalog' ? source : undefined;
+      let found: { groups: string[]; access: Access } | undefined;
+      if (source.kind === 'single') {
+        using = { client: source.client, injection: source.injection, context: this.settings.context, ratioKey: id };
+      } else {
+        found = await this.access(source);
+        const selection = found
+          ? source.pool.select({ ...found, pin: conversation.model, ...(input.project !== undefined ? { project: input.project } : {}), timeoutMs: limits.model_seconds * 1000, checking: this.checking })
+          : ({ ok: false, reason: 'groups', message: GROUPS_UNAVAILABLE } as const);
+        if (!selection.ok) {
+          await this.refuse(emitter, selection.reason, selection.message, save);
+          emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers });
+          return;
+        }
+        const pin = pinAfter(conversation.model, selection.pin, selection.choice.moved?.why);
+        if (pin) await save((c) => (c.model = pin));
+        using = this.turnModel(id, selection.choice);
+      }
+      let turn = using;
+      // A turn moves to another model at most once, when its own fails before answering.
+      let movedInTurn = false;
+      let context = new ContextView(turn.context, this.ratios.get(turn.ratioKey));
       // Whether the turn's answer stopped at the length limit, which the page announces.
       let endedCutShort = false;
       /**
@@ -1203,7 +1364,7 @@ export class Runner {
        */
       const checked = async (mode: 'card' | 'step'): Promise<void> => {
         if (!checkAll) {
-          await this.checkReads(emitter, signal, () => conversation, save, 'card', remaining);
+          await this.checkReads(turn.injection, emitter, signal, () => conversation, save, 'card', remaining);
           stopIfAsked();
           return;
         }
@@ -1218,7 +1379,7 @@ export class Runner {
               emitter.stepFinished(step);
             }
           }
-          await this.checkReads(emitter, checkStop.signal, () => conversation, save, mode).catch((error: unknown) => {
+          await this.checkReads(turn.injection, emitter, checkStop.signal, () => conversation, save, mode).catch((error: unknown) => {
             if (!checkStop.signal.aborted) throw error;
           });
         } finally {
@@ -1248,7 +1409,7 @@ export class Runner {
         let refusal: ModelError | undefined;
         while (view.ok && !reply) {
           try {
-            reply = await this.model.reply(view.messages, modelTools, signal, (piece) => {
+            reply = await turn.client.reply(view.messages, modelTools, signal, (piece) => {
               streamed += piece;
               emitter.text(piece, messageId);
             });
@@ -1266,11 +1427,28 @@ export class Runner {
               else view = { ok: false, tokens: 0, reason: TOO_LONG, cause: 'history' };
               continue;
             }
+            // An endpoint out of service before it wrote anything: the next model the user may use takes the step,
+            // if there is time for a whole request to it.
+            if (
+              models && found && turn.choice && !movedInTurn && streamed === '' &&
+              error instanceof ModelError && ModelPool.failsOver(error) && remaining() > limits.model_seconds * 1000
+            ) {
+              movedInTurn = true;
+              const next = await this.failOver(models, found, turn.choice, conversation, input, error, save);
+              if (next) {
+                turn = using = this.turnModel(id, next);
+                context = new ContextView(turn.context, this.ratios.get(turn.ratioKey));
+                view = build();
+                refusal = undefined;
+                continue;
+              }
+            }
             // What the user already saw is kept, marked as cut short.
             if (streamed.trim() !== '') {
               const incomplete = signal.aborted && signal.reason === SHUTDOWN ? 'interrupted' : signal.aborted || (error instanceof ModelError && error.kind === 'stopped') ? 'stopped' : 'failed';
+              const record = turn.record;
               await save((c) => {
-                c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, createdAt: iso(this.now()) });
+                c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, ...(record ? { model: record } : {}), createdAt: iso(this.now()) });
                 c.turn.steps += 1;
               }).catch(() => {});
             }
@@ -1278,15 +1456,18 @@ export class Runner {
           }
         }
         if (!view.ok || !reply) {
-          if (!view.ok && view.cause === 'prompt') {
-            process.stderr.write(`ood-agent: the system prompt and tools come to about ${view.tokens} tokens, more than context.window_tokens minus context.reply_tokens allows\n`);
+          const tooSmall = !view.ok && view.cause === 'prompt';
+          if (tooSmall) {
+            const room = turn.choice ? `models.${turn.choice.entry.id}.window_tokens minus its reply tokens` : 'context.window_tokens minus context.reply_tokens';
+            process.stderr.write(`ood-agent: the system prompt and tools come to about ${view.tokens} tokens, more than ${room} allows\n`);
           }
           if (refusal) process.stderr.write(`ood-agent: the model refused a request as too long (${refusal.detail ?? refusal.message})\n`);
-          await this.say(emitter, view.ok ? TOO_LONG : view.reason, save);
+          // The site's prompt fitted the model the turn started on, so only the move made it too large.
+          await this.say(emitter, view.ok ? TOO_LONG : tooSmall && movedInTurn ? FALLBACK_TOO_SMALL : view.reason, save);
           break;
         }
         context.observe(reply.promptTokens);
-        this.remember(id, context.correction);
+        this.remember(turn.ratioKey, context.correction);
         // What the model saw in this request is remembered: a result set aside
         // now, and not seen earlier in the turn, is one a card need not check.
         const setAside = view.setAside;
@@ -1317,12 +1498,14 @@ export class Runner {
           content,
           ...(calls.length > 0 ? { toolCalls: calls } : {}),
           ...(cutShort ? { incomplete: 'length' as const } : {}),
+          ...(turn.record ? { model: turn.record } : {}),
           createdAt: iso(this.now()),
         };
         await save((c) => {
           c.messages.push(assistant);
           c.turn.steps += 1;
         });
+        if (assistant.model?.moved_from) emitter.answerModel(messageId, assistant.model);
         endedCutShort = cutShort;
         for (const call of calls) emitter.toolCall(call.id, call.name, call.arguments, messageId);
         if (calls.length > 0) await this.checkpoint('calls-saved');
@@ -1401,11 +1584,11 @@ export class Runner {
         break;
       }
       if (checkAll) await checked('step');
-      else if (this.injection && turnLinksOut(conversation)) {
+      else if (turn.injection && turnLinksOut(conversation)) {
         // An answer that links out of the portal could carry what was read
         // to another site, so the turn's reads are checked and the answer
         // warns, even with no change to approve.
-        await this.checkReads(emitter, signal, () => conversation, save, 'answer', remaining);
+        await this.checkReads(turn.injection, emitter, signal, () => conversation, save, 'answer', remaining);
         await this.warnAnswerOfEarlier(save);
       }
       emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
@@ -1426,6 +1609,32 @@ export class Runner {
         .catch(() => {});
       admitted.release();
     }
+  }
+
+  /**
+   * Takes a model out of service for a while after it failed, and chooses
+   * again from the same groups. Undefined when nothing else may take the turn.
+   */
+  private async failOver(
+    models: RunnerModels,
+    found: { groups: string[]; access: Access },
+    failed: Choice,
+    conversation: Conversation,
+    input: RunInput,
+    error: ModelError,
+    save: (f: (c: Conversation) => void) => Promise<void>,
+  ): Promise<Choice | undefined> {
+    models.pool.markDown(failed.entry.id, failed.project);
+    const again = models.pool.select({ ...found, pin: conversation.model, ...(input.project !== undefined ? { project: input.project } : {}), timeoutMs: this.settings.limits.model_seconds * 1000, checking: this.checking });
+    const name = failed.entry.id;
+    if (!again.ok) {
+      process.stderr.write(`ood-agent: models: ${name} failed (${error.message}) and no other model could take the turn\n`);
+      return undefined;
+    }
+    process.stderr.write(`ood-agent: models: ${name} failed (${error.message}); ${again.choice.entry.id} takes the turn\n`);
+    const pin = pinAfter(conversation.model, again.pin, again.choice.moved?.why);
+    if (pin) await save((c) => (c.model = pin));
+    return again.choice;
   }
 
   /** Ends a run that was stopped or failed, putting its approvals in order. */
@@ -1555,6 +1764,7 @@ export class Runner {
    * `signal` marks its reads as not checked, so none is left looking clean.
    */
   private async checkReads(
+    injection: InjectionCheck | undefined,
     emitter: Emitter | undefined,
     signal: AbortSignal,
     current: () => Conversation,
@@ -1562,14 +1772,13 @@ export class Runner {
     mode: 'step' | 'card' | 'answer',
     remaining?: () => number,
   ): Promise<void> {
-    const injection = this.injection;
     if (!injection) return;
     // Checks for a card or an answer end with the turn's time; what is not
     // checked by then is marked so, and the card or answer says so.
     const outOfTime = new AbortController();
     const timer = remaining ? setTimeout(() => outOfTime.abort(), Math.max(0, remaining())) : undefined;
     try {
-      await this.checkReadsWithin(emitter, AbortSignal.any([signal, outOfTime.signal]), current, save, mode);
+      await this.checkReadsWithin(injection, emitter, AbortSignal.any([signal, outOfTime.signal]), current, save, mode);
     } catch (error) {
       if (signal.aborted || !outOfTime.signal.aborted) throw error;
     } finally {
@@ -1578,13 +1787,13 @@ export class Runner {
   }
 
   private async checkReadsWithin(
+    injection: InjectionCheck,
     emitter: Emitter | undefined,
     signal: AbortSignal,
     current: () => Conversation,
     save: (f: (c: Conversation) => void) => Promise<void>,
     mode: 'step' | 'card' | 'answer',
   ): Promise<void> {
-    const injection = this.injection!;
     const all = this.settings.approvals.injection_check === 'all';
     const c = current();
     const start = turnStart(c);
@@ -1810,14 +2019,14 @@ export class Runner {
         continue;
       }
       record.interruptId = randomId();
-      interrupts.push(interruptFor(c, record, this.injection !== undefined));
+      interrupts.push(interruptFor(c, record, this.checking));
     }
     return interrupts.length > 0 ? { type: 'interrupt', interrupts } : { type: 'success' };
   }
 
   /** The cards waiting in a conversation, under their current interrupt ids. */
   waiting(c: Conversation): Interrupt[] {
-    return c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r)).map((r) => interruptFor(c, r, this.injection !== undefined));
+    return c.calls.filter((r) => r.state === 'pending' && !r.approved && !this.expired(r)).map((r) => interruptFor(c, r, this.checking));
   }
 
   /**

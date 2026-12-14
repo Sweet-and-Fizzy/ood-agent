@@ -33,7 +33,21 @@ export interface ToolView {
 
 export type Item =
   | { kind: 'user'; id: string; text: string }
-  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; readWarning?: ReadWarning };
+  | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; readWarning?: ReadWarning; refusal?: string; entry?: string; moved?: { entry: string; from: string; why: 'unavailable' | 'access' } };
+
+/** The entry of the nearest earlier answer that recorded a model, if any. */
+function previousEntry(items: Item[], before: number): string | undefined {
+  for (let i = before - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind === 'assistant' && item.entry !== undefined) return item.entry;
+  }
+  return undefined;
+}
+
+/** A move is said only where the answering model changes from the last answer that recorded one. */
+export function movedLine(items: Item[], at: number, moved: { entry: string; from: string; why: 'unavailable' | 'access' } | undefined): typeof moved {
+  return moved !== undefined && previousEntry(items, at) !== moved.entry ? moved : undefined;
+}
 
 /** A tool line's status from its result and, for a write, its call record. */
 export function toolStatus(tool: Pick<ToolView, 'id' | 'result'>, calls: CallView[], live: boolean): string {
@@ -59,7 +73,11 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
       }
       const incomplete = message.metadata?.incomplete;
       const readWarning = message.metadata?.readWarning;
-      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(incomplete ? { incomplete } : {}), ...(readWarning?.reads.length ? { readWarning } : {}) });
+      const refusal = message.metadata?.refusal;
+      const model = message.metadata?.model;
+      const record = model?.moved_from ? { entry: model.entry, from: model.moved_from, why: model.moved_why ?? 'unavailable' } : undefined;
+      const moved = movedLine(items, items.length, record);
+      items.push({ kind: 'assistant', id: message.id, text: message.content ?? '', tools: views, ...(refusal ? { refusal } : {}), ...(model?.entry ? { entry: model.entry } : {}), ...(moved ? { moved } : {}), ...(incomplete ? { incomplete } : {}), ...(readWarning?.reads.length ? { readWarning } : {}) });
     } else {
       const tool = tools.get(message.toolCallId);
       if (tool) tool.result = message.content;

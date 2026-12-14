@@ -2,7 +2,7 @@
 // was answered, and each tool the assistant used, with its arguments and
 // result, and for a change, what became of it.
 import { WAITING } from './history.js';
-import type { CallRecord, Conversation } from '../../shared/conversation.js';
+import type { AnswerModel, CallRecord, Conversation } from '../../shared/conversation.js';
 import { plainName } from '../tools/names.js';
 
 /** A code fence longer than any run of backticks in the text, so the text cannot close it. */
@@ -56,6 +56,13 @@ function body(text: string): string {
   return out.join('\n');
 }
 
+/** Which model wrote an answer, and the move that brought the conversation to it. */
+function modelLine(model: AnswerModel): string {
+  const parts = [model.host, ...(model.project ? [`project ${model.project}`] : [])];
+  if (model.moved_from) parts.push(model.moved_why === 'access' ? 'after access changed' : `after ${model.moved_from} was unavailable`);
+  return `Model: ${model.entry} (${parts.join(', ')})`;
+}
+
 export function exportMarkdown(conversation: Conversation, assistantName: string, now = new Date()): string {
   const results = new Map<string, string>();
   for (const message of conversation.messages) if (message.role === 'tool') results.set(message.toolCallId, message.content);
@@ -73,7 +80,10 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
       }
     }
     if (message.role !== 'assistant') continue;
-    if (message.content.trim() !== '') out.push('', `## ${assistantName}`, '', body(message.content));
+    if (message.content.trim() !== '') {
+      out.push('', `## ${assistantName}`, '', body(message.content));
+      if (message.model) out.push('', modelLine(message.model));
+    }
     for (const call of message.toolCalls ?? []) {
       const record = records.get(call.id);
       out.push('', `### Tool: ${plainName(call.name)} (\`${call.name}\`)`);

@@ -145,7 +145,7 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 | An answer stops with an error from the model | The endpoint refused the request, could not be reached, or timed out | A refusal is logged as `ood-agent: the model refused a request (...)`; an unreachable endpoint or a timeout shows only on the page. Run the [model probe](models.md#checking-a-model-before-turning-it-on) as that user |
 | The page says the assistant cannot see jobs or files | ood-api's helper cannot be used | Check that `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` exists, that ood-api has `local: true`, and that the per-user server's environment carries no `OOD_API_` variable ood-api does not know. After a question, the log also has `ood-agent: tool server ood-api could not start (...)` when the helper fails to start |
 | The assistant says XDMoD is unavailable | xdmod-mcp did not start | `ood-agent: tool server xdmod could not start (...)`; see [XDMoD](servers/xdmod.md) |
-| Long conversations stop with a message that they no longer fit | `context.window_tokens` is larger than the model's real context | Set it to the model's context size; see [Settings](settings.md#long-conversations) |
+| Long conversations stop with a message that they no longer fit | `context.window_tokens`, or with `models` `models.<name>.window_tokens`, is larger than the model's real context | Set it to the model's context size; see [Settings](settings.md#long-conversations) |
 | The site's policies seem ignored | They could not be read, or are too long | `ood-agent: the site's policies ...` in the log; see [the site's policies](settings.md#the-sites-policies) |
 
 ## Upgrading

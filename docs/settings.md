@@ -1,6 +1,6 @@
 # Settings
 
-The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting with a value the app can't use turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. A setting the app doesn't know is ignored and logged as `ood-agent: settings: ignored unknown setting <name>`, except at the top level and in `model`, `tools`, `servers`, `limits`, `approvals`, `prompt` and `storage`, where a misspelled key could drop a restriction or a setting that matters, so it turns the app off. With `strict: true`, any unknown setting turns the app off. Users get a change the next time their per-user server starts, or after "Restart Web Server".
+The assistant's settings are in `/etc/ood/config/apps/ood-agent/config.yml`, owned by root and writable only by root. A setting with a value the app can't use turns it off, and the page then says the assistant is not available; the reason is in the user's per-user server log. A setting the app doesn't know is ignored and logged as `ood-agent: settings: ignored unknown setting <name>`, except at the top level and in `model`, `models`, `model_access`, `tools`, `servers`, `limits`, `approvals`, `prompt` and `storage`, where a misspelled key could drop a restriction or a setting that matters, so it turns the app off. With `strict: true`, any unknown setting turns the app off. Users get a change the next time their per-user server starts, or after "Restart Web Server".
 
 ```yaml
 enabled: true
@@ -16,6 +16,7 @@ model:
 | `model.base_url` | | The chat completions endpoint, ending before `/chat/completions`. It must be https, or http to `localhost`, `127.x.x.x` or `[::1]` on the portal host on a port below 1024, or on any port with `model.local_http` |
 | `model.local_http` | `false` | `true` allows http to `localhost`, `127.x.x.x` or `[::1]` on any port, such as vLLM's 8000 or Ollama's 11434, for `model.base_url` and `approvals.injection_base_url`. https in front of the model, or a port below 1024, is preferred; set this only on a host where no other user can take that port. On such a port the address names `127.0.0.1` or `[::1]`, not `localhost`. It is refused when neither address is http to this host |
 | `model.name` | | The model name sent with each request |
+| `models`, `model_access` | none | Several models and who may use which, in place of `model`; see [Several models](#several-models) |
 | `model.api_key_file` | none | A key file under `~/.config/ondemand/`, such as `~/.config/ondemand/ood-agent/key`. Any other path turns the app off; see [The model key](models.md#the-model-key) |
 | `ood_api.command` | `/var/www/ood/apps/sys/ood-api/bin/mcp-stdio` | ood-api's stdio helper |
 | `tools.writes` | `[]` | Tool names to treat as changes, needing approval, whatever the tool says about itself. `<server>__<tool>` names one server's tool; a name without a prefix names ood-api's tool of that name and the tool of that name on every other server. Listing ood-api's `check_submit_job` here, or in `tools.off`, leaves out the Slurm check on job cards |
@@ -60,17 +61,17 @@ model:
 | `limits.turns_running` | `3` | Turns one user can have running at once, across conversations; a question past that is refused, and the user is asked to send it again when one ends |
 | `limits.tool_result_bytes` | `32768` | A longer tool result is cut to this size, in what the model sees and in the stored conversation, the page, the export and the injection check |
 | `limits.preview_chars` | `8000` | A change whose card would be longer is refused rather than shown in part |
-| `context.window_tokens` | `131072` | The model's context size, in tokens |
-| `context.reply_tokens` | a quarter of `window_tokens`, at most `8192` | Room kept for the reply. When set, it is also sent as each request's `max_tokens`; left unset, the model endpoint's own limit applies |
-| `context.clear_after_tokens` | about 34% of `window_tokens` (`45000`) | Past this size, results of reads from earlier turns are set aside, oldest first |
+| `context.window_tokens` | `131072` | The model's context size, in tokens. Not with `models`; set `window_tokens` on each entry |
+| `context.reply_tokens` | a quarter of `window_tokens`, at most `8192` | Room kept for the reply. Not with `models`. When set, it is also sent as each request's `max_tokens`; left unset, the model endpoint's own limit applies |
+| `context.clear_after_tokens` | about 34% of `window_tokens` (`45000`) | Past this size, results of reads from earlier turns are set aside, oldest first. Not with `models` |
 | `context.keep_results` | `4` | The most recent read results, which are not set aside when the conversation passes `clear_after_tokens`. They can still be cut when one step's reads exceed `step_tokens`, or when the request would not fit otherwise |
-| `context.step_tokens` | about 53% of `window_tokens` (`70000`) | Shared by the reads the model asks for at once; when they come to more, the longest are cut to their share |
+| `context.step_tokens` | about 53% of `window_tokens` (`70000`) | Shared by the reads the model asks for at once; when they come to more, the longest are cut to their share. Not with `models` |
 | `context.bytes_per_token` | `3` | UTF-8 bytes counted as one token when estimating a request's size; a number of at least 1, such as `2.5` |
 | `approvals.expire_minutes` | `30` | How long a card can wait for an answer |
 | `approvals.injection_check` | `cards` | Which reads are checked for instructions addressed to the assistant. `cards`: before a change is shown for approval, what was read in the conversation is checked and the card warns, and an answer that links outside the portal is checked too. `all`: every read is checked as the turn goes, and an answer shaped by such a read also says so, including one that asks for approval in prose. `off`: none. See [Sizing the injection check](models.md#sizing-the-injection-check) |
-| `approvals.injection_model` | the chat model | The model that does the check. Required with `injection_base_url` |
-| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity. https, or http to the portal host under the same rules as `model.base_url`, including `model.local_http` |
-| `approvals.injection_api_key_file` | none | The key for `injection_base_url`, under the same rules as `model.api_key_file`. The chat model's key is never sent to the check's endpoint |
+| `approvals.injection_model` | the chat model | The model that does the check. Required with `injection_base_url`. Not with `models`; use each entry's `check` |
+| `approvals.injection_base_url` | the chat endpoint | An OpenAI-compatible endpoint of its own for the check, such as a small model on other hardware, so checks do not take the chat endpoint's capacity. https, or http to the portal host under the same rules as `model.base_url`, including `model.local_http`. Not with `models` |
+| `approvals.injection_api_key_file` | none | The key for `injection_base_url`, under the same rules as `model.api_key_file`. The chat model's key is never sent to the check's endpoint. Not with `models` |
 | `ui.name`, `ui.welcome`, `ui.starters` | "Assistant", "Ask about your jobs and files.", none | The page's title, welcome text and suggested first questions |
 | `ui.disclaimer` | "AI can make mistakes. Don't share passwords or secrets." | Shown under the message box; `""` for none |
 | `ui.support_url`, `ui.privacy_url` | none | Links shown with the disclaimer; an http or https address, or a path starting with `/` |
@@ -79,6 +80,62 @@ model:
 | `storage.host_name` | the host's short name | The name of this portal host in the conversation store; see below |
 
 `limits.write_seconds` must be less than `limits.turn_seconds`. `context.reply_tokens` must be less than `context.window_tokens`, and `context.clear_after_tokens` and `context.step_tokens` must be less than the difference.
+
+## Several models
+
+A site with one model uses `model:`. A site that wants different models for different people, or a stricter model for sensitive work, uses `models:` and `model_access:` instead. A file with both `model:` and `models:` turns the app off, and so does `model_access:` without `models:`. A settings file with only `model:` works as it always has.
+
+```yaml
+models:
+  general:
+    base_url: https://llm.example.edu/v1
+    name: qwen-122b
+    display: Qwen 122B
+    class: general
+    window_tokens: 131072
+    api_key_file: ~/.config/ondemand/ood-agent/key
+    check: general-check
+  general-check:
+    base_url: https://llm2.example.edu/v1
+    name: qwen-8b
+    class: general
+    window_tokens: 32768
+  secure:
+    base_url: https://secure-llm.example.edu/v1
+    name: qwen-122b
+    class: restricted
+    window_tokens: 131072
+    check: secure
+  osc-project:
+    base_url: "https://{project}.ai-beta.osc.edu/api"
+    name: qwen35-122b-fp8
+    class: general
+    window_tokens: 40960
+    project_groups: "PZS[0-9]+"
+model_access:
+  restricted:
+    - groups: [hipaa-*, cui-*]
+      use: [secure]
+  rules:
+    - groups: [staff]
+      use: [osc-project, general]
+      checks: [general-check]
+    - use: [general]
+      checks: [general-check]
+  none: "No model is set up for your account. Contact research-computing@example.edu."
+```
+
+Each entry under `models` is named with a lowercase letter followed by lowercase letters, digits and `-`, at most 32 characters. An entry takes `base_url`, `name`, `class`, `window_tokens`, `api_key_file`, `local_http`, `check`, `project_groups` and `display`. `display`, at most 60 characters, is the name shown to users in the "Model:" label under the message box and in the "Answered by" line; the entry's own name under `models`, such as `general`, is used when it is unset. Display names are shown to the users who may use that model, and in the conversations it answered, so they should not reveal anything sensitive. `base_url`, `name`, `class` and `window_tokens` are required. `base_url`, `name`, `api_key_file` and `local_http` mean what they do under `model`, and each entry has its own key file, which is read only for that entry and sent only to its own address. `window_tokens` is the entry's context size. The settings that follow from it, `reply_tokens`, `clear_after_tokens` and `step_tokens`, are worked out for each entry as in [Long conversations](#long-conversations). `context.keep_results` and `context.bytes_per_token` stay global and apply to every entry.
+
+`class` is `general` or `restricted`, restricted being the stricter. A conversation moves to a stricter class only when the user's access changed, never to a less strict one. `check` names the entry that runs the injection check for this one, itself unless set, and it must be of the same class or a stricter one, and every rule that lists this entry must list its check too, in `use` or in `checks`. These settings turn the app off with `models`, since each entry has its own: `approvals.injection_model`, `approvals.injection_base_url`, `approvals.injection_api_key_file`, `context.window_tokens`, `context.reply_tokens`, `context.clear_after_tokens` and `context.step_tokens`.
+
+`model_access` says who may use which entry. A user's groups are matched against `groups`, each name or pattern with `*` standing for any run of characters, and the whole group name must match. A group name holds only letters, digits, `.`, `_`, `@`, `-`, spaces and `*`. `restricted` rules apply whatever their order, and a user matching any of them gets only restricted entries, so every entry they name must be `class: restricted` and each needs `groups`. `rules` are for users matching no restricted rule, and the first that matches gives the list; a rule without `groups`, which should be last, matches everyone. A list is in order of preference, and a later entry is used only when an earlier one is unavailable, within the conversation's class. Restricted rules also match the groups the app started with, without regard to case. A rule may also have `checks`, a list of entries the injection check may run on for its users without being offered for chat, so a model that only checks other models need not be one a user can be sent to; `checks` follows the same rules as `use`, and in a restricted rule must be `class: restricted`. An ordinary rule may name a restricted entry, so a general user can be given a stricter model. `none` is shown to a user left with nothing.
+
+An entry whose `base_url` holds `{project}` is for sites that bill or limit by project, such as OSC. `{project}` is the only template, may appear once, and must be the whole first label of the host of an https address, as in `https://{project}.ai-beta.osc.edu/api`. The entry then needs `project_groups`, a regular expression that a group name must match in full to count as a project, and `{project}` is filled from the user's matching group, lowercased. `project_groups` is allowed only with `{project}`. A `{project}` entry is checked only by a `{project}` entry, and a plain entry only by a plain one.
+
+`models` and `model_access` are guarded: an unknown key or any mistake in them turns the app off, with a message naming the setting. Settings are read once at startup, so a change needs a restart of the per-user server. Conversations started before a catalog was set up are pinned to an entry on their next turn.
+
+This guards against the model and against mistakes, not against the user. The assistant runs as the user, in the user's own per-user server, and the settings file is readable by every user, so it holds no keys and anyone can read the group names and addresses in it.
 
 ## Profiles
 
@@ -123,7 +180,7 @@ Each running turn calls the model and holds one tool helper, about 50 MB, on the
 
 ## Conversations
 
-Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, with no text from the conversation, so a site can count them. Ratings are sent with `PUT api/threads/:id/messages/:message_id/rating` and `{ "rating": "helpful" | "not_helpful" }`. Free-text feedback on a not-helpful rating, at most 500 characters, is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
+Conversations can be renamed, pinned, archived, and exported as a Markdown file of the questions, answers and tools used. An answer can be tried again, unless it asked for a change, and the earlier answer stays in the export. Users can rate an answer helpful or not helpful, for the site's support team, and the model never sees the rating. Each rating is written to the user's per-user server log as `ood-agent: rating not_helpful conversation=… message=… model=…`, which with several models reads `model=<entry> host=<host>[ project=<p>]`, or `model=unknown` where the answer recorded none, with no text from the conversation, so a site can count them. Ratings are sent with `PUT api/threads/:id/messages/:message_id/rating` and `{ "rating": "helpful" | "not_helpful" }`. Free-text feedback on a not-helpful rating, at most 500 characters, is accepted but not kept yet, until the assistant has somewhere on the site's side to send it.
 
 Conversations are kept in each user's home, under `~/<portal>/data/sys/ood-agent/<host>/`, where Open OnDemand's own apps keep their data, with `<portal>` being `OOD_PORTAL` from the per-user server's environment, or `ondemand`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 

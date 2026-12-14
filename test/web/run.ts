@@ -11,6 +11,8 @@ import { build as esbuild } from 'esbuild';
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
 import { DIMENSION_LABELS, MAX_SERIES, PALETTE, captionLines, formatDay, chartCsv, chartFileName, isChartWorthy, parsePayload, periods, shownCount, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
 import { createApp } from '../../server/http/app.js';
+import type { RunnerModels } from '../../server/agent/run.js';
+import { GroupsUnavailable } from '../../server/models/groups.js';
 import type { Settings } from '../../server/settings.js';
 import { randomId } from '../../server/store/files.js';
 import { aggregateChart } from '../helpers/chart.js';
@@ -141,11 +143,11 @@ function withXdmod(h: Harness): Settings {
   return { ...h.settings, servers: { xdmod } };
 }
 
-async function serve(h: Harness, settings: Settings = h.settings): Promise<{ server: Server; url: string }> {
+async function serve(h: Harness, settings: Settings = h.settings, models?: RunnerModels): Promise<{ server: Server; url: string }> {
   const app = createApp({
     base: BASE_PATH,
     publicDir: join(ROOT, 'public'),
-    state: { enabled: true, settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer },
+    state: { enabled: true, settings, store: h.store, runner: h.runner, connections: h.connections, probe: h.startServer, ...(models ? { models } : {}) },
   });
   // A stand-in for Dashboard pages on the same origin, with the Dashboard's
   // CSP, Bootstrap's variables and the site's loader from dashboard/.
@@ -232,6 +234,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     check('config: name in the heading and the welcome', (await page.locator('#oa-title').textContent())?.trim() === 'Cluster Assistant' && (await page.locator('.welcome h2').textContent()) === 'Cluster Assistant');
     check('config: the disclaimer under the message box, in the ACCESS wording', (await page.locator('.disclaimer').textContent())?.trim() === "AI can make mistakes. Don't share passwords or secrets.");
     check('config: welcome text and 3 starters on the empty thread', (await page.locator('.welcome p').first().textContent())?.startsWith('Ask about your jobs') === true && (await page.locator('.starter').count()) === 3);
+    check('single model: no model label, and the meta row does not wrap, so a long notice and the hint stay as they were', (await page.locator('.model-label').count()) === 0 && (await style(page, '.composer-meta', 'flexWrap')) === 'nowrap' && (await style(page, '.hint', 'marginInlineStart')) === '0px');
     await page.waitForTimeout(200);
     check('theme: accent from api/config on the send button', (await style(page, '.send', 'backgroundColor')) === 'rgb(11, 110, 79)');
     check('theme: built-in light palette with no theme background', (await shadow<string>(page, '(r) => r.querySelector(".oa").dataset.scheme')) === 'light');
@@ -1689,6 +1692,238 @@ async function unconfigured(browser: Browser, url: string): Promise<void> {
   await context.close().catch(() => {});
 }
 
+const openList = async (page: Page): Promise<void> => {
+  if (!(await page.locator('.side').isVisible())) await page.locator('.list-toggle').click();
+};
+
+/** With a catalog of models and two projects, a new conversation chooses one. */
+async function projectPicker(browser: Browser): Promise<void> {
+  let unreadable = false;
+  const groups = async () => {
+    if (unreadable) throw new GroupsUnavailable('id failed');
+    return ['PZS0694', 'PZS0001'];
+  };
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const ph = await harness({}, undefined, {
+    catalog: {
+      entries: { p: { ...plain, base_url: 'https://{project}.ai.example.edu/v1', project_groups: 'PZS[0-9]+' }, a: { ...plain, display: 'Alpha' }, hidden: { ...plain, display: 'Hidden model' } },
+      access: { rules: [{ use: ['p', 'a'] }] },
+      fakes: ['pzs0001', 'pzs0694'],
+      groups,
+    },
+  });
+  if (ph.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+  const { server, url } = await serve(ph, ph.settings, { pool: ph.pool!, catalog: ph.settings.source.catalog, groups });
+  const { context, page, state } = await open(browser, url);
+  await section('project picker', async () => {
+    await page.locator('select.project-select').waitFor();
+    const picker = page.getByLabel('Project', { exact: true });
+    check('project picker: a new conversation shows a labelled select of the projects', (await picker.count()) === 1 && (await picker.evaluate((n) => n.tagName)) === 'SELECT' && (await picker.locator('option').allTextContents()).join() === 'pzs0001,pzs0694', (await picker.locator('option').allTextContents()).join('|'));
+    await picker.focus();
+    check('project picker: it takes keyboard focus', (await focused(page))?.tag === 'select');
+    await picker.selectOption('pzs0694');
+    ph.fakes.pzs0694!.push({ text: 'From the project.' });
+    await ask(page, 'first question');
+    await page.locator('.msg-assistant', { hasText: 'From the project.' }).waitFor();
+    await idle(page);
+    const sent = runPosts(state).at(-1) as unknown as { forwardedProps?: { project?: string; regenerate?: boolean } };
+    check('project picker: the choice goes with the first message', sent.forwardedProps?.project === 'pzs0694' && sent.forwardedProps.regenerate === undefined, JSON.stringify(sent.forwardedProps));
+    await page.locator('.model-label', { hasText: 'Project: pzs0694' }).waitFor();
+    check('project picker: the pinned conversation shows its project and no picker', (await page.getByLabel('Project', { exact: true }).count()) === 0 && (await page.locator('.model-label').textContent())?.trim() === 'Model: p · Project: pzs0694' && (await page.locator('.project-line').count()) === 0, (await page.locator('.model-label').textContent()) ?? '');
+    await page.locator('.new').click();
+    check('model label: a new conversation names the model it would get', (await page.locator('.model-label').textContent())?.trim() === 'Model: p' && (await page.locator('.model-label').getAttribute('aria-live')) === 'polite', (await page.locator('.model-label').textContent()) ?? '');
+    check('project picker: another new conversation offers the picker again', (await page.getByLabel('Project', { exact: true }).count()) === 1 && (await page.locator('.project-line').count()) === 0);
+    await openList(page);
+    await page.locator('.row', { hasText: 'first question' }).locator('.row-open').click();
+    await page.locator('.msg-assistant', { hasText: 'From the project.' }).waitFor();
+    check('project picker: an existing conversation shows no picker', (await page.getByLabel('Project', { exact: true }).count()) === 0);
+    await axe(page, 'project line');
+  });
+  await section('project picker: choose after the fact', async () => {
+    // A question sent without a project, as an older page would, waits for one.
+    const waiting = ph.store.create().id;
+    const response = await fetch(`${url}api/threads/${waiting}/runs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', origin: new URL(url).origin },
+      body: JSON.stringify({ threadId: waiting, runId: randomId(), messages: [{ id: randomId(), role: 'user', content: 'which project?' }] }),
+    });
+    await response.text();
+    await page.reload();
+    await openList(page);
+    await page.locator('.row', { hasText: 'which project?' }).locator('.row-open').click();
+    await page.locator('.msg-assistant', { hasText: 'Choose which project' }).waitFor();
+    const picker = page.getByLabel('Project', { exact: true });
+    const retry = page.locator('.project-retry');
+    check('project picker: after a choose-project note the picker offers Try again', (await picker.count()) === 1 && (await retry.count()) === 1 && (await retry.textContent())?.trim() === 'Try again');
+    check('project picker: the thread has no second Try again', (await page.locator('[data-act="retry"]').count()) === 0);
+    await picker.selectOption('pzs0001');
+    ph.fakes.pzs0001!.push({ text: 'From project one.' });
+    await retry.click();
+    await page.locator('.msg-assistant', { hasText: 'From project one.' }).waitFor();
+    await idle(page);
+    const sent = runPosts(state).at(-1) as unknown as { forwardedProps?: { project?: string; regenerate?: boolean } };
+    check('project picker: Try again sends a regenerate carrying the project', sent.forwardedProps?.regenerate === true && sent.forwardedProps.project === 'pzs0001', JSON.stringify(sent.forwardedProps));
+    await page.locator('.model-label', { hasText: 'Project: pzs0001' }).waitFor();
+    check('project picker: the conversation then shows its project', (await page.locator('.model-label').textContent())?.trim() === 'Model: p · Project: pzs0001' && (await page.getByLabel('Project', { exact: true }).count()) === 0);
+  });
+  await section('project picker: a page loaded while the groups were unreadable still offers the picker', async () => {
+    const waitingId = ph.store.create().id;
+    const post = async () => {
+      const response = await fetch(`${url}api/threads/${waitingId}/runs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: new URL(url).origin },
+        body: JSON.stringify({ threadId: waitingId, runId: randomId(), messages: [{ id: randomId(), role: 'user', content: 'late project?' }] }),
+      });
+      await response.text();
+    };
+    await post();
+    unreadable = true;
+    await page.reload();
+    check('project picker: no projects at page load means no picker on a new conversation', (await page.getByLabel('Project', { exact: true }).count()) === 0);
+    unreadable = false;
+    await openList(page);
+    await page.locator('.row', { hasText: 'late project?' }).locator('.row-open').click();
+    await page.locator('.msg-assistant', { hasText: 'Choose which project' }).waitFor();
+    await page.getByLabel('Project', { exact: true }).waitFor();
+    check('project picker: a choose-project note brings the picker and Try again after the page loaded without projects', (await page.locator('.project-retry').count()) === 1);
+  });
+  await section('refusals: Try again only where trying again can help', async () => {
+    const refused = (title: string, refusal: string) => {
+      const id = ph.store.create().id;
+      return ph.store.change(id, (c) => {
+        const at = new Date().toISOString();
+        c.title = title;
+        c.messages.push({ id: randomId(), role: 'user', content: `asked ${title}`, createdAt: at }, { id: randomId(), role: 'note', content: `Refused ${title}.`, refusal: refusal as never, createdAt: at });
+      });
+    };
+    await refused('refusal unavailable', 'unavailable');
+    await refused('refusal access_changed', 'access_changed');
+    await refused('refusal no_model', 'no_model');
+    await page.reload();
+    const retries = async (title: string) => {
+      await openList(page);
+      await page.locator('.row', { hasText: title }).locator('.row-open').click();
+      await page.locator('.msg-assistant', { hasText: `Refused ${title}.` }).waitFor();
+      return page.locator('[data-act="retry"]').count();
+    };
+    check('refusals: unavailable offers Try again', (await retries('refusal unavailable')) === 1);
+    check('refusals: access changed does not', (await retries('refusal access_changed')) === 0);
+    check('refusals: no model does not', (await retries('refusal no_model')) === 0);
+  });
+  await section('project picker: a moved conversation says so', async () => {
+    const seed = (id: string, model: Record<string, string>) =>
+      ph.store.change(id, (c) => {
+        const at = new Date().toISOString();
+        c.title = `moved ${model.moved_why}`;
+        c.messages.push({ id: randomId(), role: 'user', content: `asked ${model.moved_why}`, createdAt: at }, { id: randomId(), role: 'assistant', content: `Answer ${model.moved_why}.`, createdAt: at, model: { host: 'llm.example.edu', ...model } as never });
+      });
+    const unavailable = ph.store.create().id;
+    const access = ph.store.create().id;
+    const plainId = ph.store.create().id;
+    await seed(unavailable, { entry: 'b', moved_from: 'a', moved_why: 'unavailable' });
+    await seed(access, { entry: 'b', moved_from: 'a', moved_why: 'access' });
+    await seed(plainId, { entry: 'a', moved_why: 'none' });
+    await page.reload();
+    const shown = async (title: string, answer: string) => {
+      await openList(page);
+      await page.locator('.row', { hasText: title }).locator('.row-open').click();
+      await page.locator('.msg-assistant', { hasText: answer }).waitFor();
+      return (await page.locator('.msg-assistant', { hasText: answer }).locator('.moved').allTextContents()).map((x) => x.trim());
+    };
+    check('moved: an answer after a model was unavailable says which model answered', (await shown('moved unavailable', 'Answer unavailable.')).join() === 'Answered by b; Alpha was unavailable.', 'display names, falling back to the id');
+    check('moved: an answer after access changed says so', (await shown('moved access', 'Answer access.')).join() === 'Answered by b; your access changed.');
+    check('moved: an answer that did not move says nothing', (await shown('moved none', 'Answer none.')).length === 0);
+    // Three answers in a row that each record a move from a to b say so once; a switch back to a and to b again says so again.
+    const run = ph.store.create().id;
+    await ph.store.change(run, (c) => {
+      const at = new Date().toISOString();
+      c.title = 'moved run';
+      const answer = (text: string, model: Record<string, string>) => c.messages.push({ id: randomId(), role: 'user', content: `q ${text}`, createdAt: at }, { id: randomId(), role: 'assistant', content: text, createdAt: at, model: { host: 'llm.example.edu', ...model } as never });
+      answer('Run one.', { entry: 'b', moved_from: 'a', moved_why: 'unavailable' });
+      answer('Run two.', { entry: 'b', moved_from: 'a', moved_why: 'unavailable' });
+      answer('Run three.', { entry: 'b', moved_from: 'a', moved_why: 'unavailable' });
+      answer('Run four.', { entry: 'a' });
+      answer('Run five.', { entry: 'b', moved_from: 'a', moved_why: 'unavailable' });
+    });
+    await page.reload();
+    const lines: string[] = [];
+    for (const text of ['Run one.', 'Run two.', 'Run three.', 'Run four.', 'Run five.']) lines.push(String((await shown('moved run', text)).length));
+    check('moved: only the first of three answers from the same other model says so, and again at the switch back to it', lines.join() === '1,0,0,0,1', lines.join());
+    // A conversation answered by an entry the user can no longer use still names it by its display name.
+    const lost = ph.store.create().id;
+    await ph.store.change(lost, (c) => {
+      const at = new Date().toISOString();
+      c.title = 'moved lost';
+      c.messages.push({ id: randomId(), role: 'user', content: 'asked lost', createdAt: at }, { id: randomId(), role: 'assistant', content: 'Answer lost.', createdAt: at, model: { host: 'llm.example.edu', entry: 'hidden', moved_from: 'a', moved_why: 'access' } as never });
+    });
+    await page.reload();
+    check('moved: an entry the user can no longer use still shows its display name in the conversation it answered', (await shown('moved lost', 'Answer lost.')).join() === 'Answered by Hidden model; your access changed.');
+    await axe(page, 'moved line');
+  });
+  // Live: a model that stays down moves every turn, and the page says so once.
+  const lh = await harness({}, undefined, {
+    catalog: { entries: { a: plain, b: plain }, access: { rules: [{ use: ['a', 'b'] }] }, groups: async () => [] },
+  });
+  if (lh.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+  const live = await serve(lh, lh.settings, { pool: lh.pool!, catalog: lh.settings.source.catalog, groups: async () => [] });
+  const opened = await open(browser, live.url);
+  await section('moved line: said once while the model stays down', async () => {
+    lh.fakes.a!.push({ status: 503, error: 'overloaded' });
+    lh.fakes.b!.push({ text: 'Live one.' }, { text: 'Live two.' });
+    await ask(opened.page, 'first live');
+    await opened.page.locator('.msg-assistant', { hasText: 'Live one.' }).waitFor();
+    await idle(opened.page);
+    await ask(opened.page, 'second live');
+    await opened.page.locator('.msg-assistant', { hasText: 'Live two.' }).waitFor();
+    await idle(opened.page);
+    const lines = (await opened.page.locator('.moved').allTextContents()).map((x) => x.trim());
+    // `a` failed, so a new conversation is told it would get `b`, not the entry that is down.
+    await opened.page.locator('.new').click();
+    await opened.page.locator('.model-label', { hasText: 'Model: b' }).waitFor();
+    check('model label: after an entry failed, a new conversation names the next one', ((await opened.page.locator('.model-label').textContent()) ?? '').trim() === 'Model: b');
+    check('moved: two answers from the same other model show the line once', lines.join('|') === 'Answered by b; a was unavailable.', lines.join('|'));
+  });
+  await opened.context.close().catch(() => {});
+  live.server.closeAllConnections();
+  live.server.close();
+  await lh.close();
+  await context.close().catch(() => {});
+  server.closeAllConnections();
+  server.close();
+  await ph.close();
+}
+
+/** An answer that moves to another model during a turn says so as it arrives, before any reload. */
+async function movedLive(browser: Browser): Promise<void> {
+  const groups = async () => [];
+  const plain = { name: 'm', class: 'general', window_tokens: 131072 };
+  const mh = await harness({}, undefined, { catalog: { entries: { a: plain, b: plain }, access: { rules: [{ use: ['a', 'b'] }] }, groups } });
+  if (mh.settings.source.kind !== 'catalog') throw new Error('not a catalog');
+  const { server, url } = await serve(mh, mh.settings, { pool: mh.pool!, catalog: mh.settings.source.catalog, groups });
+  const { context, page } = await open(browser, url);
+  await section('moved: live', async () => {
+    // The page reloads the saved conversation when a run ends. Holding that
+    // request back shows what the stream alone put on the page.
+    const held: Array<() => void> = [];
+    await page.route(/\/api\/threads\/[^/?]+$/, (route) => void held.push(() => void route.continue()));
+    mh.fakes.a!.push({ status: 503, error: 'overloaded' });
+    mh.fakes.b!.push({ text: 'From B, live.' });
+    await ask(page, 'which model?');
+    const answer = page.locator('.msg-assistant', { hasText: 'From B, live.' });
+    await answer.waitFor();
+    await answer.locator('.moved').waitFor();
+    check('moved live: the line is on the page as the answer arrives, before any reload', ((await answer.locator('.moved').textContent()) ?? '').trim() === 'Answered by b; a was unavailable.' && held.length > 0, String(held.length));
+    for (const release of held) release();
+    await page.unroute(/\/api\/threads\/[^/?]+$/, undefined);
+    await idle(page);
+    check('moved live: and after the reload', (await page.locator('.msg-assistant', { hasText: 'From B, live.' }).locator('.moved').count()) === 1);
+  });
+  await context.close().catch(() => {});
+  server.closeAllConnections();
+  server.close();
+  await mh.close();
+}
+
 async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
   await section('dark', async () => {
     const { context, page, state } = await open(browser, url, { colorScheme: 'dark' });
@@ -2565,6 +2800,8 @@ void (async () => {
     await darkAndNarrow(browser, url);
     await widget(browser, h, url);
     await keepAlive(browser, url);
+    await projectPicker(browser);
+    await movedLive(browser);
     await charts(browser);
   } finally {
     await browser.close();

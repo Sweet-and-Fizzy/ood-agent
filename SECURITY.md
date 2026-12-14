@@ -38,6 +38,10 @@ Each request carries the conversation, including the text of files and job outpu
 
 A tool server at a `url` gets the arguments of each call to its tools, which can include what the model read from the user's files, so it is another place data goes. Its address follows the same rules, with `servers.<name>.local_http` in place of `model.local_http`; see [Servers at a url](docs/tool-servers.md#servers-at-a-url).
 
+## Choosing the model
+
+With `models` and `model_access`, the site decides which model each user's conversations go to, such as a stricter model for users in a sensitive group. This guards against the model and against mistakes, not against the user. The assistant runs as the user and the settings are readable by every user, so a user can reach any endpoint listed, with any key they can read, themselves. Sensitive data is protected by the endpoints' own authentication and network controls, not by this choice. A conversation never moves to a less strict class of model. Each answer records the entry, the endpoint's host and the project, so a site can see where a conversation went. Group membership is read from the system on every turn, so a user added to a group is affected from their next turn. Restricted rules also check the groups the user's per-user server started with, so removal from a restricted group takes effect when that server restarts. A turn whose groups cannot be read is refused.
+
 ## Links in answers
 
 Answers are rendered as Markdown with no images, no styles and no script. Links may point to `http`, `https`, `mailto` or a portal path a tool gave, and each external link shows its host beside it.

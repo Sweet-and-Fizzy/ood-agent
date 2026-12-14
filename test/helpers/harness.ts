@@ -11,6 +11,8 @@ import { Emitter } from '../../server/agent/emitter.js';
 import { Runner, readRunInput, type StartServer } from '../../server/agent/run.js';
 import { Connections, startServerFor } from '../../server/connect.js';
 import { ModelClient } from '../../server/model/client.js';
+import type { ModelCatalog } from '../../server/models/catalog.js';
+import { ModelPool } from '../../server/models/pool.js';
 import { interpret, type Settings } from '../../server/settings.js';
 import { Store } from '../../server/store/conversations.js';
 import { setServerDisplays } from '../../server/tools/names.js';
@@ -38,6 +40,27 @@ export interface FakeServer {
   instructionsOff?: boolean;
 }
 
+/**
+ * A catalog of models in place of the model: block. Each entry gets a fake
+ * model of its own, at its base_url unless the entry gives one. A {project}
+ * entry's address is https and cannot be listened on, so a request to
+ * `https://<name>.…` goes to the extra fake `<name>` from `fakes`.
+ */
+export interface CatalogOptions {
+  /** The models: block, by entry; base_url may be left out. */
+  entries: Record<string, Record<string, unknown>>;
+  /** The model_access: block. */
+  access: Record<string, unknown>;
+  /** Extra fakes, each standing for one project's address. */
+  fakes?: string[];
+  /** The user's current groups, asked on every turn. */
+  groups: () => Promise<string[]>;
+  /** The groups the process started with, which also decide restricted rules; none when unset. */
+  processGroups?: () => Promise<string[]>;
+  /** How long a failed entry is out of service; the pool's default otherwise. */
+  downSeconds?: number;
+}
+
 export interface HarnessOptions {
   servers?: Record<string, FakeServer>;
   /** Gives the injection check a fake endpoint of its own, as approvals.injection_base_url does. */
@@ -46,6 +69,7 @@ export interface HarnessOptions {
   allowHttpConnect?: boolean;
   /** The runner's checkpoint, called at fixed points of a run. */
   checkpoint?: (point: string) => Promise<void> | void;
+  catalog?: CatalogOptions;
 }
 
 /** Where an extra server's fake writes: its calls, its environment (TZ and names), and the token it read. */
@@ -56,7 +80,12 @@ export interface ServerLogs {
 }
 
 export interface Harness {
+  /** The model's fake, or with a catalog the first entry's. */
   model: FakeModel;
+  /** With a catalog, every fake: one per entry, by entry, and the extra ones, by name. */
+  fakes: Record<string, FakeModel>;
+  /** With a catalog, the pool the runner chooses from. */
+  pool: ModelPool | undefined;
   /** The check's own endpoint, with options.checkEndpoint. */
   checkModel: FakeModel | undefined;
   store: Store;
@@ -90,7 +119,10 @@ after(async () => {
 });
 
 export async function harness(settingsOverrides: Record<string, unknown> = {}, now?: () => number, options: HarnessOptions = {}): Promise<Harness> {
-  const model = await startFakeModel();
+  const catalog = options.catalog;
+  const fakes: Record<string, FakeModel> = {};
+  for (const name of [...Object.keys(catalog?.entries ?? {}), ...(catalog?.fakes ?? [])]) fakes[name] = await startFakeModel();
+  const model = catalog ? fakes[Object.keys(catalog.entries)[0]!]! : await startFakeModel();
   const checkModel = options.checkEndpoint ? await startFakeModel() : undefined;
   const { command, log } = fakeToolsCommand();
   const store = new Store(mkdtempSync(join(tmpdir(), 'ood-agent-store-')));
@@ -114,9 +146,15 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
       ...(fake.instructionsOff ? { instructions: false } : {}),
     };
   }
+  const modelSettings = catalog
+    ? {
+        models: Object.fromEntries(Object.entries(catalog.entries).map(([id, entry]) => [id, { base_url: fakes[id]!.url, ...entry }])),
+        model_access: catalog.access,
+      }
+    : { model: { base_url: model.url, name: 'm' } };
   const loaded = interpret({
     enabled: true,
-    model: { base_url: model.url, name: 'm' },
+    ...modelSettings,
     ood_api: { command },
     ...(options.servers ? { servers: serverSettings } : {}),
     ...settingsOverrides,
@@ -138,11 +176,37 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     children.add(child);
     return child;
   };
+  let pool: ModelPool | undefined;
+  let models: { pool: ModelPool; catalog: ModelCatalog; groups: () => Promise<string[]>; processGroups?: () => Promise<string[]> } | undefined;
+  if (catalog) {
+    if (settings.source.kind !== 'catalog') throw new Error('the catalog settings did not load as a catalog');
+    const own = new Set(Object.keys(catalog.entries).map((id) => fakes[id]!.url));
+    pool = new ModelPool(settings.source.catalog, {
+      ...(now ? { now } : {}),
+      ...(catalog.downSeconds !== undefined ? { downSeconds: catalog.downSeconds } : {}),
+      makeClient: (o) => {
+        let baseURL = o.baseURL;
+        if (!own.has(baseURL)) {
+          const label = new URL(baseURL).hostname.split('.')[0]!;
+          const fake = catalog.fakes?.includes(label) ? fakes[label] : undefined;
+          if (!fake) throw new Error(`the harness has no fake for ${baseURL}`);
+          baseURL = fake.url;
+        }
+        return new ModelClient({ ...o, baseURL });
+      },
+    });
+    models = { pool, catalog: settings.source.catalog, groups: catalog.groups, ...(catalog.processGroups ? { processGroups: catalog.processGroups } : {}) };
+  }
+  const modelOptions = models
+    ? { models }
+    : {
+        model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
+        ...(checkModel ? { checkModel: new ModelClient({ baseURL: checkModel.url, model: 'check', timeoutMs: settings.limits.model_seconds * 1000 }) } : {}),
+      };
   const runner = new Runner({
     settings,
     store,
-    model: new ModelClient({ baseURL: model.url, model: 'm', timeoutMs: settings.limits.model_seconds * 1000, maxTokens: settings.context.max_tokens }),
-    ...(checkModel ? { checkModel: new ModelClient({ baseURL: checkModel.url, model: 'check', timeoutMs: settings.limits.model_seconds * 1000 }) } : {}),
+    ...modelOptions,
     startServer,
     servers: ['', ...Object.keys(settings.servers)],
     connections,
@@ -164,6 +228,8 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
 
   const h: Harness = {
     model,
+    fakes,
+    pool,
     checkModel,
     store,
     runner,
@@ -194,7 +260,8 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     close: async () => {
       open.delete(h);
       await runner.settled();
-      await model.close();
+      if (catalog) await Promise.all(Object.values(fakes).map((fake) => fake.close()));
+      else await model.close();
       await checkModel?.close();
     },
   };
