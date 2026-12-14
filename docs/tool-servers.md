@@ -10,6 +10,8 @@ ood-api's tools are always offered. A site can add other MCP servers under `serv
 | [Globus](servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |
 | [Grafana](servers/grafana.md) | The site's dashboards, and node metrics through Grafana's Prometheus datasource |
 | [Prometheus](servers/prometheus.md) | Node metrics, such as CPU and memory over time, by PromQL query |
+| [Jira](servers/jira.md) | Jira and Jira Service Management through Atlassian's Rovo MCP server, with each user signed in to Atlassian |
+| [ServiceNow](servers/servicenow.md) | A ServiceNow instance's MCP server, with each user signed in to ServiceNow |
 
 ## Adding a server
 
@@ -62,7 +64,7 @@ servers:
     prompt: Search the documentation before answering a how-to question, and cite the pages you used.
 ```
 
-The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else, and one with a user name or password turns the app off. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment and takes no `connect` yet, so it suits a service that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does.
+The address is https, or plain http to the portal host itself on a port below 1024, which normally only root can listen on. `local_http: true` allows any port, for a service the site runs on the portal host; any user there can listen on such a port while the service is down, so it trusts every user of the host, and the address names `127.0.0.1` or `[::1]` rather than `localhost`, which can mean either. In development any port is allowed too. The address is used as written, and the agent follows no redirect, so give the exact address of the MCP endpoint, trailing slash and all if it has one. Every user can read the settings, so the address holds no key, in its query or anywhere else, and one with a user name or password turns the app off. Each run connects for the length of the run, does not reconnect, and ends its session after, waiting at most five seconds for the service to answer that. The agent reads at most 8 MB of any one answer. A portal host that reaches the internet only through a proxy needs `NODE_USE_ENV_PROXY`; see [Behind a proxy](installation.md#behind-a-proxy). A server at a url gets nothing from the per-user server's environment. One that needs no credential from the user, such as one that keeps its own key, as the ACCESS documentation service does, needs nothing more; one that signs each user in with OAuth, such as Jira's, takes `connect`, as [Remote servers that sign users in](#remote-servers-that-sign-users-in) says.
 
 Whatever the model puts in a tool's arguments goes to that service, and the model may put in a search what it read from the user's files. `egress: false` lets those calls run without a card, so on a service run by someone else it means that party can receive the contents of the user's files without the user approving each call. Set it only for a service the site trusts with that, as it would trust ood-api; otherwise each call shows a card. A server at a url off the portal host is itself somewhere else, so its tools show a card on every call whatever they say about where they reach, and only `egress: false` lets them run without one; a server whose url names `127.0.0.1`, `[::1]` or `localhost` follows its tools' hints as a command server does. The try-it image sets it, since everything in that image is made up.
 
@@ -136,6 +138,81 @@ The page says who the provider says signed in, from the `id_token` when `openid`
 The provider sends the browser back to the callback from its own site, so the portal's sign-in cookie must come with a top-level visit from another site. A cookie with `SameSite=Lax`, `None`, or no `SameSite` at all works; a portal whose session cookie is `SameSite=Strict` sends the callback to its own login instead, and that site uses `callback: paste`. Like Open OnDemand itself, the callback trusts every page served from the portal's address, including interactive apps under `/rnode/` and `/node/`; see [SECURITY.md](../SECURITY.md#keys-and-tokens).
 
 With `revoke_url`, Disconnect gives the tokens back to the provider, refresh token first, and so does the assistant's process when it stops, as far as the second it is given allows, as do a sign-in that another window overtook or a new one replaced. Keycloak ties all of a user's sign-ins to one client to a single session, so revoking a refresh token on one portal host would end the user's sign-in on another; a Keycloak site sets `shared_session: true`, and then only Disconnect revokes refresh tokens, while the rest give back their access tokens and drop the refresh token. Without `revoke_url`, or when the provider cannot be reached, tokens stay valid at the provider until they expire. How long a sign-in lasts is in [How long a connection lasts](#how-long-a-connection-lasts).
+
+## Remote servers that sign users in
+
+A service run by someone else, such as Atlassian's or a ServiceNow instance's MCP server, answers as the signed-in user, so each user signs in to it themselves. Give its server at a `url` the same `connect` block as in [Sign in with a provider](#sign-in-with-a-provider), with `sign_in: oauth`. The dialog offers Sign in with the server's `display`, the user signs in at the provider, and the token comes back to the assistant without the user ever seeing it. [Jira](servers/jira.md) and [ServiceNow](servers/servicenow.md) are worked examples.
+
+### What the server must support
+
+The assistant is a public client: it has no secret, since anything the per-user server can read, the user can read. A server can be used if its provider offers all of these, and the helper below checks them:
+
+- Protected-resource metadata, RFC 9728, at `/.well-known/oauth-protected-resource` on the server's address, naming the provider's authorization server.
+- The authorization-code grant with PKCE `S256` and public clients, in the authorization server's metadata.
+- For a client with no pre-registered ID, a client ID metadata document: the provider fetches the client's description from the address used as `client_id`. The authorization server's metadata says `client_id_metadata_document_supported: true` when it does. A provider that has no such support, or whose instance admin registers clients by hand, gives the site a client ID to use as `client_id` instead, as [ServiceNow](servers/servicenow.md#registering-the-client) does.
+
+### Hosting the client metadata document
+
+The document is a small JSON file with no secret in it: the client's name, its redirect addresses and `token_endpoint_auth_method: none`. The site hosts it at any public https address the provider can fetch, and that address is the `client_id`. In the default portal configuration, Open OnDemand serves `/public` from `/var/www/ood/public` without a sign-in, so a portal reachable from the internet can use `https://<portal>/public/ood-agent-client.json`. A portal the provider cannot reach uses another public host the site controls, such as a static site. One document can list the callback of every portal host, and of every server, the site connects. Check it by fetching the document's address from outside the portal's network; the provider fetches it the same way. Changing the address of the document changes `client_id`, which signs every user out.
+
+### The helper
+
+`build/oauth-client.mjs`, in the release, finds the provider from the server's address, checks it supports the above, and writes the document and the settings to paste. It never writes the settings file and holds no secret.
+
+```sh
+node build/oauth-client.mjs --server jira \
+  --url https://mcp.atlassian.com/v2/mcp \
+  --client-id https://ondemand.example.edu/public/ood-agent-client.json \
+  --redirect-uri https://ondemand.example.edu/pun/sys/ood-agent/api/connect/jira/callback \
+  --scopes "read:me read:account offline_access read:jira:agent-interface" \
+  --out ood-agent-client.json
+```
+
+`--server` is the name the server has under `servers`: lowercase letters and digits, at most 16, and not `ood`. `--redirect-uri` is the portal's callback for that server, `api/connect/<name>/callback` under the app, and is repeated once for each portal host. `--scopes` is the list the site wants; the provider's own list of scopes is printed as a comment, for reference. `--name` sets the client's name on the consent screen, "OnDemand assistant (<portal host>)" by default. Without `--out` the document is printed with the settings. The helper prints the host users will sign in at, so check it is the provider you expect, and stops with the reason if a check fails. The address of `--url` and each `--redirect-uri` must be https; a loopback http address is accepted only with `OOD_AGENT_ENV=development`. For `--redirect-uri` that is as in the settings, but the settings load a server with `connect` only at an https `url`, so a block printed for a loopback http `--url` is for trying the helper, not for the settings. It exits 0 when every check passes, 1 when a check fails and 2 when it could not run. Copy the document to the address you gave as `--client-id`, then paste the printed block under `servers` and set `display` to the name users see. The helper prints no `revoke_url`, so a site whose provider's metadata has a `revocation_endpoint` adds it as `revoke_url`.
+
+A provider the helper stops on, such as one without client ID metadata document support, can still be used if the provider registers the client another way. The admin then writes the `connect` block by hand from the authorization server's metadata: `authorization_endpoint` becomes `authorize_url`, `token_endpoint` becomes `token_url` and `revocation_endpoint` becomes `revoke_url`, and `client_id` is the ID the provider registered.
+
+### The settings
+
+```yaml
+servers:
+  tickets:
+    url: https://mcp.example.com/v1/mcp
+    display: Tickets
+    egress: false
+    connect:
+      sign_in: oauth
+      required: false
+      note: Sign in with your example.com account.
+      oauth:
+        authorize_url: https://auth.example.com/authorize
+        token_url: https://auth.example.com/token
+        revoke_url: https://auth.example.com/revoke
+        client_id: https://ondemand.example.edu/public/ood-agent-client.json
+        scopes: [read, write, offline_access]
+        refresh: true
+        redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/tickets/callback
+```
+
+The server's `url` is https, and a `local_http` or development http address cannot have `connect`. The token is always sent as `Authorization: Bearer <token>`, so `pass_as`, `check`, `check_args`, `expect_user` and `oauth.token` are refused. `oauth.resource` is the resource the token is for, sent with the sign-in and every renewal. It defaults to the server's `url`. The helper checks that the `resource` the server's protected-resource metadata publishes equals the url, and prints it. A site whose provider wants another address on the same origin sets `oauth.resource` to it by hand, or to `false` for a provider that refuses it. `issuer` is set only for a provider that sends `iss` back to the callback, which the helper does for you. `required: true` makes the model tell a user who never connected to use Connect when they ask something only this server can answer; without it the model does not suggest that, and the user finds the button on the page. A user whose token was refused is told to connect again whatever `required` says. A server at a url with `connect` is not started until the user has a token, either way.
+
+### What the assistant does with the token
+
+The token goes only to the server's own address, in the Authorization header, never in a tool's arguments, and the model never sees it. The agent follows no redirect, so a reply that points elsewhere gets no token. It is removed from everything the server's side can show: results, tool listings, errors and the log.
+
+When the server refuses the token with a 401, which happens when the user withdrew consent at the provider or the token was revoked there, the page shows Connect at once and the model tells the user to connect again. If the assistant holds a refresh token it tries one renewal at the next start. A refused change is reported as not done. When the server answers 403 with `insufficient_scope`, the token is fine but the site's `scopes` lack one a tool needs; reconnecting cannot fix it, so that call fails with a message asking the user to contact support, and the log says `ood-agent: <server> needs scope <scope>`. Add the scope to `scopes`, and users connect again to get it.
+
+### Disconnect
+
+Disconnect forgets the sign-in in the assistant, and with `revoke_url` also revokes it at the provider. A provider without a revocation endpoint, such as Atlassian, keeps the grant until its token ends or the user removes the app at the provider, on Atlassian's connected-apps page; the page for each server says where.
+
+### The server's own instructions
+
+An MCP server sends instructions when a client connects, describing how to use its tools, and Rovo's do. The assistant gives them to the model by default for any server, framed as the server's description rather than the site's or the user's, as long as they are at most 8 KB; longer ones are left out whole. They change nothing about approvals: whether a tool runs at once or on a card comes only from `tools.reads`, the tool's annotations and `egress`. Set `instructions: false` on a server to leave them out. A server's `prompt` follows them, so use it only for what is specific to the site.
+
+### What the server can do
+
+The server answers as the user, with the scopes the site asked for, so the site's `scopes` are the most it can do, and the provider's own permissions for the user still apply. Text such as a ticket or a comment is written by other people and reaches the model, which is why the tools that change things stay on cards. `egress: false` lets a tool run without a card when its annotations say it only reads, but the arguments of every call go to the provider's service, so set it only for a provider the site trusts with what the model may put there, as in [Servers at a url](#servers-at-a-url).
 
 ## How long a connection lasts
 

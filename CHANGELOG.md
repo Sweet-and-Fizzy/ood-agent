@@ -8,10 +8,13 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
+- Connect for remote MCP servers that sign users in with OAuth: a server at a `url` can have `connect`, and each user signs in to it themselves, with PKCE, no client secret and a client ID metadata document the site hosts, which `build/oauth-client.mjs` writes. The token goes only to that server, a refused token or a missing scope is reported to the user, and a server's own instructions reach the model unless `instructions: false`. [Jira](docs/servers/jira.md) and [ServiceNow](docs/servers/servicenow.md) are documented.
+- A tool server's own MCP instructions now reach the model for every server, command and url alike, on by default. Each is capped at 8 KB per server and dropped whole above that. `servers.<name>.instructions: false` turns them off for a server.
 - `connect.pass_as: {file: NAME, format: globus}` hands a signed-in server its token in a file in globus-sdk's token storage format, for globus-mcp, which reads its tokens from one. Each start of the server gets its own file, readable only by the user, kept in the assistant's data, which ood-api's file tools refuse, and deleted when the server exits. A sign-in now keeps each token's scope and the user's identity, which the file needs, so a user who connected before connects again.
 
 ### Fixed
 
+- A sign-in whose provider sends a long authorization code, such as Atlassian's of about 2,200 characters, now finishes. The limit was 2,048 and is now 4,096, and a code over it that comes back to the portal is logged.
 - When an answer ends, the page asks again which accounts are still connected, so a sign-in whose renewal failed during the answer shows Connect at once rather than up to a minute later.
 
 ## [0.3.0] - 2026-12-07

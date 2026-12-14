@@ -35,19 +35,94 @@ function bounded(error: unknown): unknown {
 }
 
 /**
+ * A server at a url refused the user's token (HTTP 401). It carries the
+ * refused secret, so the token can be marked rejected, but never in its
+ * message. Named as the SDK's UnauthorizedError, which the SDK passes on as
+ * it is rather than wrapping it.
+ */
+export class TokenRefused extends Error {
+  readonly #secret: string;
+
+  /**
+   * The provider's `error: error_description` from the 401, scrubbed, free of
+   * control characters and at most 200 long. For the log only, never the model.
+   */
+  readonly detail?: string;
+
+  constructor(display: string, secret: string, detail?: string) {
+    super(`${display} refused your sign-in. Use Connect ${display} to sign in again.`);
+    this.name = 'UnauthorizedError';
+    this.#secret = secret;
+    this.detail = detail;
+  }
+
+  /** The token that was refused; a getter, so it is in no listing or serialization of the error. */
+  get secret(): string {
+    return this.#secret;
+  }
+}
+
+/**
+ * A server at a url answered 403 insufficient_scope: the token is fine, but
+ * the site's sign-in does not ask for a permission this call needs.
+ */
+export class ScopeMissing extends Error {
+  constructor(display: string, readonly scope?: string) {
+    super(`${display} needs a permission the site hasn't set up${scope ? ` (${scope})` : ''}. Ask your site's support to add it.`);
+    this.name = 'ScopeMissing';
+  }
+}
+
+/** The scope a 403's `WWW-Authenticate: Bearer error="insufficient_scope"` names, or null when it is not one. */
+function missingScope(response: Response): { scope?: string } | null {
+  const challenge = response.headers.get('www-authenticate') ?? '';
+  if (!/^\s*bearer\b/i.test(challenge) || !/\berror\s*=\s*"?insufficient_scope"?/i.test(challenge)) return null;
+  const scope = /\bscope\s*=\s*"([^"]*)"/i.exec(challenge)?.[1] ?? /\bscope\s*=\s*([^\s,"]+)/i.exec(challenge)?.[1];
+  return scope ? { scope } : {};
+}
+
+/** The `error` and `error_description` of a 401's Bearer challenge, scrubbed, plain and capped at 200 characters. */
+function refusalDetail(response: Response, token: string): string | undefined {
+  const challenge = response.headers.get('www-authenticate') ?? '';
+  if (!/^\s*bearer\b/i.test(challenge)) return undefined;
+  const param = (name: string) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|([^\\s,"]+))`, 'i').exec(challenge);
+  const error = param('error')?.slice(1).find((v) => v !== undefined);
+  const description = param('error_description')?.slice(1).find((v) => v !== undefined);
+  const text = [error, description].filter((part): part is string => part !== undefined && part !== '').join(': ');
+  // eslint-disable-next-line no-control-regex
+  const plain = scrub(text.replace(/[\u0000-\u001f\u007f-\u009f]/g, ''), token).slice(0, 200);
+  return plain === '' ? undefined : plain;
+}
+
+/**
  * fetch for a server at a url: no redirects, since the site named this
  * address and no other, and no more than MAX_REMOTE_ANSWER_BYTES of any
  * answer, so a server that sends without end cannot fill the per-user
  * server's memory. Past the cap the download stops and `overflow` ends the
  * connection, so a request waiting on a stream of events fails at once
- * rather than at its timeout.
+ * rather than at its timeout. With a token, every request carries it as a
+ * bearer token, and a 401 becomes TokenRefused; an insufficient-scope 403
+ * becomes ScopeMissing.
  */
-function remoteFetch(overflow: () => void) {
+function remoteFetch(overflow: () => void, display: string, token?: string) {
   return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const response = await fetch(input, { ...init, redirect: 'manual' });
+    // The SDK passes a URL or string, never a Request, so init.headers is every header the request has.
+    const headers = new Headers(init?.headers);
+    if (token !== undefined) headers.set('authorization', `Bearer ${token}`);
+    const response = await fetch(input, { ...init, headers, redirect: 'manual' });
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel();
       throw new Error(`the server answered with a redirect to ${response.headers.get('location') ?? 'another address'}, which is not followed; give its exact address`);
+    }
+    if (response.status === 401 && token !== undefined) {
+      void response.body?.cancel();
+      throw new TokenRefused(display, token, refusalDetail(response, token));
+    }
+    const missing = response.status === 403 && token !== undefined ? missingScope(response) : null;
+    if (missing) {
+      void response.body?.cancel();
+      // The scope is the server's own text, so it is scrubbed like the rest of what it sends.
+      throw new ScopeMissing(display, missing.scope === undefined ? undefined : scrub(missing.scope, token ?? ''));
     }
     if (!response.body) return response;
     let seen = 0;
@@ -61,6 +136,27 @@ function remoteFetch(overflow: () => void) {
     }));
     return new Response(capped, { status: response.status, statusText: response.statusText, headers: response.headers });
   };
+}
+
+/** A TokenRefused or ScopeMissing that is the error or among its causes. */
+function refusalIn(error: unknown): TokenRefused | ScopeMissing | undefined {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (at instanceof TokenRefused || at instanceof ScopeMissing) return at;
+  }
+  return undefined;
+}
+
+/**
+ * What a url server's child, given a token, throws: a refusal as itself, and
+ * anything else as a fresh error with only its name and scrubbed message,
+ * since the SDK keeps a failed answer's whole body in an error's data and cause.
+ */
+function remoteError(error: unknown, token: string): Error {
+  const refusal = refusalIn(error);
+  if (refusal) return refusal;
+  const copy = new Error(scrub(error instanceof Error ? error.message : String(error), token));
+  if (error instanceof Error) copy.name = error.name;
+  return copy;
 }
 
 /** Replaced with the package version when the bundle is built. */
@@ -137,20 +233,23 @@ export class ToolChild {
   }
 
   /**
-   * Connects to a server at a url over MCP's Streamable HTTP. It holds no
-   * credential, so there is nothing to scrub from its answers.
+   * Connects to a server at a url over MCP's Streamable HTTP. With a token,
+   * every request carries it, and its answers, its errors and its log lines
+   * are scrubbed of it.
    */
-  static async connect(url: string, timeoutMs: number): Promise<ToolChild> {
+  static async connect(url: string, timeoutMs: number, token?: string, display?: string): Promise<ToolChild> {
     // No reconnecting: a session lasts one run, and a server must not be able to make the agent call it back without end.
     // The delays are required by the type and unused with maxRetries 0.
     const transport: StreamableHTTPClientTransport = new StreamableHTTPClientTransport(new URL(url), {
-      fetch: remoteFetch(() => void transport.close()),
+      fetch: remoteFetch(() => void transport.close(), display ?? new URL(url).host, token),
       reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1000, maxReconnectionDelay: 1000, reconnectionDelayGrowFactor: 1 },
     });
     const client = new Client({ name: 'ood-agent', version: AGENT_VERSION }, { versionNegotiation: { mode: 'auto' } });
     // Failures outside a request, such as the event stream ending, go to the log, cut short.
     client.onerror = (error) => {
-      const message = (bounded(error) as Error).message;
+      // A refused token or missing scope is logged once per run where the run handles it.
+      if (refusalIn(error) !== undefined) return;
+      const message = (bounded(scrubError(error, token)) as Error).message;
       // Reconnecting is off, so the SDK's note that it has given up says nothing the failed call does not.
       if (message.startsWith('Maximum reconnection attempts')) return;
       process.stderr.write(`ood-agent: tool server at ${new URL(url).host}: ${message}\n`);
@@ -159,9 +258,16 @@ export class ToolChild {
       await client.connect(transport, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
     } catch (error) {
       void transport.close();
-      throw bounded(error);
+      // The SDK wraps what fails its first, version-finding request; a refusal is passed on as itself.
+      throw bounded(token === undefined ? (refusalIn(error) ?? error) : remoteError(error, token));
     }
-    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown');
+    return new ToolChild(client, transport, client.getNegotiatedProtocolVersion() ?? 'unknown', token);
+  }
+
+  /** An error from a call, cut short and scrubbed; a url server's, given a token, rebuilt with nothing of its answer but the message. */
+  #surfaced(error: unknown): unknown {
+    if (this.#token !== undefined && this.transport instanceof StreamableHTTPClientTransport) return bounded(remoteError(error, this.#token));
+    return bounded(scrubError(error, this.#token));
   }
 
   /** Never serialized, so a stray JSON.stringify gets nothing of the child. */
@@ -178,8 +284,17 @@ export class ToolChild {
       const { tools } = await this.client.listTools(undefined, { timeout: timeoutMs, maxTotalTimeout: timeoutMs });
       return this.#token === undefined ? tools : (scrubValue(tools, this.#token) as Tool[]);
     } catch (error) {
-      throw bounded(scrubError(error, this.#token));
+      throw this.#surfaced(error);
     }
+  }
+
+  /** The instructions the server sent when it connected, scrubbed of the token; undefined when it sent none. */
+  instructions(): string | undefined {
+    // Typed as a string, but it is the server's; anything else counts as none.
+    const sent: unknown = this.client.getInstructions();
+    const text = typeof sent === 'string' ? sent.trim() : '';
+    if (!text) return undefined;
+    return this.#token === undefined ? text : scrub(text, this.#token);
   }
 
   /** Whether the server says it serves resources at all. */
@@ -196,7 +311,7 @@ export class ToolChild {
       const text = contents.map((part) => ('text' in part && typeof part.text === 'string' ? part.text : '')).join('\n');
       return this.#token === undefined ? text : scrub(text, this.#token);
     } catch (error) {
-      throw bounded(scrubError(error, this.#token));
+      throw this.#surfaced(error);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -214,7 +329,7 @@ export class ToolChild {
       });
       return toolResult(result, this.#token);
     } catch (error) {
-      throw bounded(scrubError(error, this.#token));
+      throw this.#surfaced(error);
     } finally {
       this.reads--;
       this.endIfDone();
@@ -232,7 +347,7 @@ export class ToolChild {
       });
       return toolResult(result, this.#token);
     } catch (error) {
-      throw bounded(scrubError(error, this.#token));
+      throw this.#surfaced(error);
     } finally {
       this.writing = false;
       this.endIfDone();

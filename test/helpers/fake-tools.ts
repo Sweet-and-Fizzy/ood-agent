@@ -13,6 +13,8 @@
 // FAKE_TOOLS_CHART_FILE, with the xdmod set, adds usage_chart, which answers with
 // text and with that JSON as structuredContent.chart, as xdmod-mcp does. When
 // the JSON is a list, its `pick` argument chooses one (the first by default).
+// FAKE_TOOLS_INSTRUCTIONS, with the xdmod set, is sent as the server's
+// instructions at initialize, with `{token}` replaced by the token it was given.
 import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
@@ -86,7 +88,8 @@ function build(): McpServer {
 const common = { delay_ms: z.number().optional(), fail: z.boolean().optional(), crash: z.boolean().optional() };
 
 function buildXdmod(): McpServer {
-  const server = new McpServer({ name: 'fake-xdmod-mcp', version: '0.0.0' });
+  const instructions = process.env.FAKE_TOOLS_INSTRUCTIONS?.replaceAll('{token}', givenToken);
+  const server = new McpServer({ name: 'fake-xdmod-mcp', version: '0.0.0' }, instructions === undefined ? undefined : { instructions });
   const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
   server.registerTool(
     'describe_xdmod',

@@ -113,6 +113,8 @@ The full walkthrough is in [docs/installation.md](docs/installation.md). In shor
 | [More tool servers](docs/tool-servers.md) | Adding any MCP server, Connect and sign-in, charts |
 | [XDMoD](docs/servers/xdmod.md) | Site and personal usage from Open XDMoD, with charts |
 | [Globus](docs/servers/globus.md) | Finding collections, listing folders, transfers and their status, once globus-mcp supports it |
+| [Jira](docs/servers/jira.md) | Jira and Jira Service Management through Atlassian's Rovo MCP server, each user signed in to Atlassian |
+| [ServiceNow](docs/servers/servicenow.md) | A ServiceNow instance's MCP server, each user signed in to ServiceNow |
 | [How it fits into Open OnDemand](docs/open-ondemand-integration.md) | The pieces, every touchpoint, where it depends on internals, and the upstream changes we'd contribute |
 | [SECURITY.md](SECURITY.md) | What the approvals protect, what they do not, and how to report a problem |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Building, testing and releasing |

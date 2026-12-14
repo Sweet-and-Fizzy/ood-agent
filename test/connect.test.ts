@@ -4,10 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Connections, NotConnected, checkToken, connectedFor, serverEnv, startServerFor } from '../server/connect.js';
+import { SignIns, ensureFresh, exchange, usable } from '../server/oauth.js';
 import { TokenFiles } from '../server/tools/token-file.js';
-import { interpret } from '../server/settings.js';
+import { interpret, type OAuth } from '../server/settings.js';
 import type { ToolChild } from '../server/tools/child.js';
 import { fakeCheckCommand } from './helpers/fake-check-command.js';
+import { fakeRemote } from './helpers/fake-remote.js';
+import { fakeProvider } from './helpers/fake-oauth.js';
 import { fakeToolsCommand } from './helpers/fake-tools-command.js';
 
 test('serverEnv passes the base names, TZ and the listed names, and nothing else', () => {
@@ -367,4 +370,200 @@ test('a process whose directory another removed makes it again and writes', () =
   rmSync(join(first, '..'), { recursive: true });
   const second = files.write('{}');
   assert.ok(existsSync(second));
+});
+
+function rejectOAuth(url = 'https://p.example'): OAuth {
+  return { authorize_url: `${url}/authorize`, token_url: `${url}/token`, revoke_url: `${url}/revoke`, client_id: 'c', scopes: ['openid'], callback: 'portal', redirect_uri: 'https://ondemand.example.edu/cb', refresh: true, shared_session: false };
+}
+
+function heldBy(connections: Connections, token: { secret: string; refresh?: string; afterRejection?: true }): void {
+  connections.setCredentialIf('jira', { tokens: { main: { expiresAt: Date.now() + 3600_000, ...token } }, verified: false, main: 'main' }, connections.generation('jira'));
+}
+
+test('reject marks the refused token only', () => {
+  const connections = new Connections();
+  const heard: string[] = [];
+  connections.onChange((kind) => heard.push(kind));
+  assert.equal(connections.reject('jira', 'anything', 1), false, 'an unconnected kind');
+  heldBy(connections, { secret: 'held', refresh: 'r' });
+  heard.length = 0;
+  const generation = connections.generation('jira');
+  assert.equal(connections.reject('jira', 'stale', 1), false, 'a stale secret');
+  assert.equal(connections.credential('jira')!.tokens.main!.rejectedAt, undefined);
+  assert.deepEqual(heard, []);
+  assert.equal(connections.reject('jira', 'held', 5), true);
+  assert.equal(connections.credential('jira')!.tokens.main!.rejectedAt, 5);
+  assert.equal(connections.credential('jira')!.tokens.main!.refresh, 'r', 'kept for the one renewal');
+  assert.deepEqual(heard, ['jira'], 'listeners hear of it');
+  assert.equal(connections.generation('jira'), generation, 'not a change that loses a sign-in or renewal in flight');
+  const marked = connections.credential('jira');
+  assert.equal(connections.reject('jira', 'held', 9), false, 'an already rejected token');
+  assert.equal(connections.credential('jira'), marked);
+  assert.equal(marked!.tokens.main!.rejectedAt, 5);
+  assert.deepEqual(heard, ['jira']);
+
+  heldBy(connections, { secret: 'renewed', refresh: 'r2', afterRejection: true });
+  assert.equal(connections.reject('jira', 'renewed', 7), true);
+  assert.equal(connections.credential('jira')!.tokens.main!.refresh, undefined, 'refused again after the renewal a rejection forced: no more renewals');
+  assert.equal(connections.credential('jira')!.tokens.main!.rejectedAt, 7);
+});
+
+type FakeOAuthProvider = Awaited<ReturnType<typeof fakeProvider>>;
+
+/** Signs in, starts a renewal held at the provider, and rejects the held token once the refresh request has arrived. */
+async function rejectDuringRenewal(provider: FakeOAuthProvider, oauth: OAuth, beforeRelease: () => void = () => {}): Promise<{ connections: Connections; held: string }> {
+  const signIns = new SignIns();
+  const { code, state } = provider.approve(signIns.start('jira', undefined, oauth));
+  const connections = new Connections();
+  connections.setCredentialIf('jira', await exchange(oauth, signIns.take(state, 'jira')!, code, undefined), 0);
+  const held = connections.get('jira', 'main')!;
+  let release = (): void => {};
+  provider.hold = new Promise((resolve) => { release = resolve; });
+  provider.lifetime = 3600;
+  const renewing = ensureFresh('jira', oauth, connections, 600_000);
+  const refreshes = () => provider.requests.filter((r) => r.grant_type === 'refresh_token').length;
+  for (let i = 0; i < 500 && refreshes() < 1; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(refreshes(), 1, 'the renewal reached the provider');
+  assert.equal(connections.reject('jira', held, Date.now()), true);
+  beforeRelease();
+  release();
+  await renewing;
+  return { connections, held };
+}
+
+test('a rejection does not lose a renewal in flight', async () => {
+  const provider = await fakeProvider({ resourceServer: false });
+  try {
+    provider.lifetime = 60;
+    const oauth = rejectOAuth(provider.url);
+    const { connections, held } = await rejectDuringRenewal(provider, oauth);
+    await new Promise((r) => setTimeout(r, 50));
+    const stored = connections.credential('jira')!.tokens.main!;
+    assert.notEqual(stored.secret, held, 'the renewal is stored');
+    assert.equal(stored.rejectedAt, undefined, 'and the token it stores is not marked');
+    assert.deepEqual(provider.revoked, [], 'not given back');
+  } finally {
+    await provider.close();
+  }
+});
+
+test('a rejection stays when the renewal in flight fails', async () => {
+  for (const failure of ['down', 'invalid_grant'] as const) {
+    const provider = await fakeProvider({ resourceServer: false });
+    try {
+      provider.lifetime = 60;
+      const oauth = rejectOAuth(provider.url);
+      const { connections, held } = await rejectDuringRenewal(provider, oauth, () => {
+        if (failure === 'down') provider.downForRefresh = true;
+        else provider.refuseRefresh = true;
+      });
+      const stored = connections.credential('jira')!.tokens.main!;
+      assert.equal(stored.secret, held, failure);
+      assert.ok(stored.rejectedAt !== undefined, `${failure}: still rejected`);
+      assert.equal(usable(oauth, connections.credential('jira')), false, `${failure}: not usable`);
+      if (failure === 'down') assert.ok(stored.renewFailedAt !== undefined && stored.refresh, 'kept for a later try');
+      else assert.equal(stored.refresh, undefined, 'the refused refresh token is dropped');
+    } finally {
+      await provider.close();
+    }
+  }
+});
+
+test('reject does nothing to a token that has simply ended', () => {
+  const connections = new Connections();
+  const at = Date.now();
+  for (const afterRejection of [false, true]) {
+    connections.setCredentialIf('jira', { tokens: { main: { secret: 'ended', expiresAt: at, refresh: 'r', ...(afterRejection ? { afterRejection: true as const } : {}) } }, verified: false, main: 'main' }, connections.generation('jira'));
+    assert.equal(connections.reject('jira', 'ended', at), false, `afterRejection: ${afterRejection}`);
+    const token = connections.credential('jira')!.tokens.main!;
+    assert.equal(token.rejectedAt, undefined);
+    assert.equal(token.refresh, 'r', 'the refresh token is kept for an ordinary renewal');
+  }
+});
+
+test('connectedFor is false for a rejected token', () => {
+  const oauth = rejectOAuth();
+  const server = { command: '/x', args: [], env: [], display: 'Jira', connect: { sign_in: 'oauth' as const, oauth, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: true } };
+  for (const refresh of ['r', undefined]) {
+    const connections = new Connections();
+    heldBy(connections, { secret: 'held', ...(refresh === undefined ? {} : { refresh }) });
+    assert.equal(connectedFor(server, connections, 'jira'), true);
+    connections.reject('jira', 'held', Date.now());
+    assert.equal(connectedFor(server, connections, 'jira'), false, `refresh token: ${refresh ?? 'none'}`);
+  }
+});
+
+/** Settings with one server at a url, `jira`, that has connect; development and allowHttpConnect let it use the test's loopback fakes. */
+function urlServerSettings(url: string, oauth: OAuth, required: boolean) {
+  const loaded = interpret({
+    enabled: true,
+    model: { base_url: 'https://m', name: 'm' },
+    servers: { jira: { url, local_http: true, display: 'Jira', connect: { sign_in: 'oauth', oauth: { ...oauth, redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/jira/callback' }, required } } },
+  }, true, { allowHttpConnect: true });
+  if (!loaded.ok) throw new Error(loaded.reason);
+  return loaded.settings;
+}
+
+test('url server not started without a usable token', async () => {
+  const remote = await fakeRemote();
+  try {
+    for (const required of [true, false]) {
+      const start = startServerFor(urlServerSettings(remote.url, rejectOAuth(), required), new Connections(), 5_000, () => Promise.reject(new Error('no')));
+      const error = await start('jira').then(() => undefined, (e: unknown) => e);
+      assert.ok(error instanceof NotConnected, String(error));
+      assert.equal(error.suggest, required);
+      const connections = new Connections();
+      heldBy(connections, { secret: 'refused' });
+      connections.reject('jira', 'refused', Date.now());
+      const rejected = await startServerFor(urlServerSettings(remote.url, rejectOAuth(), required), connections, 5_000, () => Promise.reject(new Error('no')))('jira').then(() => undefined, (e: unknown) => e);
+      assert.ok(rejected instanceof NotConnected, `a rejected token with nothing to renew it: ${String(rejected)}`);
+    }
+    assert.deepEqual(remote.requests, [], 'the server was never reached');
+  } finally {
+    await remote.close();
+  }
+});
+
+test('a url server with connect but no oauth is refused rather than reached without a token', async () => {
+  const remote = await fakeRemote();
+  try {
+    const settings = urlServerSettings(remote.url, rejectOAuth(), true);
+    // Settings never build this; it stands for validation loosened by mistake.
+    const server = settings.servers.jira!;
+    const loosened = { ...settings, servers: { jira: { ...server, connect: { ...server.connect!, oauth: undefined } } } };
+    await assert.rejects(startServerFor(loosened, new Connections(), 5_000, () => Promise.reject(new Error('no')))('jira'), /connect without oauth/);
+    assert.deepEqual(remote.requests, []);
+  } finally {
+    await remote.close();
+  }
+});
+
+test('url server renews before connecting', async () => {
+  const provider = await fakeProvider({ resourceServer: false });
+  const remote = await fakeRemote();
+  try {
+    const oauth = rejectOAuth(provider.url);
+    const signIns = new SignIns();
+    const { code, state } = provider.approve(signIns.start('jira', undefined, oauth));
+    const connections = new Connections();
+    const credential = await exchange(oauth, signIns.take(state, 'jira')!, code, undefined);
+    const main = credential.main ?? 'main';
+    const old = credential.tokens[main]!.secret;
+    // Ends within the turn, so it is renewed before the server is reached.
+    connections.setCredentialIf('jira', { ...credential, tokens: { ...credential.tokens, [main]: { ...credential.tokens[main]!, expiresAt: Date.now() + 30_000 } } }, 0);
+    const child = await startServerFor(urlServerSettings(remote.url, oauth, true), connections, 5_000, () => Promise.reject(new Error('no')))('jira');
+    try {
+      assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 1, 'renewed');
+      const renewed = connections.get('jira', main)!;
+      assert.notEqual(renewed, old);
+      assert.ok(remote.requests.length > 0);
+      assert.equal(remote.requests[0]!.headers.authorization, `Bearer ${renewed}`, 'the first request carries the renewed token');
+      for (const request of remote.requests) assert.notEqual(request.headers.authorization, `Bearer ${old}`);
+    } finally {
+      child.close();
+    }
+  } finally {
+    await remote.close();
+    await provider.close();
+  }
 });

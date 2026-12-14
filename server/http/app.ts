@@ -37,6 +37,13 @@ const MAX_BODY_BYTES = 256 * 1024;
 const PROBE_TTL_MS = 60_000;
 /** xdmod-mcp takes a token of printable ASCII without spaces, at most this long. */
 const MAX_TOKEN_BYTES = 4096;
+/**
+ * The longest authorization code taken back. Some providers' codes are signed
+ * tokens: Atlassian's run to about 2,200 characters. Kept well under the 8 KB
+ * request line Apache and the per-user nginx allow, so a longer one reaches
+ * the app and is logged rather than refused in front of it.
+ */
+const MAX_CODE_LENGTH = 4096;
 
 export type AppState =
   | {
@@ -430,7 +437,7 @@ export function createApp(options: AppOptions): RequestListener & {
       const code = /(?:^|[?&#])code=([^&#\s]+)/.exec(pasted)?.[1] ?? pasted;
       const signInState = typeof (body as { state?: unknown })?.state === 'string' ? (body as { state: string }).state : '';
       // 422, unlike the refusals below, leaves the sign-in under way, so the user can paste again.
-      if (code === '' || code.length > 2048 || /[^\x21-\x7e]/.test(code)) return send(res, 422, { error: `Paste the code ${server.display} showed, as it shows it.` });
+      if (code === '' || code.length > MAX_CODE_LENGTH || /[^\x21-\x7e]/.test(code)) return send(res, 422, { error: `Paste the code ${server.display} showed, as it shows it.` });
       const attempt = signIns.take(signInState, kind);
       if (!attempt) return send(res, 400, { error: `That sign-in has expired or was replaced. Start again with Sign in with ${server.display}.` });
       return finishSignIn(state, kind, server, oauth, attempt, code, undefined, (status, out) => send(res, status, out));
@@ -565,7 +572,10 @@ export function createApp(options: AppOptions): RequestListener & {
       return done('refused');
     }
     const code = query.get('code') ?? '';
-    if (code === '' || code.length > 2048) return done('failed');
+    if (code === '' || code.length > MAX_CODE_LENGTH) {
+      process.stderr.write(`ood-agent: ${name} sign-in failed: the provider sent ${code === '' ? 'no code' : `a code of ${code.length} characters, more than ${MAX_CODE_LENGTH}`}\n`);
+      return done('failed');
+    }
     await finishSignIn(state, found[0], found[1], oauth, attempt, code, query.get('iss') ?? undefined, (status) =>
       done(status === 200 ? 'connected' : status === 409 ? 'superseded' : 'failed'),
     );

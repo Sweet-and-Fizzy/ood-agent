@@ -755,3 +755,142 @@ test('an oauth sign-in by pasted code, and a disconnect while it is under way dr
     await provider.close();
   }
 });
+
+const JIRA_URL = 'http://127.0.0.1:9/mcp';
+
+test('a sign-in whose code is a long signed token, as Atlassian sends, comes back connected by callback and by paste', async () => {
+  const provider = await fakeProvider({ codeLength: 2199 });
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const base = { authorize_url: `${provider.url}/authorize`, token_url: `${provider.url}/token`, client_id: 'client-1', scopes: ['openid'], refresh: false, shared_session: false };
+  const server = (oauth: typeof base & { callback: 'portal' | 'paste'; redirect_uri: string }) => ({ command, args: [], env: [], display: 'Globus', connect: { sign_in: 'oauth' as const, oauth, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: false } });
+  const portal = server({ ...base, callback: 'portal', redirect_uri: `https://ondemand.example.edu${BASE}/api/connect/globus/callback` });
+  const pasted = server({ ...base, callback: 'paste', redirect_uri: `${provider.url}/auth-code` });
+  const { url, origin, server: http } = await serve(h, undefined, { ...h.settings, servers: { globus: portal, other: pasted } });
+  const start = async (name: string) => ((await (await fetch(`${url}/api/connect/${name}/start`, { method: 'POST', headers: { origin } })).json()) as { url: string }).url;
+  try {
+    const { code, state } = provider.approve(await start('globus'));
+    assert.equal(code.length, 2199);
+    const browser = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+    const first = await visit(`${url}/api/connect/globus/callback?code=${code}&state=${state}`, browser);
+    assert.ok(String(first.headers.location).endsWith('/signed-in?result=connected'));
+    assert.equal(h.connections.connected('globus'), true);
+    const second = provider.approve(await start('other'));
+    const put = await fetch(`${url}/api/connect/other`, { method: 'PUT', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(second) });
+    assert.equal(put.status, 200);
+    assert.equal(h.connections.connected('other'), true);
+  } finally {
+    http.close();
+    await h.close();
+    await provider.close();
+  }
+});
+
+test('a code over 4,096 characters, or none, that comes back to the portal fails the sign-in and is logged by its length only', async () => {
+  const provider = await fakeProvider({ codeLength: 4097 });
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const oauth = {
+    authorize_url: `${provider.url}/authorize`, token_url: `${provider.url}/token`, client_id: 'client-1', scopes: ['openid'],
+    callback: 'portal' as const, redirect_uri: `https://ondemand.example.edu${BASE}/api/connect/globus/callback`, refresh: false, shared_session: false,
+  };
+  const globus = { command, args: [], env: [], display: 'Globus', connect: { sign_in: 'oauth' as const, oauth, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: false } };
+  const { url, origin, server } = await serve(h, undefined, { ...h.settings, servers: { globus } });
+  const start = async () => ((await (await fetch(`${url}/api/connect/globus/start`, { method: 'POST', headers: { origin } })).json()) as { url: string }).url;
+  const browser = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  const lines: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  try {
+    const long = provider.approve(await start());
+    assert.equal(long.code.length, 4097);
+    const first = await visit(`${url}/api/connect/globus/callback?code=${long.code}&state=${long.state}`, browser);
+    assert.ok(String(first.headers.location).endsWith('/signed-in?result=failed'));
+    const empty = provider.approve(await start());
+    const second = await visit(`${url}/api/connect/globus/callback?code=&state=${empty.state}`, browser);
+    assert.ok(String(second.headers.location).endsWith('/signed-in?result=failed'));
+    assert.equal(h.connections.connected('globus'), false);
+    assert.deepEqual(lines.filter((line) => line.includes('sign-in failed')), [
+      'ood-agent: globus sign-in failed: the provider sent a code of 4097 characters, more than 4096\n',
+      'ood-agent: globus sign-in failed: the provider sent no code\n',
+    ]);
+    assert.ok(!lines.join('').includes(long.code), 'the code itself is never logged');
+  } finally {
+    process.stderr.write = write;
+    server.close();
+    await h.close();
+    await provider.close();
+  }
+});
+
+/** Settings with `jira`, a server at a url that signs in with the fake provider, with or without a revoke endpoint. */
+function jiraAt(providerUrl: string, revoke = true): Record<string, unknown> {
+  return {
+    servers: {
+      jira: {
+        url: JIRA_URL, local_http: true, display: 'Jira',
+        connect: {
+          sign_in: 'oauth', required: true,
+          oauth: {
+            authorize_url: `${providerUrl}/authorize`, token_url: `${providerUrl}/token`, ...(revoke ? { revoke_url: `${providerUrl}/revoke` } : {}), client_id: 'c',
+            scopes: ['read:jira'], callback: 'portal', redirect_uri: `https://ondemand.example.edu${BASE}/api/connect/jira/callback`, refresh: true,
+          },
+        },
+      },
+    },
+  };
+}
+
+const holdJira = (h: Harness, secret: string, refresh?: string): void => {
+  h.connections.setCredentialIf('jira', { tokens: { main: { secret, expiresAt: Date.now() + 3600_000, ...(refresh === undefined ? {} : { refresh }) } }, verified: false, main: 'main' }, h.connections.generation('jira'));
+};
+
+test('connect works after a rejection', async () => {
+  const provider = await fakeProvider({ resourceServer: false });
+  const h = await harness(jiraAt(provider.url), undefined, { allowHttpConnect: true });
+  const { url, origin, server } = await serve(h);
+  const start = () => fetch(`${url}/api/connect/jira/start`, { method: 'POST', headers: { origin } });
+  try {
+    for (const refresh of ['refresh-held', undefined]) {
+      holdJira(h, 'held', refresh);
+      assert.equal((await start()).status, 409, 'not while the sign-in works');
+      assert.ok(h.connections.reject('jira', 'held', Date.now()));
+      const status = (await (await fetch(`${url}/api/connect/jira`)).json()) as { connected: boolean };
+      assert.equal(status.connected, false, `the page reads a rejected token as not connected (refresh token: ${refresh ?? 'none'})`);
+      const started = await start();
+      assert.equal(started.status, 200, `not refused as already connected (refresh token: ${refresh ?? 'none'})`);
+      const authorize = new URL(((await started.json()) as { url: string }).url);
+      assert.equal(`${authorize.origin}${authorize.pathname}`, `${provider.url}/authorize`);
+      assert.equal(authorize.searchParams.get('resource'), JIRA_URL, 'the resource is the server url');
+    }
+  } finally {
+    server.close();
+    await h.close();
+    await provider.close();
+  }
+});
+
+test('disconnect a url server', async () => {
+  const provider = await fakeProvider({ resourceServer: false });
+  try {
+    // Without a revoke endpoint first, so once the second's revokes have arrived, any from the first would have too.
+    for (const revoke of [false, true]) {
+      const h = await harness(jiraAt(provider.url, revoke), undefined, { allowHttpConnect: true });
+      const { url, origin, server } = await serve(h);
+      try {
+        holdJira(h, `access-${revoke}`, `refresh-${revoke}`);
+        assert.equal((await fetch(`${url}/api/connect/jira`, { method: 'DELETE', headers: { origin } })).status, 204);
+        assert.equal(h.connections.connected('jira'), false, 'the credential is cleared');
+        if (revoke) {
+          for (let i = 0; i < 100 && provider.revoked.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+          assert.deepEqual(provider.revoked, ['refresh-true', 'access-true'], 'revoked, refresh token first, only where the provider has a revoke endpoint');
+        }
+      } finally {
+        server.close();
+        await h.close();
+      }
+    }
+  } finally {
+    await provider.close();
+  }
+});

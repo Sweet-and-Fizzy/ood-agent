@@ -4,8 +4,10 @@
 import { spawn } from 'node:child_process';
 import type { StartServer } from './agent/run.js';
 import { BASE_ENV, type OAuth, type Settings, type ToolServer } from './settings.js';
-import { chosen, ensureFresh, usable } from './oauth.js';
+import { MAIN, chosen, ensureFresh, usable } from './oauth.js';
 import { ToolChild } from './tools/child.js';
+// Defined beside the fetch that throws them, so the two modules do not import each other.
+export { ScopeMissing, TokenRefused } from './tools/child.js';
 import { globusTokenFile, lacksFileDetails, type FileToken, type TokenFiles } from './tools/token-file.js';
 import type { TokenPass } from './tools/transport.js';
 
@@ -21,14 +23,17 @@ const AGENT_ENV = BASE_ENV.filter((name) => name !== 'TZ');
  * pasted one, named `token`. `verified` says a check confirmed it.
  */
 export interface Credential {
-  /** `renewFailedAt`: when renewing it last failed for a reason that may pass, such as the provider being down. */
-  tokens: Record<string, { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number; scope?: string }>;
+  /**
+   * `renewFailedAt`: when renewing it last failed for a reason that may pass, such as the provider being down.
+   * `rejectedAt`: when the server refused this access token. `afterRejection`: it came from a renewal a rejection forced.
+   */
+  tokens: Record<string, { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number; scope?: string; rejectedAt?: number; afterRejection?: true }>;
   verified: boolean;
   /** Who the provider says signed in, for the page; never checked against the Unix user. */
   account?: string;
   /** The ID token's subject, which Globus's token storage file names the user by. */
   identity?: string;
-  /** The name of the provider's main token, its resource server. */
+  /** The name of the provider's main token, its resource server; every credential a sign-in builds names the chosen token here, which is why reject and the sign-in key use it. */
   main?: string;
 }
 
@@ -54,6 +59,12 @@ function fileToken(oauth: OAuth, credential: Credential | undefined): FileToken 
   if (!held) return undefined;
   const token = { resourceServer, secret: held.secret, expiresAt: held.expiresAt, scope: held.scope, identity: credential.identity };
   return lacksFileDetails(token) ? undefined : token;
+}
+
+/** What tells one sign-in from another: its main token's refresh token, or its secret when it has none. */
+function signInKey(credential: Credential): string | undefined {
+  const token = credential.tokens[credential.main ?? MAIN];
+  return token === undefined ? undefined : (token.refresh ?? token.secret);
 }
 
 /** The name a pasted token is kept under. */
@@ -91,11 +102,39 @@ export class Connections {
   /**
    * Puts refreshed tokens in place of the ones they renew, without counting
    * as a change: the same sign-in goes on, so answers already using it carry
-   * on. Only if the credential is still the one refreshed.
+   * on. Only if the credential is still the one refreshed: the same object, or
+   * one whose main token has the same refresh token (its secret, with none), as
+   * after a rejection marked it.
    */
   refreshed(kind: ConnectionKind, from: Credential, to: Credential): boolean {
-    if (this.#tokens.get(kind) !== from) return false;
+    const current = this.#tokens.get(kind);
+    if (!current) return false;
+    if (current !== from) {
+      const key = signInKey(current);
+      if (key === undefined || key !== signInKey(from)) return false;
+    }
     this.#tokens.set(kind, to);
+    return true;
+  }
+
+  /**
+   * Marks the main token refused by its server, if `secret` is still that
+   * token, it is not marked already and it had not simply ended by `at`. A token that came from a renewal a
+   * rejection forced loses its refresh token too, so it is not renewed again.
+   * Listeners hear of it, but the generation is not bumped, so a sign-in or
+   * renewal under way for the connection still wins. Says whether it marked.
+   */
+  reject(kind: ConnectionKind, secret: string, at: number): boolean {
+    const credential = this.#tokens.get(kind);
+    const name = credential?.main ?? MAIN;
+    const token = credential?.tokens[name];
+    if (!credential || !token || token.secret !== secret || token.rejectedAt !== undefined) return false;
+    // A token refused once it has ended has only run out, which a renewal handles as usual.
+    if (token.expiresAt !== undefined && token.expiresAt <= at) return false;
+    const marked = { ...token, rejectedAt: at };
+    if (token.afterRejection) delete marked.refresh;
+    this.#tokens.set(kind, { ...credential, tokens: { ...credential.tokens, [name]: marked } });
+    this.#notify(kind);
     return true;
   }
 
@@ -128,6 +167,10 @@ export class Connections {
 
   #bump(kind: ConnectionKind): void {
     this.#generations.set(kind, this.generation(kind) + 1);
+    this.#notify(kind);
+  }
+
+  #notify(kind: ConnectionKind): void {
     for (const listener of [...this.#listeners]) {
       try {
         listener(kind);
@@ -138,8 +181,8 @@ export class Connections {
   }
 
   /**
-   * Calls `listener` with the kind on every set and clear, such as for a
-   * running turn to stop the children given the old token. Returns the call
+   * Calls `listener` with the kind on every set, clear and reject, such as for
+   * a running turn to stop the children given the old token. Returns the call
    * that stops listening.
    */
   onChange(listener: (kind: ConnectionKind) => void): () => void {
@@ -194,8 +237,21 @@ export function startServerFor(
     if (name === '') return startOodApi(env);
     const server = settings.servers[name];
     if (!server) throw new Error(`there is no tool server ${name}`);
-    // A server at a url is reached over HTTP; settings allow it no credential yet.
-    if (server.url !== undefined) return ToolChild.connect(server.url, timeoutMs);
+    if (server.url !== undefined) {
+      const oauth = server.connect?.oauth;
+      if (!server.connect) return ToolChild.connect(server.url, timeoutMs);
+      // Settings allow connect on a server at a url only with oauth; anything else is refused, not reached without a token.
+      if (!oauth) throw new Error(`${server.display} has connect without oauth, which a server at a url does not support`);
+      // Renewed first, as for a command server; without a token it can use, it is
+      // never reached, since such servers refuse a request without one.
+      await ensureFresh(name, oauth, connections, (settings.limits.turn_seconds + 60) * 1000);
+      const credential = connections.credential(name);
+      const token = credential?.tokens[chosen(oauth, credential)];
+      const held = credential && usable(oauth, credential) ? token : undefined;
+      // A user whose token the server refused had connected, so Connect is suggested again whatever required says.
+      if (!held || (held.expiresAt !== undefined && held.expiresAt <= Date.now())) throw new NotConnected(server.display, server.connect.required || token?.rejectedAt !== undefined);
+      return ToolChild.connect(server.url, timeoutMs, held.secret, server.display);
+    }
     let token = server.connect ? connections.get(name) : undefined;
     const oauth = server.connect?.oauth;
     const passAs = server.connect?.pass_as;
@@ -216,7 +272,7 @@ export function startServerFor(
         if (inFile === undefined) token = undefined;
       }
     }
-    if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
+    if (server.connect?.required && token === undefined) throw new NotConnected(server.display, true);
     const childEnv = serverEnv(server, agentEnv, env);
     let pass: TokenPass | undefined;
     if (passAs && 'env' in passAs) pass = { env: passAs.env };
@@ -229,9 +285,13 @@ export function startServerFor(
   };
 }
 
-/** A server that needs the user's credential, asked to start before they connected. */
+/**
+ * A server that needs the user's credential, asked to start before they
+ * connected. `suggest`: the model should suggest Connect, as for a server
+ * whose connect is required.
+ */
 export class NotConnected extends Error {
-  constructor(display: string) {
+  constructor(display: string, readonly suggest: boolean) {
     super(`${display} needs the user's account, which is not connected`);
   }
 }
