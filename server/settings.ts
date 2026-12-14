@@ -65,6 +65,12 @@ export interface OAuth {
   redirect_uri: string;
   /** Which of the provider's tokens the server gets, by resource server, such as Globus's transfer.api.globus.org; unset, the main one. */
   token?: string;
+  /**
+   * The protected resource the token is for (RFC 8707), sent on the authorization
+   * request, the code exchange and every refresh. Absent means send nothing.
+   * A server at a url defaults to its own url.
+   */
+  resource?: string;
   /** Compared with the iss the provider sends back, when it sends one. */
   issuer?: string;
   /**
@@ -120,6 +126,8 @@ export interface ToolServer {
    * whose annotations say openWorldHint: true is a change.
    */
   egress?: boolean;
+  /** false: the instructions the server sends when it connects are not given to the model. Unset or true, they are. */
+  instructions?: boolean;
 }
 
 /** The one model of a settings file with a model: block. */
@@ -247,7 +255,7 @@ export function fail(message: string): never {
 const GUARDED = new Set(['tools', 'approvals', 'servers', 'limits', 'model', 'models', 'model_access', 'prompt', 'storage']);
 
 // How this interpretation treats unknown keys, and what it has ignored.
-let reading = { strict: false, warnings: [] as string[], development: false };
+let reading = { strict: false, warnings: [] as string[], development: false, allowHttpConnect: false };
 
 /** An unknown key: ignored with a warning, or fatal when guarded or strict. */
 function unknown(where: string, guarded: boolean): void {
@@ -351,13 +359,13 @@ function theme(value: unknown, where = 'ui.theme', guarded = false): Theme {
 
 const SERVER_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SERVER_KEYS = ['command', 'url', 'local_http', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt'];
+const SERVER_KEYS = ['command', 'url', 'local_http', 'args', 'env', 'display', 'connect', 'charts', 'egress', 'prompt', 'instructions'];
 /** The most of a server's prompt, in bytes. */
 export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
 /** The most of all servers' prompts together, in bytes, since each run carries them. */
 export const MAX_SERVER_PROMPTS_BYTES = 16 * 1024;
 const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required', 'oauth'];
-const OAUTH_KEYS = ['authorize_url', 'token_url', 'revoke_url', 'client_id', 'scopes', 'callback', 'redirect_uri', 'token', 'issuer', 'refresh', 'shared_session'];
+const OAUTH_KEYS = ['authorize_url', 'token_url', 'revoke_url', 'client_id', 'scopes', 'callback', 'redirect_uri', 'token', 'issuer', 'refresh', 'shared_session', 'resource'];
 /** Variables a server always gets, which a credential may not take the place of. */
 export const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'TZ'];
 /** Variables that tell a loader or interpreter what code to run, which a user's token must never become. */
@@ -394,7 +402,28 @@ function oauthUrl(value: unknown, where: string, browserLoopback = false): strin
   fail(`${where} must be an https address`);
 }
 
-function oauthSettings(value: unknown, name: string, where: string): OAuth {
+/**
+ * oauth.resource: for a server at a url, its url unless set, or false for none,
+ * or an address with the same origin; for a command server, an https address or
+ * nothing.
+ */
+function resourceSetting(value: unknown, where: string, remoteUrl?: string): string | undefined {
+  if (value === false) return undefined;
+  if (remoteUrl === undefined) return value === undefined ? undefined : oauthUrl(value, where);
+  if (value === undefined) return remoteUrl;
+  const raw = text(value, where);
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    fail(`${where} must be a URL`);
+  }
+  if (parsed.protocol !== 'https:' && !(reading.allowHttpConnect && parsed.protocol === 'http:')) fail(`${where} must be an https address`);
+  if (parsed.origin !== new URL(remoteUrl).origin) fail(`${where} must have the same origin as the server's url`);
+  return raw;
+}
+
+function oauthSettings(value: unknown, name: string, where: string, remoteUrl?: string): OAuth {
   if (!isRecord(value)) fail(`${where} must be a mapping`);
   for (const key of Object.keys(value)) {
     if (!OAUTH_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
@@ -419,6 +448,7 @@ function oauthSettings(value: unknown, name: string, where: string): OAuth {
   if (scopes.some((scope) => /[^\S ]/.test(scope) || / /.test(outside(scope)))) fail(`${where}.scopes must not hold spaces outside [...] or other whitespace; list each scope`);
   const refresh = flag(value.refresh, `${where}.refresh`, false);
   if (scopes.includes('offline_access') && !refresh) fail(`${where}: offline_access asks for a refresh token, so it needs refresh: true`);
+  const resource = resourceSetting(value.resource, `${where}.resource`, remoteUrl);
   return {
     authorize_url: oauthUrl(value.authorize_url, `${where}.authorize_url`),
     token_url: oauthUrl(value.token_url, `${where}.token_url`),
@@ -429,12 +459,13 @@ function oauthSettings(value: unknown, name: string, where: string): OAuth {
     redirect_uri: redirect,
     ...(value.token === undefined ? {} : { token: text(value.token, `${where}.token`) }),
     ...(value.issuer === undefined ? {} : { issuer: text(value.issuer, `${where}.issuer`) }),
+    ...(resource === undefined ? {} : { resource }),
     refresh,
     shared_session: flag(value.shared_session, `${where}.shared_session`, false),
   };
 }
 
-function connect(value: unknown, where: string, name: string): NonNullable<ToolServer['connect']> {
+function connect(value: unknown, where: string, name: string, remoteUrl?: string): NonNullable<ToolServer['connect']> {
   if (!isRecord(value)) fail(`${where} must be a mapping`);
   for (const key of Object.keys(value)) {
     if (!CONNECT_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
@@ -445,13 +476,22 @@ function connect(value: unknown, where: string, name: string): NonNullable<ToolS
   if (legacy && value.sign_in !== undefined) fail(`${where}: use sign_in, not kind`);
   if (legacy && value.kind !== 'token' && value.kind !== 'xdmod') fail(`${where}.kind must be token`);
   if (!legacy && value.sign_in !== 'token' && value.sign_in !== 'oauth') fail(`${where}.sign_in must be token or oauth`);
+  if (remoteUrl !== undefined) {
+    // A server at a url takes the user's token as a bearer header, from a sign-in only.
+    if (value.sign_in !== 'oauth') fail(`${where}: a server at a url needs sign_in: oauth`);
+    for (const key of ['pass_as', 'check']) {
+      if (value[key] !== undefined) fail(`${where}.${key} is for a server run by command, not one at a url`);
+    }
+    if (!/^https:/i.test(remoteUrl) && !reading.allowHttpConnect) fail(`${where}: a server at a url with connect needs an https url`);
+  }
   if (value.sign_in === 'oauth') {
     for (const key of ['url', 'check', 'check_args', 'expect_user']) {
       if (value[key] !== undefined) fail(`${where}.${key} is for a pasted token, not an oauth sign-in`);
     }
     if (value.note !== undefined && typeof value.note !== 'string') fail(`${where}.note must be text`);
     const note = typeof value.note === 'string' ? value.note.trim() : undefined;
-    const oauth = oauthSettings(value.oauth, name, `${where}.oauth`);
+    const oauth = oauthSettings(value.oauth, name, `${where}.oauth`, remoteUrl);
+    if (remoteUrl !== undefined && oauth.token !== undefined) fail(`${where}.oauth.token is for a server run by command, not one at a url`);
     const passAs = passing(value.pass_as, `${where}.pass_as`);
     // The file names the user's identity, which comes from the ID token.
     if ('file' in passAs && !oauth.scopes.includes('openid')) fail(`${where}.pass_as file needs the openid scope, for the user's identity`);
@@ -549,7 +589,7 @@ function server(name: string, entry: unknown, where: string): ToolServer {
   const remote = entry.url !== undefined;
   if (remote) {
     if (entry.command !== undefined) fail(`${where}: a server has a command or a url, not both`);
-    for (const key of ['args', 'env', 'connect']) {
+    for (const key of ['args', 'env']) {
       if (entry[key] !== undefined) fail(`${where}.${key} is for a server run by command, not one at a url`);
     }
   } else if (entry.local_http !== undefined) fail(`${where}.local_http is for a server at a url`);
@@ -565,7 +605,7 @@ function server(name: string, entry: unknown, where: string): ToolServer {
     }
   }
   const prompt = entry.prompt === undefined ? undefined : text(entry.prompt, `${where}.prompt`).trim();
-  const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`, name);
+  const connecting = entry.connect === undefined ? undefined : connect(entry.connect, `${where}.connect`, name, address);
   const credentialEnv = connecting && ('env' in connecting.pass_as ? connecting.pass_as.env : 'file' in connecting.pass_as ? connecting.pass_as.file : undefined);
   if (credentialEnv !== undefined && env.includes(credentialEnv)) {
     fail(`${where}.env passes ${credentialEnv} through, which connect.pass_as sets to the user's credential`);
@@ -581,6 +621,7 @@ function server(name: string, entry: unknown, where: string): ToolServer {
     ...(entry.charts === undefined ? {} : { charts: charts(entry.charts, `${where}.charts`) }),
     ...(entry.egress === undefined ? {} : { egress: flag(entry.egress, `${where}.egress`, false) }),
     ...(prompt === undefined ? {} : { prompt }),
+    ...(entry.instructions === undefined ? {} : { instructions: flag(entry.instructions, `${where}.instructions`, true) }),
   };
 }
 
@@ -762,10 +803,15 @@ export function forProfile(settings: Settings, name: string | undefined): Settin
   };
 }
 
-export function interpret(raw: unknown, development = process.env.OOD_AGENT_ENV === 'development'): Loaded {
+export function interpret(
+  raw: unknown,
+  development = process.env.OOD_AGENT_ENV === 'development',
+  /** allowHttpConnect is for tests: it lets a server at an http url have connect. No runtime path sets it. */
+  options: { allowHttpConnect?: boolean } = {},
+): Loaded {
   try {
     if (!isRecord(raw)) fail('settings must be a mapping');
-    reading = { strict: flag(raw.strict, 'strict', false), warnings: [], development };
+    reading = { strict: flag(raw.strict, 'strict', false), warnings: [], development, allowHttpConnect: options.allowHttpConnect === true };
     // An unknown top-level key could be a misspelled section, so it is fatal.
     for (const key of Object.keys(raw)) {
       if (!(key in KNOWN)) fail(`unknown setting ${key}`);

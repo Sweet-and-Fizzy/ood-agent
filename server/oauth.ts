@@ -34,7 +34,7 @@ export interface Attempt {
 export class SignInError extends Error {
   constructor(
     message: string,
-    /** The provider refused the grant itself (invalid_grant), so it will not work again. */
+    /** The provider refused the grant itself (invalid_grant) or the client (invalid_client), so it will not work again. */
     readonly invalidGrant = false,
   ) {
     super(message);
@@ -69,6 +69,7 @@ export class SignIns {
     // How Globus and Google are asked for a refresh token; OIDC providers
     // that want the offline_access scope instead get it from the site's scopes.
     if (oauth.refresh) url.searchParams.set('access_type', 'offline');
+    if (oauth.resource !== undefined) url.searchParams.set('resource', oauth.resource);
     return url.toString();
   }
 
@@ -148,7 +149,7 @@ function refusal(body: Record<string, unknown>, status: number, secrets: string[
   const clean = (text: string): string => secrets.reduce((out, secret) => (secret ? scrub(out, secret) : out), text).replace(/[^\x20-\x7e]/g, ' ');
   const code = typeof body.error === 'string' ? clean(body.error.slice(0, 64)) : `HTTP ${status}`;
   const description = typeof body.error_description === 'string' ? `: ${clean(body.error_description).slice(0, 200)}` : '';
-  return new SignInError(`the provider refused (${code}${description})`, body.error === 'invalid_grant');
+  return new SignInError(`the provider refused (${code}${description})`, body.error === 'invalid_grant' || body.error === 'invalid_client');
 }
 
 /** An id_token's claims, decoded only: it came straight from the token endpoint. */
@@ -198,6 +199,9 @@ function tokensOf(body: Record<string, unknown>, now: number): { tokens: Tokens;
   return { tokens, ...(main ? { main: main[0] } : {}) };
 }
 
+/** The resource indicator (RFC 8707) for a token request, when the settings give one. */
+const resourceOf = (oauth: OAuth): { resource?: string } => (oauth.resource === undefined ? {} : { resource: oauth.resource });
+
 /** The token a server is given: the one its settings name, or the provider's main one. */
 export function chosen(oauth: OAuth, credential: Credential): string {
   return oauth.token ?? credential.main ?? MAIN;
@@ -217,6 +221,7 @@ export async function exchange(oauth: OAuth, attempt: Attempt, code: string, iss
     redirect_uri: attempt.redirectUri,
     client_id: oauth.client_id,
     code_verifier: attempt.verifier,
+    ...resourceOf(oauth),
   });
   if (status !== 200) throw refusal(body, status, [code, attempt.verifier]);
   const { tokens, main } = tokensOf(body, now);
@@ -245,7 +250,7 @@ export async function exchange(oauth: OAuth, attempt: Attempt, code: string, iss
 async function renew(oauth: OAuth, credential: Credential, name: string, now = Date.now()): Promise<Credential> {
   const old = credential.tokens[name];
   if (!old?.refresh) throw new SignInError('there is no refresh token');
-  const { status, body } = await post(oauth.token_url, { grant_type: 'refresh_token', refresh_token: old.refresh, client_id: oauth.client_id });
+  const { status, body } = await post(oauth.token_url, { grant_type: 'refresh_token', refresh_token: old.refresh, client_id: oauth.client_id, ...resourceOf(oauth) });
   if (status !== 200) throw refusal(body, status, [old.refresh]);
   // Only the token renewed is kept; any other a provider sends with it goes back.
   const extras = tokensOf({ other_tokens: body.other_tokens }, now).tokens;
@@ -267,25 +272,38 @@ const refreshing = new WeakMap<Connections, Map<string, Promise<void>>>();
 
 /**
  * Before a server's child starts: renews its token when it would run out
- * within `minMs`, one renewal at a time per server. A refused refresh token
- * ends the connection; a provider that cannot be reached leaves it as it is.
+ * within `minMs`, or when the server refused it, one renewal at a time per
+ * server. A refused refresh token ends the connection; a provider that cannot
+ * be reached leaves it as it is.
  */
 export async function ensureFresh(name: string, oauth: OAuth, connections: Connections, minMs: number, now = Date.now()): Promise<void> {
   const credential = connections.credential(name);
   if (!credential) return;
   const which = chosen(oauth, credential);
   const token = credential.tokens[which];
-  if (!token?.refresh || token.expiresAt === undefined || token.expiresAt - now >= minMs) return;
+  if (!token?.refresh) return;
+  // A token the server refused is renewed once whatever its expiry; the renewal is marked so a second refusal ends it.
+  const forced = token.rejectedAt !== undefined;
+  if (!forced && (token.expiresAt === undefined || token.expiresAt - now >= minMs)) return;
   if (token.renewFailedAt !== undefined && now - token.renewFailedAt < RETRY_RENEWAL_MS) return;
   const mine = refreshing.get(connections) ?? new Map<string, Promise<void>>();
   refreshing.set(connections, mine);
   const running = mine.get(name);
   if (running) return running;
+  // Changes the token as held now, which a rejection may have marked since
+  // the renewal began, so long as it is still the same sign-in.
+  const update = (change: (held: Tokens[string]) => Tokens[string]): boolean => {
+    const current = connections.credential(name);
+    const held = current?.tokens[which];
+    if (!current || !held) return false;
+    return connections.refreshed(name, credential, { ...current, tokens: { ...current.tokens, [which]: change(held) } });
+  };
   const work = (async () => {
     try {
       const renewed = await renew(oauth, credential, which, now);
+      const fresh = renewed.tokens[which]!;
       // Disconnected or signed in again meanwhile: these tokens are nobody's.
-      if (!connections.refreshed(name, credential, renewed)) void giveBack(oauth, { tokens: { [which]: renewed.tokens[which]! }, verified: false });
+      if (!update(() => (forced ? { ...fresh, afterRejection: true } : fresh))) void giveBack(oauth, { tokens: { [which]: fresh }, verified: false });
       const left = renewed.tokens[which]?.expiresAt;
       if (left !== undefined && left - now < minMs) {
         process.stderr.write(`ood-agent: ${name}'s tokens last less than an answer can take; set the provider's token lifetime to at least ${Math.ceil(minMs / 60_000)} minutes\n`);
@@ -296,13 +314,12 @@ export async function ensureFresh(name: string, oauth: OAuth, connections: Conne
         // answer under way is not told the connection changed; once the
         // access token ends, the sign-in is no longer usable and the page
         // offers Connect again.
-        const { refresh: _spent, ...rest } = credential.tokens[which]!;
-        connections.refreshed(name, credential, { ...credential, tokens: { ...credential.tokens, [which]: rest } });
+        update(({ refresh: _spent, ...rest }) => rest);
         process.stderr.write(`ood-agent: the ${name} sign-in can no longer be renewed; the user connects again once its token ends\n`);
       } else {
         // Kept for a later try; until one works, a sign-in whose token has
         // ended reads as not connected, so the page offers Sign in again.
-        connections.refreshed(name, credential, { ...credential, tokens: { ...credential.tokens, [which]: { ...token, renewFailedAt: now } } });
+        update((held) => ({ ...held, renewFailedAt: now }));
         process.stderr.write(`ood-agent: the ${name} token could not be renewed (${(error as Error).message})\n`);
       }
     } finally {
@@ -353,11 +370,12 @@ export function giveBack(oauth: OAuth, credential: Credential): Promise<void> {
 /**
  * Whether a sign-in can still give its server a token: its access token has
  * not ended, or a refresh token can renew it and its last try did not fail. One that cannot is shown as not
- * connected, without clearing it, so an answer under way is not stopped.
+ * connected, without clearing it, so an answer under way is not stopped. A
+ * token the server refused is not usable until a renewal replaces it.
  */
 export function usable(oauth: OAuth, credential: Credential | undefined, now = Date.now()): boolean {
   const token = credential?.tokens[chosen(oauth, credential)];
-  if (token === undefined) return false;
+  if (token === undefined || token.rejectedAt !== undefined) return false;
   if (token.expiresAt === undefined || token.expiresAt > now) return true;
   return token.refresh !== undefined && token.renewFailedAt === undefined;
 }

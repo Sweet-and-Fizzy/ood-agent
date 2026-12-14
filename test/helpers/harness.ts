@@ -34,6 +34,10 @@ export interface FakeServer {
   charts?: { origin: string };
   /** Served by the fake's usage_chart as structuredContent.chart. */
   chart?: unknown;
+  /** The fake's own instructions, sent at initialize; `{token}` stands for the token it was given. No single quotes. */
+  instructions?: string;
+  /** The server's settings say `instructions: false`. */
+  instructionsOff?: boolean;
 }
 
 /**
@@ -61,6 +65,10 @@ export interface HarnessOptions {
   servers?: Record<string, FakeServer>;
   /** Gives the injection check a fake endpoint of its own, as approvals.injection_base_url does. */
   checkEndpoint?: boolean;
+  /** Loads the settings with allowHttpConnect, so a server at a loopback url, such as the fake remote, may have connect. */
+  allowHttpConnect?: boolean;
+  /** The runner's checkpoint, called at fixed points of a run. */
+  checkpoint?: (point: string) => Promise<void> | void;
   catalog?: CatalogOptions;
 }
 
@@ -128,13 +136,14 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     // The chart goes in a file: a large one would pass the limit on one environment variable.
     const chartFile = join(dir, 'chart.json');
     if (fake.chart !== undefined) writeFileSync(chartFile, JSON.stringify(fake.chart));
-    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}), ...(fake.chart === undefined ? {} : { FAKE_TOOLS_CHART_FILE: chartFile }) });
+    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}), ...(fake.chart === undefined ? {} : { FAKE_TOOLS_CHART_FILE: chartFile }), ...(fake.instructions === undefined ? {} : { FAKE_TOOLS_INSTRUCTIONS: fake.instructions }) });
     servers[name] = { log: made.log, envLog, tokenLog };
     serverSettings[name] = {
       command: made.command,
       display: fake.display,
       ...(fake.connect ? { connect: fake.required ? { sign_in: 'token', check: ['check'], url: 'https://xdmod.example.edu/', required: true } : { kind: 'token', check_args: ['check'], url: 'https://xdmod.example.edu/' } } : {}),
       ...(fake.charts ? { charts: fake.charts } : {}),
+      ...(fake.instructionsOff ? { instructions: false } : {}),
     };
   }
   const modelSettings = catalog
@@ -150,7 +159,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     ...(options.servers ? { servers: serverSettings } : {}),
     ...settingsOverrides,
     approvals,
-  }, true); // development: the fake models listen on high loopback ports
+  }, true, options.allowHttpConnect ? { allowHttpConnect: true } : undefined); // development: the fake models listen on high loopback ports
   if (!loaded.ok) throw new Error(loaded.reason);
   const settings = loaded.settings;
   setServerDisplays(Object.fromEntries(Object.entries(settings.servers).map(([name, server]) => [name, server.display])));
@@ -202,6 +211,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     servers: ['', ...Object.keys(settings.servers)],
     connections,
     ...(now ? { now } : {}),
+    ...(options.checkpoint ? { checkpoint: options.checkpoint } : {}),
   });
   const id = store.create().id;
 

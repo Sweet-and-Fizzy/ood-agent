@@ -75,6 +75,16 @@ if (!withTests) keepMeta('probe', await build({
   metafile: true,
   logLevel: 'warning',
 }));
+if (!withTests) keepMeta('oauth-client', await build({
+  entryPoints: ['scripts/oauth-client.mjs'],
+  outfile: 'build/oauth-client.mjs',
+  bundle: true,
+  platform: 'node',
+  target: 'node22',
+  format: 'esm',
+  metafile: true,
+  logLevel: 'warning',
+}));
 
 // The element's stylesheet is minified and bundled as text: the element's
 // shadow root adopts it, so it needs no file of its own.

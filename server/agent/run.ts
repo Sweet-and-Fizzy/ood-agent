@@ -24,7 +24,7 @@ import {
   type ToolMessage,
   titleFrom,
 } from '../../shared/conversation.js';
-import { NotConnected, connectedFor, type ConnectionKind, type Connections } from '../connect.js';
+import { NotConnected, ScopeMissing, TokenRefused, connectedFor, type ConnectionKind, type Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import { resolveAccess, type Access } from '../models/access.js';
@@ -473,9 +473,11 @@ export class ConnectionChanged extends Error {
 
 /** The connections a run's servers take a token from, so a change reaches the run. */
 export interface RunConnections {
-  connections: Pick<Connections, 'generation' | 'onChange'>;
+  connections: Pick<Connections, 'generation' | 'onChange' | 'reject'>;
   /** The connection a server's child is given a token from, if it has one. */
   of: (server: string) => { kind: ConnectionKind; display: string } | undefined;
+  /** Whether the server's connection can still give it a token, as the page is told. */
+  connected?: (server: string) => boolean;
 }
 
 const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
@@ -483,6 +485,8 @@ const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
 export const MAX_SERVER_TOOLS = 64;
 /** The most JSON, in bytes, an extra server's offered tools may come to, so its listing cannot fill the model's window. */
 export const MAX_SERVER_LISTING_BYTES = 64 * 1024;
+/** The most of an extra server's own instructions, in bytes, given to the model; longer ones are left out whole. */
+export const MAX_SERVER_INSTRUCTIONS_BYTES = 8 * 1024;
 /** The longest tool name the model endpoints the agent works with take. */
 const MAX_TOOL_NAME = 64;
 
@@ -520,11 +524,19 @@ export class RunTools {
   private readonly generations = new Map<string, number>();
   /** Connecting servers whose connection changed during the turn. */
   private readonly changed = new Set<string>();
-  /** Servers not started because they need the user's account, which was not connected when the run opened. */
+  /** Servers that need the user to connect their account, whose Connect the model should suggest: not connected when the run opened, or their token refused. */
   private readonly waitingForConnect = new Set<string>();
+  /** Servers that refused the user's token in this turn; the rest of the turn gets the same answer without reaching them. */
+  private readonly refusals = new Map<string, TokenRefused>();
+  /** Servers whose missing scope has been logged in this run. */
+  private readonly scopesLogged = new Set<string>();
+  /** Servers whose refused token has been logged in this run. */
+  private readonly refusalsLogged = new Set<string>();
   private unsubscribe?: () => void;
   /** The site's policies for assistants, read from ood-api when the run opens. */
   private context = '';
+  /** Each extra server's own instructions, as it sent them when it connected, within MAX_SERVER_INSTRUCTIONS_BYTES. */
+  private readonly instructionTexts = new Map<string, string>();
 
   constructor(
     private readonly start: StartServer,
@@ -535,6 +547,8 @@ export class RunTools {
     private readonly connect?: RunConnections,
     /** tools.off: tools never offered, named as in tools.writes. */
     private readonly off: readonly string[] = [],
+    /** Servers whose settings say instructions: false, whose own instructions are not read. */
+    private readonly instructionsOff: readonly string[] = [],
   ) {
     for (const server of servers) {
       const connection = connect?.of(server);
@@ -554,6 +568,9 @@ export class RunTools {
     this.unsubscribe ??= this.connect?.connections.onChange((kind) => {
       for (const server of this.servers) {
         if (this.connect?.of(server)?.kind !== kind) continue;
+        // A token marked refused leaves the generation as it is: the connection
+        // has not changed, and the call the server refused says what to do.
+        if (this.connect.connections.generation(kind) === this.generations.get(server)) continue;
         this.changed.add(server);
         this.discard(server);
       }
@@ -563,9 +580,10 @@ export class RunTools {
     listed.forEach((result, index) => {
       const server = this.servers[index]!;
       if (result.status === 'rejected') {
-        // Not connected yet is the user's to fix, on the page, not a fault to log.
-        if (result.reason instanceof NotConnected) this.waitingForConnect.add(server);
-        else process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
+        // Not connected yet, or a token the server refused, is the user's to fix, on the page, not a fault to log.
+        if (result.reason instanceof NotConnected) {
+          if (result.reason.suggest) this.waitingForConnect.add(server);
+        } else if (this.refusal(server, result.reason) === undefined) process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
         this.discard(server);
         return;
       }
@@ -605,7 +623,10 @@ export class RunTools {
         this.tools.push(entry.tool);
       }
       // A server none of whose tools could be offered is of no use this turn.
-      if (!this.up.has(server)) this.discard(server);
+      if (!this.up.has(server)) {
+        this.instructionTexts.delete(server);
+        this.discard(server);
+      }
     });
   }
 
@@ -614,7 +635,18 @@ export class RunTools {
     this.children.set(server, child);
     const tools = await child.listTools(this.listTimeoutMs);
     if (server === '' && child.offersResources) this.context = await this.readSiteContext(child);
+    if (server !== '' && !this.instructionsOff.includes(server)) {
+      const instructions = child.instructions();
+      if (instructions !== undefined && Buffer.byteLength(instructions) > MAX_SERVER_INSTRUCTIONS_BYTES) {
+        process.stderr.write(`ood-agent: ${server} instructions left out: more than ${MAX_SERVER_INSTRUCTIONS_BYTES} bytes\n`);
+      } else if (instructions !== undefined) this.instructionTexts.set(server, instructions);
+    }
     return tools;
+  }
+
+  /** An extra server's own instructions, when this run offers its tools and it sent some within the limit. */
+  instructions(server: string): string | undefined {
+    return this.up.has(server) ? this.instructionTexts.get(server) : undefined;
   }
 
   /** The site's policies, cut to the prompt's limit; '' when there are none or they cannot be read. */
@@ -681,6 +713,8 @@ export class RunTools {
   async idle(server: string): Promise<ToolChild> {
     const changed = this.connectionChanged(server);
     if (changed) throw changed;
+    const refused = this.refusals.get(server);
+    if (refused) throw refused;
     const current = this.children.get(server);
     if (current && !current.busyWithWrite) return current;
     current?.close();
@@ -702,6 +736,40 @@ export class RunTools {
     }
     const result = validate(args);
     return result.valid ? undefined : (result.errorMessage ?? 'the arguments do not match the tool');
+  }
+
+  /**
+   * For a server's refusal, does what it calls for and returns the message
+   * the call answers with; undefined for any other error. A refused token is
+   * marked rejected, if it is still the one held, this run's child for the
+   * server is stopped, and the rest of the turn gets the same answer. A
+   * missing scope changes nothing but the call; it is logged once a run for
+   * the site's admin.
+   */
+  refusal(server: string, error: unknown): string | undefined {
+    if (error instanceof ScopeMissing) {
+      if (!this.scopesLogged.has(server)) {
+        this.scopesLogged.add(server);
+        // The scope is the server's text, so it is kept to one plain short line.
+        const scope = error.scope?.replace(/[^\x21-\x7e]+/g, ' ').trim().slice(0, 200);
+        process.stderr.write(scope ? `ood-agent: ${server} needs scope ${scope}\n` : `ood-agent: ${server} refused a call for a missing scope\n`);
+      }
+      return error.message;
+    }
+    if (!(error instanceof TokenRefused)) return undefined;
+    if (!this.refusalsLogged.has(server)) {
+      this.refusalsLogged.add(server);
+      process.stderr.write(`ood-agent: ${server} refused the user's token${error.detail ? `: ${error.detail}` : ''}\n`);
+    }
+    const connection = this.connect?.of(server);
+    // False for a token already marked, replaced since, or simply run out, which is left as it is.
+    const marked = connection ? this.connect!.connections.reject(connection.kind, error.secret, Date.now()) : false;
+    this.refusals.set(server, error);
+    this.discard(server);
+    // The user had connected, so Connect is suggested again whatever `required` says.
+    // Additions after open() don't change this run's prompt; they are kept so the set stays true to the server's state.
+    if (connection && (marked || this.connect!.connected?.(server) === false)) this.waitingForConnect.add(server);
+    return error.message;
   }
 
   /**
@@ -1148,7 +1216,11 @@ export class Runner {
         const found = this.settings.servers[server];
         return found?.connect ? { kind: server, display: found.display } : undefined;
       },
-    }, this.settings.tools.off);
+      connected: (server) => {
+        const found = this.settings.servers[server];
+        return found !== undefined && connectedFor(found, this.connections, server);
+      },
+    }, this.settings.tools.off, Object.keys(this.settings.servers).filter((name) => this.settings.servers[name]!.instructions === false));
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
     const save = async <T>(change: (c: Conversation) => T): Promise<T> => {
@@ -1229,13 +1301,17 @@ export class Runner {
         {
           available: tools.available,
           siteContext: tools.siteContext,
-          servers: offered.map((name) => ({
-            name,
-            display: this.settings.servers[name]!.display,
-            ...(this.settings.servers[name]!.charts ? { charts: true } : {}),
-            ...(this.settings.servers[name]!.prompt ? { prompt: this.settings.servers[name]!.prompt } : {}),
-            ...(this.settings.servers[name]!.connect ? { connected: connectedFor(this.settings.servers[name]!, this.connections, name) } : {}),
-          })),
+          servers: offered.map((name) => {
+            const instructions = tools.instructions(name);
+            return {
+              name,
+              display: this.settings.servers[name]!.display,
+              ...(this.settings.servers[name]!.charts ? { charts: true } : {}),
+              ...(instructions ? { instructions } : {}),
+              ...(this.settings.servers[name]!.prompt ? { prompt: this.settings.servers[name]!.prompt } : {}),
+              ...(this.settings.servers[name]!.connect ? { connected: connectedFor(this.settings.servers[name]!, this.connections, name) } : {}),
+            };
+          }),
           unavailable: tools
             .unavailableServers()
             .filter((name) => name !== '')
@@ -1642,10 +1718,16 @@ export class Runner {
       const chart = vetChart(result.structured, this.settings.servers[server]);
       return { content: cut(result.text, this.settings.limits.tool_result_bytes), ...(chart ? { chart } : {}) };
     } catch (error) {
+      // Before a changed connection: a refused token marks no change. It is marked even for a read that was stopped.
+      const refusal = tools.refusal(server, error);
+      if (signal.aborted) {
+        tools.discard(server);
+        throw new Stopped();
+      }
+      if (refusal !== undefined) return { content: cut(`Error: ${refusal}`, this.settings.limits.tool_result_bytes) };
       // A read that failed may have left its child mid-call, so the child is
       // stopped and the next call to its server gets a new one.
       tools.discard(server);
-      if (signal.aborted) throw new Stopped();
       const changed = error instanceof ConnectionChanged ? error : tools.connectionChanged(server);
       if (changed) return { content: `Error: ${changed.message}` };
       const message = (error as Error).message;
@@ -1976,11 +2058,15 @@ export class Runner {
       else if (tools.check(record.name, found.tool, record.arguments)) problem = 'its arguments no longer match the tool';
       else if (limits.write_seconds * 1000 > remaining()) problem = 'there is not enough time left in this turn';
       let child: ToolChild | undefined;
+      /** The whole outcome, for a server that refused the user's sign-in or lacks a scope. */
+      let refused: string | undefined;
       if (!problem) {
         try {
           child = await tools.idle(found!.server);
         } catch (error) {
-          problem = error instanceof ConnectionChanged ? `the user's ${this.settings.servers[found!.server]?.display ?? found!.server} connection changed during this answer` : 'the tool helper could not start';
+          const refusal = tools.refusal(found!.server, error);
+          if (refusal !== undefined) refused = cut(`It was not sent: ${refusal} Nothing was changed.`, limits.tool_result_bytes);
+          problem = refusal ?? (error instanceof ConnectionChanged ? `the user's ${this.settings.servers[found!.server]?.display ?? found!.server} connection changed during this answer` : 'the tool helper could not start');
         }
       }
       if (problem || !found || !child) {
@@ -1988,7 +2074,7 @@ export class Runner {
         replace(
           await this.store.change(id, (c) => {
             const r = c.calls.find((x) => x.id === callId);
-            if (r?.state === 'pending') this.finish(c, r, 'failed', `It was not sent, because ${reason}. Nothing was changed.`);
+            if (r?.state === 'pending') this.finish(c, r, 'failed', refused ?? `It was not sent, because ${reason}. Nothing was changed.`);
             return structuredClone(c);
           }),
         );
@@ -2018,7 +2104,11 @@ export class Runner {
       await this.checkpoint('claimed');
       const sent = child.write(found.remote, record.arguments).then(
         (result) => ({ result }),
-        (error: unknown) => ({ error: error as Error }),
+        (error: unknown) => {
+          // Also after this run has ended: a refused token is marked whenever the refusal comes.
+          tools.refusal(found.server, error);
+          return { error: error as Error };
+        },
       );
       const saved = sent.then((outcome) => this.saveWrite(id, callId, outcome)).finally(() => this.inflight.delete(key));
       this.inflight.set(key, saved);
@@ -2059,7 +2149,10 @@ export class Runner {
         await this.store.change(id, (c) => {
           const r = c.calls.find((x) => x.id === callId);
           if (!r || (r.state !== 'claimed' && r.state !== 'unknown')) return;
-          if ('error' in outcome) {
+          if ('error' in outcome && (outcome.error instanceof TokenRefused || outcome.error instanceof ScopeMissing)) {
+            // The server refused the request itself, so the change was not made.
+            this.finish(c, r, 'failed', cut(`${outcome.error.message} Nothing was changed.`, bytes));
+          } else if ('error' in outcome) {
             if (r.state === 'claimed') {
               process.stderr.write(`ood-agent: the tool helper failed while a change ran (${outcome.error.message})\n`);
               this.finish(c, r, 'unknown', 'This change may have gone through: the tool helper failed while it ran.');

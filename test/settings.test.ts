@@ -425,6 +425,24 @@ test('egress on a server is true or false, and unset by default', () => {
   }
 });
 
+test('instructions on a server is true or false, for a command or a url server, and passed by default', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const withInstructions = (instructions: unknown, at: Record<string, unknown> = { command: '/x' }) =>
+    interpret({ ...base, servers: { jira: { ...at, display: 'Jira', ...(instructions === undefined ? {} : { instructions }) } } });
+  const off = withInstructions(false);
+  assert.ok(off.ok && off.settings.servers.jira?.instructions === false);
+  const remoteOff = withInstructions(false, { url: 'https://mcp.example.com/v1/mcp' });
+  assert.ok(remoteOff.ok && remoteOff.settings.servers.jira?.instructions === false);
+  const on = withInstructions(true);
+  assert.ok(on.ok && on.settings.servers.jira?.instructions !== false);
+  const unset = withInstructions(undefined);
+  assert.ok(unset.ok && unset.settings.servers.jira?.instructions !== false);
+  for (const bad of ['no', 0, null]) {
+    const r = withInstructions(bad);
+    assert.ok(!r.ok && r.reason === 'servers.jira.instructions must be true or false', String(bad));
+  }
+});
+
 test('prompt.file must be an absolute path', () => {
   for (const path of ['prompt.md', './prompt.md', '~/prompt.md']) {
     const r = interpret({ ...minimal, prompt: { file: path } });
@@ -587,7 +605,7 @@ test('tools.reads names tools by their full offered name, never one in tools.wri
   assert.deepEqual(forProfile(narrowed.settings, 'classroom').tools.reads, [], "a profile's tools.writes takes a read back");
 });
 
-test('a server is a command or a url: a url is https, or http to this host with local_http, and takes no command, args, env or connect', () => {
+test('a server is a command or a url: a url is https, or http to this host with local_http, and takes no command, args or env', () => {
   const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
   const read = (docs: Record<string, unknown>) => interpret({ ...base, servers: { docs: { display: 'Docs', ...docs } } });
   const good = read({ url: 'https://mcp.example.edu/documentation/mcp' });
@@ -608,7 +626,7 @@ test('a server is a command or a url: a url is https, or http to this host with 
   refused({ url: 'https://mcp.example.edu/mcp', command: '/bin/docs' }, /a command or a url/);
   refused({ url: 'https://mcp.example.edu/mcp', args: ['x'] }, /args is for a server run by command/);
   refused({ url: 'https://mcp.example.edu/mcp', env: ['X'] }, /env is for a server run by command/);
-  refused({ url: 'https://mcp.example.edu/mcp', connect: { sign_in: 'token', url: 'https://x/' } }, /connect is for a server run by command/);
+  refused({ url: 'https://mcp.example.edu/mcp', connect: { sign_in: 'token', url: 'https://x/' } }, /sign_in: oauth/);
   refused({ command: '/bin/docs', local_http: true }, /local_http is for a server at a url/);
   refused({ url: 'https://user:secret@mcp.example.edu/mcp' }, /user name or password/);
   refused({}, /command/);
@@ -618,4 +636,73 @@ test('an oauth sign-in can hand its token over in a Globus token file', () => {
   const r = interpret({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { xdmod: { command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...OAUTH, token: 'transfer.api.globus.org' }, pass_as: { file: 'GLOBUS_TOKEN_FILE', format: 'globus' } } } } });
   if (!r.ok) throw new Error(r.reason);
   assert.deepEqual(r.settings.servers.xdmod!.connect!.pass_as, { file: 'GLOBUS_TOKEN_FILE', format: 'globus' });
+});
+
+const urlOauth = {
+  authorize_url: 'https://auth.atlassian.com/authorize',
+  token_url: 'https://auth.atlassian.com/oauth/token',
+  client_id: 'https://a.example/client.json',
+  scopes: ['read:me', 'offline_access'],
+  refresh: true,
+  redirect_uri: 'https://ood.example.edu/pun/sys/ood-agent/api/connect/jira/callback',
+};
+const urlServers = (server: Record<string, unknown>) => ({ enabled: true, model: { base_url: 'https://m', name: 'm' }, servers: { jira: server } });
+const jira = (connectExtra: Record<string, unknown> = {}, oauthExtra: Record<string, unknown> = {}, serverExtra: Record<string, unknown> = {}) => urlServers({
+  url: 'https://mcp.atlassian.com/v2/mcp', display: 'Jira', ...serverExtra,
+  connect: { sign_in: 'oauth', oauth: { ...urlOauth, ...oauthExtra }, ...connectExtra },
+});
+
+test('url server: connect with oauth loads', () => {
+  const loaded = interpret(jira());
+  assert.ok(loaded.ok, loaded.ok ? '' : loaded.reason);
+  const connecting = loaded.settings.servers.jira?.connect;
+  assert.equal(connecting?.sign_in, 'oauth');
+  assert.equal(connecting?.oauth?.resource, 'https://mcp.atlassian.com/v2/mcp');
+  assert.equal(connecting?.check, undefined);
+});
+
+test('url server: resource', () => {
+  const resource = (value: unknown) => interpret(jira({}, { resource: value }));
+  const same = resource('https://mcp.atlassian.com/v2/mcp/');
+  assert.ok(same.ok);
+  assert.equal(same.settings.servers.jira?.connect?.oauth?.resource, 'https://mcp.atlassian.com/v2/mcp/');
+  const off = resource(false);
+  assert.ok(off.ok);
+  assert.equal(off.settings.servers.jira?.connect?.oauth?.resource, undefined);
+  const other = resource('https://other.example/mcp');
+  assert.ok(!other.ok && /same origin/.test(other.reason), String(!other.ok && other.reason));
+  assert.ok(!resource('http://mcp.atlassian.com/v2/mcp').ok);
+});
+
+test('url server: connect refusals', () => {
+  const refused = (label: string, raw: unknown, pattern: RegExp) => {
+    const loaded = interpret(raw);
+    assert.ok(!loaded.ok && pattern.test(loaded.reason), `${label}: ${loaded.ok ? 'loaded' : loaded.reason}`);
+  };
+  refused('sign_in token', jira({ sign_in: 'token', oauth: undefined, url: 'https://x/', check: ['c'] }), /sign_in: oauth/);
+  refused('pass_as', jira({ pass_as: 'fd' }), /pass_as/);
+  refused('check', jira({ check: ['c'] }), /check/);
+  refused('oauth.token', jira({}, { token: 'transfer.api.globus.org' }), /oauth\.token/);
+  refused('local_http', urlServers({ url: 'http://127.0.0.1:8001/mcp', local_http: true, display: 'Jira', connect: { sign_in: 'oauth', oauth: urlOauth } }), /https/);
+});
+
+test('command server: resource', () => {
+  const command = (oauth: Record<string, unknown>) => interpret(urlServers({ command: '/x', display: 'X', connect: { sign_in: 'oauth', oauth: { ...urlOauth, ...oauth } } }));
+  const set = command({ resource: 'https://x.example' });
+  assert.ok(set.ok);
+  assert.equal(set.settings.servers.jira?.connect?.oauth?.resource, 'https://x.example');
+  const unset = command({});
+  assert.ok(unset.ok);
+  assert.equal(unset.settings.servers.jira?.connect?.oauth?.resource, undefined);
+});
+
+test('allowHttpConnect is for tests only', () => {
+  const http = urlServers({ url: 'http://127.0.0.1:8001/mcp', local_http: true, display: 'Jira', connect: { sign_in: 'oauth', oauth: urlOauth } });
+  for (const development of [false, true]) {
+    const refused = interpret(http, development);
+    assert.ok(!refused.ok && /https/.test(refused.reason), `development ${development}`);
+  }
+  const allowed = interpret(http, false, { allowHttpConnect: true });
+  assert.ok(allowed.ok, allowed.ok ? '' : allowed.reason);
+  assert.equal(allowed.settings.servers.jira?.connect?.oauth?.resource, 'http://127.0.0.1:8001/mcp');
 });

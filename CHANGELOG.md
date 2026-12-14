@@ -8,12 +8,15 @@ All notable changes to ood-agent are recorded here. The format follows
 
 ### Added
 
+- Connect for remote MCP servers that sign users in with OAuth: a server at a `url` can have `connect`, and each user signs in to it themselves, with PKCE, no client secret and a client ID metadata document the site hosts, which `build/oauth-client.mjs` writes. The token goes only to that server, a refused token or a missing scope is reported to the user, and a server's own instructions reach the model unless `instructions: false`. [Jira](docs/servers/jira.md) and [ServiceNow](docs/servers/servicenow.md) are documented.
+- A tool server's own MCP instructions now reach the model for every server, command and url alike, on by default. Each is capped at 8 KB per server and dropped whole above that. `servers.<name>.instructions: false` turns them off for a server.
 - `connect.pass_as: {file: NAME, format: globus}` hands a signed-in server its token in a file in globus-sdk's token storage format, for globus-mcp, which reads its tokens from one. Each start of the server gets its own file, readable only by the user, kept in the assistant's data, which ood-api's file tools refuse, and deleted when the server exits. A sign-in now keeps each token's scope and the user's identity, which the file needs, so a user who connected before connects again.
 - `models` and `model_access` let a site offer several models, each with a `class` and an optional `display` name, and choose who gets which by Unix group, read with `/usr/bin/id -Gnz` (GNU coreutils); restricted rules always apply, including to the groups the user's server started with. Each conversation is pinned to its class and moves to a stricter class only when the user's access changed, never because a model is down. A rule's `checks` lists models the injection check may run on without offering them for chat, and a `{project}` address gives each project its own endpoint, with a picker when a user has several. With `models`, `approvals.injection_model`, `injection_base_url`, `injection_api_key_file` and the `context` sizes are refused; set `check` and `window_tokens` on each entry. The eval tools still read a `model:` block.
 - The page shows "Model: <name>", with the project, under the message box, and says "Answered by …" once where the answering model changes. Each answer records its model in the export, and the rating log line reads `model=<entry> host=<host> project=<p>`.
 
 ### Fixed
 
+- A sign-in whose provider sends a long authorization code, such as Atlassian's of about 2,200 characters, now finishes. The limit was 2,048 and is now 4,096, and a code over it that comes back to the portal is logged.
 - When an answer ends, the page asks again which accounts are still connected, so a sign-in whose renewal failed during the answer shows Connect at once rather than up to a minute later.
 
 ## [0.3.0] - 2026-12-07

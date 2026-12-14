@@ -286,3 +286,143 @@ test('a sign-in keeps each token\'s scope and the ID token\'s subject, and a ren
     await provider.close();
   }
 });
+
+/** Signs in at the fake provider and holds the credential in a new set of connections. */
+async function signedInAt(provider: Awaited<ReturnType<typeof fakeProvider>>, oauth: OAuth): Promise<Connections> {
+  const signIns = new SignIns();
+  const { code, state } = provider.approve(signIns.start('svc', undefined, oauth));
+  const connections = new Connections();
+  connections.setCredentialIf('svc', await exchange(oauth, signIns.take(state, 'svc')!, code, undefined), 0);
+  return connections;
+}
+
+test('start sends resource', () => {
+  const signIns = new SignIns();
+  const withResource = new URL(signIns.start('svc', undefined, settingsFor('https://p.example', { resource: 'https://mcp.example.org/v2/mcp' })));
+  assert.equal(withResource.searchParams.get('resource'), 'https://mcp.example.org/v2/mcp');
+  const without = new URL(signIns.start('svc', undefined, settingsFor('https://p.example')));
+  assert.equal(without.searchParams.has('resource'), false);
+});
+
+test('exchange and renew send resource', async () => {
+  for (const resource of ['https://mcp.example.org/v2/mcp', undefined]) {
+    const provider = await fakeProvider();
+    try {
+      provider.lifetime = 60;
+      const oauth = settingsFor(provider.url, resource === undefined ? {} : { resource });
+      const connections = await signedInAt(provider, oauth);
+      provider.lifetime = 3600;
+      await ensureFresh('svc', oauth, connections, 600_000);
+      const [code, refresh] = provider.requests;
+      assert.equal(code?.grant_type, 'authorization_code');
+      assert.equal(refresh?.grant_type, 'refresh_token');
+      assert.equal(code?.resource, resource, 'on the code exchange');
+      assert.equal(refresh?.resource, resource, 'on a refresh');
+    } finally {
+      await provider.close();
+    }
+  }
+});
+
+test('a rejected token is not usable until renewed', () => {
+  const oauth = settingsFor('https://p.example');
+  const later = Date.now() + 3600_000;
+  assert.equal(usable(oauth, { tokens: { main: { secret: 's', expiresAt: later, rejectedAt: Date.now() } }, verified: false, main: 'main' }), false, 'without a refresh token');
+  assert.equal(usable(oauth, { tokens: { main: { secret: 's', expiresAt: later, refresh: 'r', rejectedAt: Date.now() } }, verified: false, main: 'main' }), false, 'with a refresh token');
+  assert.equal(usable(oauth, { tokens: { main: { secret: 's', rejectedAt: Date.now() } }, verified: false, main: 'main' }), false, 'with no expiry');
+});
+
+test('ensureFresh renews a rejected token regardless of expiry', async () => {
+  const provider = await fakeProvider();
+  try {
+    provider.lifetime = 2 * 3600;
+    const oauth = settingsFor(provider.url);
+    const connections = await signedInAt(provider, oauth);
+    const held = connections.credential('svc')!;
+    const which = chosen(oauth, held);
+    assert.equal(held.tokens[which]!.afterRejection, undefined, 'a new sign-in is not after a rejection');
+    await ensureFresh('svc', oauth, connections, 600_000);
+    assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 0, 'a fresh token is not renewed');
+    const ordinary = connections.credential('svc')!;
+    assert.equal(connections.reject('svc', ordinary.tokens[which]!.secret, Date.now()), true);
+    await ensureFresh('svc', oauth, connections, 600_000);
+    assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 1, 'the rejected token is renewed');
+    const renewed = connections.credential('svc')!.tokens[which]!;
+    assert.notEqual(renewed.secret, ordinary.tokens[which]!.secret);
+    assert.equal(renewed.rejectedAt, undefined);
+    assert.equal(renewed.afterRejection, true);
+    assert.equal(usable(oauth, connections.credential('svc')), true);
+
+    // Without a refresh token nothing is asked.
+    connections.setCredentialIf('svc', { tokens: { main: { secret: 'no-refresh', expiresAt: Date.now() + 2 * 3600_000, rejectedAt: Date.now() } }, verified: false, main: 'main' }, connections.generation('svc'));
+    await ensureFresh('svc', oauth, connections, 600_000);
+    assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 1);
+  } finally {
+    await provider.close();
+  }
+});
+
+test('an ordinary renewal is not marked as after a rejection, and a failed forced renewal waits a minute too', async () => {
+  const provider = await fakeProvider();
+  try {
+    provider.lifetime = 60;
+    const oauth = settingsFor(provider.url);
+    const connections = await signedInAt(provider, oauth);
+    provider.lifetime = 3600;
+    await ensureFresh('svc', oauth, connections, 600_000);
+    const which = chosen(oauth, connections.credential('svc')!);
+    assert.equal(connections.credential('svc')!.tokens[which]!.afterRejection, undefined);
+    assert.equal(connections.reject('svc', connections.get('svc', which)!, Date.now()), true);
+    provider.downForRefresh = true;
+    const now = Date.now();
+    await ensureFresh('svc', oauth, connections, 600_000, now);
+    await ensureFresh('svc', oauth, connections, 600_000, now + 30_000);
+    assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 2, 'one ordinary renewal and one forced try, no retry within a minute');
+    assert.ok(connections.credential('svc')!.tokens[which]!.rejectedAt !== undefined, 'still rejected');
+  } finally {
+    await provider.close();
+  }
+});
+
+test('a Rovo-shaped credential', async () => {
+  const provider = await fakeProvider({ resourceServer: false });
+  try {
+    provider.lifetime = 60;
+    const oauth = settingsFor(provider.url, { resource: 'https://mcp.example.org/v2/mcp' });
+    const connections = await signedInAt(provider, oauth);
+    const credential = connections.credential('svc')!;
+    assert.equal(chosen(oauth, credential), 'main');
+    assert.deepEqual(Object.keys(credential.tokens), ['main']);
+    assert.equal(credential.account, undefined);
+    assert.equal(credential.identity, undefined);
+    const before = credential.tokens.main!.secret;
+    provider.lifetime = 3600;
+    await ensureFresh('svc', oauth, connections, 600_000);
+    const renewed = connections.credential('svc')!;
+    assert.deepEqual(Object.keys(renewed.tokens), ['main']);
+    assert.notEqual(renewed.tokens.main!.secret, before, 'renewed under main');
+    assert.ok(renewed.tokens.main!.refresh);
+    assert.equal(usable(oauth, renewed), true);
+  } finally {
+    await provider.close();
+  }
+});
+
+test('invalid_client counts as invalid_grant', async () => {
+  const provider = await fakeProvider();
+  try {
+    provider.lifetime = 60;
+    const oauth = settingsFor(provider.url);
+    const connections = await signedInAt(provider, oauth);
+    provider.refuseRefresh = true;
+    provider.refreshError = 'invalid_client';
+    const now = Date.now();
+    await ensureFresh('svc', oauth, connections, 600_000, now);
+    const held = connections.credential('svc')!;
+    assert.equal(held.tokens[chosen(oauth, held)]!.refresh, undefined, 'the refresh token is dropped');
+    await ensureFresh('svc', oauth, connections, 600_000, now + 61_000);
+    assert.equal(provider.requests.filter((r) => r.grant_type === 'refresh_token').length, 1, 'and not tried again');
+  } finally {
+    await provider.close();
+  }
+});
