@@ -2129,9 +2129,15 @@ const drawn = (page: Page): Promise<Drawn> =>
       const segments = groups.reduce((n, g) => n + [...g.querySelectorAll('path')].reduce((m, p) => m + (p.getAttribute('d')?.match(/L/g)?.length ?? 0), 0), 0);
       series.push({ segments, strokes: groups.map((g) => g.getAttribute('stroke') ?? '') });
     }
-    const bars = [...svg.querySelectorAll('g.oa-bar rect')].map((rect) => {
-      const r = rect.getBoundingClientRect();
-      return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, fill: rect.closest('[fill]')?.getAttribute('fill') ?? '' };
+    // From the rect's own attributes: Chromium reports a zero-height rect, an
+    // empty bucket's bar, at the drawing's origin in getBoundingClientRect.
+    const bars = [...svg.querySelectorAll<SVGRectElement>('g.oa-bar rect')].map((rect) => {
+      const m = rect.getScreenCTM();
+      const at = (name: string) => Number(rect.getAttribute(name) ?? 0);
+      const [x, y, w, h] = [at('x'), at('y'), at('width'), at('height')];
+      const left = (m?.e ?? 0) + (m?.a ?? 1) * x;
+      const top = (m?.f ?? 0) + (m?.d ?? 1) * y;
+      return { left, right: left + (m?.a ?? 1) * w, top, bottom: top + (m?.d ?? 1) * h, fill: rect.closest('[fill]')?.getAttribute('fill') ?? '' };
     });
     const labels = (axis: string) => [...svg.querySelectorAll(`g[aria-label="${axis}-axis tick label"] text`)].map((text) => {
       const r = text.getBoundingClientRect();
