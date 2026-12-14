@@ -38,10 +38,10 @@ Rovo MCP must be on for the Atlassian organization, and the portal's address may
 
 ## The client
 
-Atlassian accepts a client ID metadata document as the `client_id`, so the site needs no Atlassian developer account and no secret. Host the document at a public https address, as [Hosting the client metadata document](../tool-servers.md#hosting-the-client-metadata-document) says. In the default portal configuration, a portal reachable from the internet can serve it from `https://<portal>/public/ood-agent-client.json`; a portal that is not uses another public host, and one document can list every portal host's callback. Then run the helper:
+Atlassian accepts a client ID metadata document as the `client_id`, so the site needs no Atlassian developer account and no secret. Host the document at a public https address, as [Hosting the client metadata document](../tool-servers.md#hosting-the-client-metadata-document) says. In the default portal configuration, a portal reachable from the internet can serve it from `https://<portal>/public/ood-agent-client.json`; a portal that is not uses another public host, and one document can list every portal host's callback. Then run the helper, from a directory you can write to, such as your home, and with the proxy variables in your shell on a portal host behind a proxy, as [The helper](../tool-servers.md#the-helper) says:
 
 ```sh
-node build/oauth-client.mjs --server jira \
+cd ~ && node /var/www/ood/apps/sys/ood-agent/build/oauth-client.mjs --server jira \
   --url https://mcp.atlassian.com/v2/mcp \
   --client-id https://ondemand.example.edu/public/ood-agent-client.json \
   --redirect-uri https://ondemand.example.edu/pun/sys/ood-agent/api/connect/jira/callback \
@@ -65,7 +65,7 @@ read:me read:account offline_access read:jira:agent-interface write:jira:agent-i
 
 Tools are offered as `jira__<tool>`. Rovo lists a small set of tools, and reaches Jira Service Management through them: the model calls `discover` to find an operation, such as the one that lists a project's request types or the one that creates a request, then runs it with `executeRead` or `executeWrite`. Atlassian's annotations are accurate, and `executeDestructive` is the only one marked destructive.
 
-`execute` is a write verb to the assistant, so `executeRead` would show a card for every look-up although it only reads. `tools.reads` lists `jira__discover` and `jira__executeRead` for that reason, and they run without a card. `executeWrite` stays a change, so creating a request or a comment is shown on a card for the user to approve. `tools.off` leaves out `jira__executeDestructive`, so destructive operations are not offered through `executeDestructive`. A site reviews the tools Rovo lists and adds any it does not want the assistant to use, such as ones for Confluence or Atlassian's Teamwork Graph, to `tools.off` as `jira__<tool>`.
+`execute` is a write verb to the assistant, so `executeRead` would show a card for every look-up although it only reads. `tools.reads` lists `jira__executeRead` for that reason, and it runs without a card. `discover` has no write verb in its name and runs without a card anyway; `jira__discover` is listed only so both look-up tools are in one place. `executeWrite` stays a change, so creating a request or a comment is shown on a card for the user to approve. `tools.off` leaves out `jira__executeDestructive`, so destructive operations are not offered through `executeDestructive`. A site reviews the tools Rovo lists and adds any it does not want the assistant to use, such as ones for Confluence or Atlassian's Teamwork Graph, to `tools.off` as `jira__<tool>`.
 
 ## egress
 
@@ -73,9 +73,12 @@ Every Rovo tool says it reaches nothing outside Atlassian, but a server at a url
 
 ## Instructions and notes
 
-Rovo sends its own instructions when the assistant connects, saying to learn the cloud ID once and to reach operations through `discover` and `executeRead` or `executeWrite`, and by default they reach the model (`instructions: true`). The settings above have no `prompt`, since those instructions cover how the tools work. Add one only for what is specific to the site, such as which service desk and request type to use:
+Rovo sends its own instructions when the assistant connects, saying to learn the cloud ID once and to reach operations through `discover` and `executeRead` or `executeWrite`, and by default they reach the model (`instructions: true`). The settings above have no `prompt`, since those instructions cover how the tools work. Add one only for what is specific to the site, such as which service desk and request type to use, under `servers.jira`:
 
 ```yaml
+servers:
+  jira:
+    # url, display, egress and connect as above
     prompt: >-
       Requests for IT help go in the HELP service desk, as the "Get IT help" request type.
 ```

@@ -19,7 +19,7 @@ servers:
 
 `--disable-write` leaves out every tool that changes Grafana, such as updating a dashboard or silencing an alert. `--enabled-tools` keeps the tools for searching dashboards and folders, reading dashboards and datasources, querying Prometheus and making links into Grafana. Without it the server offers 64 tools and about 90 KB of descriptions, more than the 64 KB the assistant takes from one server, so some would be left out; with it, 17 tools and about 24 KB. `prompt` says what the site's metrics hold, so a question about a job goes to the job tools; a site whose Prometheus also holds Jobstats' per-job metrics names them as the [Prometheus page](prometheus.md) does, and where users open Grafana, so links to dashboards open there; see [Links](#links).
 
-These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2 on its own host, which the server reached at an http address, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
+These settings were tested with mcp-grafana 2.5.0 and Grafana OSS 13.3.2 on its own host, which the server reached at an http address, with a Prometheus 3.16.0 datasource holding node_exporter 1.13.1 metrics, on Open OnDemand 4.2.5 with Slurm on Rocky Linux 9, answering through Qwen3.6 35B. They were tested before a server's own MCP instructions reached the model. mcp-grafana 2.6.0's release notes say it turns on its `dsquery` tools by default, with a chart tool that can save; we have not tested 2.6.0, so check its tool list before moving to it.
 
 ## Installing
 
@@ -27,7 +27,7 @@ Install the server on the portal host from its [releases](https://github.com/gra
 
 In Grafana, add a service account with the Viewer role and give it a token, from Grafana's administration pages or its API. A Viewer can read dashboards and query datasources; in testing, Grafana refused it when it tried to create a folder. Save the token in `/etc/mcp-grafana/token`, owned by root; [Who sees what](#who-sees-what) says which users it should be readable by.
 
-The server reads its settings from its environment, and a server gets only a few of the assistant's own variables, such as `HOME` and `PATH`, plus those its `env` names, so a short script owned by root sets them and starts the server. Save it as `/opt/mcp-grafana/serve`:
+The server reads its settings from its environment, and a server gets only a few of the assistant's own variables, such as `HOME` and `PATH`, plus those its `env` names, so a short script owned by root sets them and starts the server. Save it as `/opt/mcp-grafana/serve`, mode 755:
 
 ```sh
 #!/bin/sh
