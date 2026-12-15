@@ -13,12 +13,22 @@ export interface ToolCall {
   name: string;
   /** The arguments as the model sent them, as JSON text. */
   arguments: string;
+  /** A call the agent answers itself, such as suggest_connect: never a tool row or a read, and not shown as a step row on the page, though it still uses a model step. */
+  host?: true;
+}
+
+/** A server the user needs to connect for a question: its sign-in is broken, or the assistant suggested it. */
+export interface ConnectNeed {
+  server: string;
+  reason: 'broken' | 'suggested';
 }
 
 export interface UserMessage {
   id: string;
   role: 'user';
   content: string;
+  /** The servers this question needed the user to connect, shown as Connect buttons under its answer. */
+  connectNeeded?: ConnectNeed[];
   createdAt: string;
 }
 
@@ -92,6 +102,8 @@ export interface ToolMessage {
   content: string;
   /** The call never reached a tool: unknown, malformed, cut off, or refused by the agent. */
   notRun?: true;
+  /** The answer to a call the agent answers itself; never a read, so never checked or listed. */
+  host?: true;
   /** A change's own message, holding the text the tool returned once it ran, which is checked as a read is. */
   returned?: true;
   /** The last message when the change's text came back, which places it in its turn. */
@@ -304,6 +316,8 @@ export interface ReplacedAnswer {
   after: string;
   at: string;
   messages: Message[];
+  /** The question's Connect record with this answer, given back with it if the try that replaced it got no answer. */
+  connectNeeded?: ConnectNeed[];
 }
 
 /**
@@ -319,6 +333,8 @@ export interface Turn {
   checks?: number;
   /** Tool calls whose results the model saw whole or in part in some request of this turn. */
   seen?: string[];
+  /** The sign-in servers connected when the turn began, so one broken during it gets its Connect button. */
+  connectedAtStart?: string[];
 }
 
 export function newTurn(): Turn {

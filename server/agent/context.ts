@@ -75,7 +75,7 @@ export function resultInfo(conversation: Conversation): Map<string, ResultInfo> 
     const own = messages.indexOf(m);
     info.set(m.toolCallId, {
       ...call,
-      read: !m.notRun && (!writes.has(m.toolCallId) || m.returned === true),
+      read: !m.notRun && !m.host && (!writes.has(m.toolCallId) || m.returned === true),
       ...(m.returned ? { returned: true, current: returnedPosition(messages, m.returnedAfter, own) > lastUser } : {}),
     });
   }

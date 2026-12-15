@@ -10,7 +10,7 @@ import { Emitter } from '../agent/emitter.js';
 import { aguiMessages } from '../agent/history.js';
 import { Refusal, accessFor, readRunInput, regenerateRefusal, type Runner, type RunnerModels, type StartServer } from '../agent/run.js';
 import { GroupsUnavailable } from '../models/groups.js';
-import { checkToken, connectedFor, type Connections, type Credential } from '../connect.js';
+import { checkToken, connectedFor, isBroken, type Connections, type Credential } from '../connect.js';
 import { SignIns, SignInError, exchange, giveBack, revoke, type Attempt } from '../oauth.js';
 import { PROFILE_NAME, type OAuth, type Settings, type ToolServer } from '../settings.js';
 import { NotFound, isConversationId, type Store } from '../store/conversations.js';
@@ -358,6 +358,7 @@ export function createApp(options: AppOptions): RequestListener & {
         ...(server.connect.oauth ? { callback: server.connect.oauth.callback } : {}),
         ...(server.connect.note ? { note: server.connect.note } : {}),
         connected: isConnected(state.connections, name, server),
+        ...(isBroken(server, state.connections, name) ? { broken: true } : {}),
         verified: state.connections.verified(name),
         ...(state.connections.account(name) ? { account: state.connections.account(name) } : {}),
       })),
@@ -465,6 +466,7 @@ export function createApp(options: AppOptions): RequestListener & {
       return send(res, 200, {
         available: true,
         connected: isConnected(state.connections, kind, server),
+        ...(isBroken(server, state.connections, kind) ? { broken: true } : {}),
         verified: state.connections.verified(kind),
         ...(server.connect.url ? { url: server.connect.url } : {}),
         display: server.display,

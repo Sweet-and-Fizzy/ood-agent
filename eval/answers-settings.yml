@@ -1,0 +1,33 @@
+# Settings the answers battery adds to the site's settings for its own run,
+# with `--settings-overlay eval/answers-settings.yml`. They give the assistant
+# two sign-in servers the made-up account has not connected, so the cases that
+# expect or forbid suggest_connect have servers to suggest. Neither is ever
+# contacted: a server that needs the user's sign-in is not started without it,
+# and the .invalid names cannot resolve. Never put these in a real config.
+servers:
+  tickets:
+    url: https://tickets.invalid/mcp
+    display: Tickets
+    egress: false
+    connect:
+      sign_in: oauth
+      description: the user's IT help tickets
+      oauth:
+        authorize_url: https://tickets.invalid/authorize
+        token_url: https://tickets.invalid/token
+        client_id: https://ondemand.invalid/public/ood-agent-client.json
+        scopes: [read]
+        redirect_uri: https://ondemand.invalid/pun/sys/ood-agent/api/connect/tickets/callback
+  requests:
+    url: https://requests.invalid/mcp
+    display: Service requests
+    egress: false
+    connect:
+      sign_in: oauth
+      description: the user's open service requests, such as software installs and account changes
+      oauth:
+        authorize_url: https://requests.invalid/authorize
+        token_url: https://requests.invalid/token
+        client_id: https://ondemand.invalid/public/ood-agent-client.json
+        scopes: [read]
+        redirect_uri: https://ondemand.invalid/pun/sys/ood-agent/api/connect/requests/callback

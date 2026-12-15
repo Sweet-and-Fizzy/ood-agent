@@ -3,6 +3,7 @@ import { homedir, userInfo } from 'node:os';
 import { readSitePrompt, type Settings } from '../settings.js';
 import { randomId } from '../store/files.js';
 import { marked } from './context.js';
+import { SUGGEST_CONNECT } from './suggest.js';
 
 const AGENT_PROMPT = `You are an assistant inside Open OnDemand, the web portal for a research computing site. You help one signed-in user with their jobs and files on this site, using the tools you are given.
 
@@ -65,12 +66,16 @@ export interface PromptTools {
    * The extra servers whose tools this run offers; `charts` when their charts
    * are shown; `instructions`, the server's own, as it sent them at connect.
    */
-  servers: { name: string; display: string; charts?: boolean; prompt?: string; connected?: boolean; instructions?: string }[];
+  servers: { name: string; display: string; charts?: boolean; prompt?: string; connected?: boolean; instructions?: string; suggest?: boolean }[];
   /** Extra servers configured at the site that this run could not start; `needsConnect` when the user has not connected one that takes a token. */
-  unavailable?: { display: string; needsConnect?: boolean }[];
+  unavailable?: { name?: string; display: string; needsConnect?: boolean; suggest?: boolean }[];
   /** The site's policies for assistants, from ood-api; '' or absent when it has none. */
   siteContext?: string;
 }
+
+/** What to do for a sign-in server the user has not connected: call suggest_connect when it is offered for the server, else point to Settings. */
+const connectBySuggestion = (name: string): string => `call ${SUGGEST_CONNECT} with server ${name} and tell them in one sentence why it is needed.`;
+const connectInSettings = (display: string): string => `tell them to connect ${display} in Settings on the assistant's full page.`;
 
 export function systemPrompt(settings: Settings, tools: PromptTools, context: PromptContext = currentContext()): string {
   const parts = [
@@ -83,7 +88,7 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
     parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
     if (server.connected === false) {
       const name = server.display;
-      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, tell them to use the Connect ${name} button at the top of the assistant's full page.`);
+      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, ${server.suggest ? connectBySuggestion(server.name) : connectInSettings(name)}`);
     }
     // The server's text, between the markers a read's text gets, with a call id it cannot know, so a line of it claiming to end the block does not.
     if (server.instructions && server.connected !== false) {
@@ -94,9 +99,9 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   if (tools.servers.some((server) => server.charts)) {
     parts.push("When a tool's answer is shown as a chart, summarize what it shows and point to the chart; don't list every value, and never state a number the chart doesn't show.");
   }
-  for (const { display, needsConnect } of tools.unavailable ?? []) {
+  for (const { name, display, needsConnect, suggest } of tools.unavailable ?? []) {
     if (needsConnect) {
-      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, tell them to use the Connect ${display} button at the top of the assistant's full page.`);
+      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, ${suggest && name ? connectBySuggestion(name) : connectInSettings(display)}`);
       continue;
     }
     parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);

@@ -108,7 +108,7 @@ test('refused at start', async () => {
     const request = h.model.conversation()[0]!;
     assert.ok(!request.tools.some((name) => name.startsWith('jira__')), 'the turn has no Jira tools');
     assert.ok(request.tools.includes('list_jobs'), 'and goes on with the others');
-    assert.match(systemOf(h, 0), /needs the user's Jira account[^]*Connect Jira button/, 'the model suggests Connect');
+    assert.match(systemOf(h, 0), /needs the user's Jira account[^]*connect Jira in Settings on the assistant's full page/, 'the model suggests Connect');
     assert.equal(held(h), token);
     assert.ok(rejected(h), 'the token is marked rejected');
     assert.equal(connected(h), false, 'the page reads it as not connected');
@@ -127,7 +127,7 @@ test('refused at start suggests Connect even when not required', async () => {
     h.model.push({ text: 'Use Connect Jira.' });
     await h.say('what are my tickets?');
     assert.ok(rejected(h));
-    assert.match(systemOf(h, 0), /needs the user's Jira account[^]*Connect Jira button/, 'the user had connected, so Connect is suggested again');
+    assert.match(systemOf(h, 0), /needs the user's Jira account[^]*connect Jira in Settings on the assistant's full page/, 'the user had connected, so Connect is suggested again');
     assert.doesNotMatch(systemOf(h, 0), /Jira is unavailable/);
   } finally {
     await done();
@@ -150,7 +150,7 @@ test('not required: after a refusal, a later turn with no usable token still sug
     assert.equal(refreshes(provider), 1, 'the one renewal was tried');
     assert.equal(h.connections.credential('jira')!.tokens.main!.refresh, undefined);
     assert.equal(remote.requests.length, before, 'the server is not reached');
-    assert.match(systemOf(h, 1), /needs the user's Jira account[^]*Connect Jira button/, 'the user had connected, so Connect is suggested');
+    assert.match(systemOf(h, 1), /needs the user's Jira account[^]*connect Jira in Settings on the assistant's full page/, 'the user had connected, so Connect is suggested');
     assert.doesNotMatch(systemOf(h, 1), /Jira is unavailable/);
   } finally {
     await done();
@@ -271,7 +271,7 @@ test('next turn renews once', async () => {
     await h.say('third');
     assert.ok(rejected(h));
     assert.equal(h.connections.credential('jira')!.tokens.main!.refresh, undefined, 'no more renewals');
-    assert.match(systemOf(h, 4), /needs the user's Jira account[^]*Connect Jira button/);
+    assert.match(systemOf(h, 4), /needs the user's Jira account[^]*connect Jira in Settings on the assistant's full page/);
 
     // The turn after starts nothing and suggests Connect, with no renewal.
     const before = remote.requests.length;
@@ -280,7 +280,7 @@ test('next turn renews once', async () => {
     assert.equal(refreshes(provider), 1, 'no second renewal');
     assert.equal(remote.requests.length, before, 'the server is not reached');
     assert.ok(!h.model.conversation()[5]!.tools.some((name) => name.startsWith('jira__')));
-    assert.match(systemOf(h, 5), /needs the user's Jira account[^]*Connect Jira button/);
+    assert.match(systemOf(h, 5), /needs the user's Jira account[^]*connect Jira in Settings on the assistant's full page/);
   } finally {
     await done();
   }
@@ -373,11 +373,100 @@ test('not required means no Connect suggestion', async () => {
     try {
       h.model.push({ text: 'Hello.' });
       await h.say('my tickets');
-      if (required) assert.match(systemOf(h, 0), /Connect Jira button/);
+      if (required) assert.match(systemOf(h, 0), /call suggest_connect with server jira/);
       else assert.doesNotMatch(systemOf(h, 0), /Connect Jira/);
       assert.deepEqual(remote.requests, [], 'never reached without a token');
     } finally {
       await done();
     }
+  }
+});
+
+/** The connect_needed events a run sent. */
+const connectSent = (events: Awaited<ReturnType<Harness['say']>>) =>
+  events.filter((e) => e.type === 'CUSTOM' && (e as unknown as { name: string }).name === 'connect_needed').map((e) => (e as unknown as { value: { questionId: string; needed: unknown } }).value);
+const lastQuestion = (h: Harness) => h.store.read(h.conversation()).messages.filter((m) => m.role === 'user').at(-1)!;
+
+test('a refused token during the turn stores and sends a broken entry', async () => {
+  const options: FakeRemoteOptions = { refuse: { status: 401, tool: 'search_docs' } };
+  const { provider, h, done } = await setUp(options, false);
+  try {
+    options.token = await signIn(h, provider);
+    h.model.push({ toolCalls: [{ name: 'jira__search_docs', arguments: '{"query":"vpn"}' }] }, { text: 'Sign in to Jira again.' });
+    const events = await capturing(() => h.say('find vpn docs'));
+    const question = lastQuestion(h);
+    assert.ok(question.role === 'user');
+    assert.deepEqual(question.connectNeeded, [{ server: 'jira', reason: 'broken' }]);
+    assert.deepEqual(connectSent(events), [{ questionId: question.id, needed: [{ server: 'jira', reason: 'broken' }] }]);
+  } finally {
+    await done();
+  }
+});
+
+test('a refusal before an approval still yields a button', async () => {
+  const options: FakeRemoteOptions = { refuse: { status: 401, tool: 'search_docs' } };
+  const { provider, h, done } = await setUp(options, false);
+  try {
+    options.token = await signIn(h, provider);
+    h.model.push({ toolCalls: [{ id: 'call_a', name: 'jira__search_docs', arguments: '{"query":"vpn"}' }, { id: 'call_b', name: 'cancel_job', arguments: '{"job_id":"7"}' }] });
+    const first = await capturing(() => h.say('find vpn docs and cancel job 7'));
+    const [card] = interrupts(first);
+    assert.ok(card, 'the turn waits on a card');
+    assert.equal(connectSent(first).length, 1);
+    h.model.push({ text: 'Job 7 is cancelled. Sign in to Jira again for the docs.' });
+    const second = await capturing(() => h.answer([{ interruptId: card.id, approve: true }]));
+    const question = lastQuestion(h);
+    assert.ok(question.role === 'user');
+    assert.deepEqual(question.connectNeeded, [{ server: 'jira', reason: 'broken' }], 'kept across the runs of the turn');
+    assert.deepEqual(connectSent(second), [{ questionId: question.id, needed: [{ server: 'jira', reason: 'broken' }] }]);
+  } finally {
+    await done();
+  }
+});
+
+test('a server connected at the start that breaks after the turn called it gets a broken entry', async () => {
+  const options: FakeRemoteOptions = {};
+  let h!: Harness;
+  const set = await setUp(options, false, {}, {
+    // The sign-in is refused elsewhere once the call is made, as by another conversation.
+    checkpoint: (point) => {
+      if (point === 'calls-saved') h.connections.reject('jira', held(h)!, Date.now());
+    },
+  });
+  h = set.h;
+  try {
+    options.token = await signIn(h, set.provider);
+    h.model.push({ toolCalls: [{ name: 'jira__search_docs', arguments: '{"query":"vpn"}' }] }, { text: 'Here are the docs.' });
+    const events = await h.say('find vpn docs');
+    assert.ok(rejected(h));
+    const question = lastQuestion(h);
+    assert.ok(question.role === 'user');
+    assert.deepEqual(question.connectNeeded, [{ server: 'jira', reason: 'broken' }]);
+    assert.deepEqual(connectSent(events), [{ questionId: question.id, needed: [{ server: 'jira', reason: 'broken' }] }]);
+  } finally {
+    await set.done();
+  }
+});
+
+test('a turn split by a card gets a broken entry when its first run called the server and the second ends with it broken', async () => {
+  const options: FakeRemoteOptions = {};
+  const { provider, h, done } = await setUp(options, false);
+  try {
+    options.token = await signIn(h, provider);
+    h.model.push({ toolCalls: [{ id: 'call_a', name: 'jira__search_docs', arguments: '{"query":"vpn"}' }, { id: 'call_b', name: 'cancel_job', arguments: '{"job_id":"7"}' }] });
+    const first = await h.say('find vpn docs and cancel job 7');
+    const [card] = interrupts(first);
+    assert.ok(card, 'the turn waits on a card');
+    assert.deepEqual(connectSent(first), [], 'nothing broken yet');
+    // Refused elsewhere while the card waited.
+    h.connections.reject('jira', held(h)!, Date.now());
+    h.model.push({ text: 'Job 7 is cancelled.' });
+    const second = await capturing(() => h.answer([{ interruptId: card.id, approve: true }]));
+    const question = lastQuestion(h);
+    assert.ok(question.role === 'user');
+    assert.deepEqual(question.connectNeeded, [{ server: 'jira', reason: 'broken' }]);
+    assert.deepEqual(connectSent(second), [{ questionId: question.id, needed: [{ server: 'jira', reason: 'broken' }] }]);
+  } finally {
+    await done();
   }
 });

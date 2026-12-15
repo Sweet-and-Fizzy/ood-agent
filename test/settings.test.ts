@@ -345,6 +345,38 @@ test('several servers may have connect, and the first release\'s xdmod kind stil
   assert.ok(quiet.ok); assert.equal(quiet.settings.servers.xdmod?.connect?.note, undefined, 'an empty note shows none');
 });
 
+test('connect.suggest defaults to true and may be false, and connect.description is optional text of at most 200 characters', () => {
+  const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
+  const token = { sign_in: 'token', check: ['check'], url: 'https://x.example.edu/' };
+  const oauth = { sign_in: 'oauth', oauth: { authorize_url: 'https://p.example/authorize', token_url: 'https://p.example/token', client_id: 'c', scopes: ['openid'], redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/jira/callback' } };
+  const plain = interpret({ ...base, servers: { xdmod: { command: '/x', display: 'XDMoD', connect: token }, jira: { command: '/j', display: 'Jira', connect: oauth } } });
+  assert.ok(plain.ok, plain.ok ? '' : plain.reason);
+  for (const name of ['xdmod', 'jira']) {
+    assert.equal(plain.settings.servers[name]?.connect?.suggest, true, name);
+    assert.equal(plain.settings.servers[name]?.connect?.description, undefined, name);
+  }
+  const set = interpret({ ...base, servers: {
+    xdmod: { command: '/x', display: 'XDMoD', connect: { ...token, suggest: false, description: '  Usage and job accounting.  ' } },
+    jira: { command: '/j', display: 'Jira', connect: { ...oauth, suggest: false, description: 'x'.repeat(200) } },
+  } });
+  assert.ok(set.ok, set.ok ? '' : set.reason);
+  assert.equal(set.settings.servers.xdmod?.connect?.suggest, false);
+  assert.equal(set.settings.servers.xdmod?.connect?.description, 'Usage and job accounting.');
+  assert.equal(set.settings.servers.jira?.connect?.suggest, false);
+  assert.equal(set.settings.servers.jira?.connect?.description?.length, 200);
+  for (const [connect, reason] of [
+    [{ ...token, description: 'x'.repeat(201) }, /servers\.xdmod\.connect\.description .*200/],
+    [{ ...oauth, description: 'x'.repeat(201) }, /servers\.xdmod\.connect\.description .*200/],
+    [{ ...token, description: 3 }, /servers\.xdmod\.connect\.description must be text/],
+    [{ ...token, suggest: 'no' }, /servers\.xdmod\.connect\.suggest/],
+  ] as const) {
+    const fixed = 'oauth' in connect ? { ...connect, oauth: { ...connect.oauth, redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/xdmod/callback' } } : connect;
+    const loaded = interpret({ ...base, servers: { xdmod: { command: '/x', display: 'XDMoD', connect: fixed } } });
+    assert.ok(!loaded.ok, JSON.stringify(connect).slice(0, 80));
+    assert.match(loaded.reason, reason);
+  }
+});
+
 test('a server prompt loads, and one too long, or all of them together too long, turns the app off', () => {
   const base = { enabled: true, model: { base_url: 'https://m', name: 'm' } };
   const ok = interpret({ ...base, servers: { docs: { command: '/x', display: 'Docs', prompt: '  Search before answering.  ' } } });

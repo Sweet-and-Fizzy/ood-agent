@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { Connections, NotConnected, checkToken, connectedFor, serverEnv, startServerFor } from '../server/connect.js';
+import { Connections, NotConnected, checkToken, connectedFor, isBroken, serverEnv, startServerFor } from '../server/connect.js';
 import { SignIns, ensureFresh, exchange, usable } from '../server/oauth.js';
 import { TokenFiles } from '../server/tools/token-file.js';
 import { interpret, type OAuth } from '../server/settings.js';
@@ -566,4 +566,57 @@ test('url server renews before connecting', async () => {
     await remote.close();
     await provider.close();
   }
+});
+
+test('isBroken is true only for a held sign-in that can no longer give a token', () => {
+  const oauth = rejectOAuth();
+  const server = { command: '/x', args: [], env: [], display: 'Jira', connect: { sign_in: 'oauth' as const, oauth, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: true } };
+  const hold = (connections: Connections, token: { secret: string; expiresAt?: number; refresh?: string; renewFailedAt?: number }) =>
+    connections.setCredentialIf('jira', { tokens: { main: token }, verified: false, main: 'main' }, connections.generation('jira'));
+  const past = Date.now() - 1000;
+  const fresh = Date.now() + 3600_000;
+
+  const none = new Connections();
+  assert.equal(isBroken(server, none, 'jira'), false, 'nothing held');
+
+  const good = new Connections();
+  hold(good, { secret: 's', expiresAt: fresh, refresh: 'r' });
+  assert.equal(isBroken(server, good, 'jira'), false, 'connected');
+  good.reject('jira', 's', Date.now());
+  assert.equal(isBroken(server, good, 'jira'), true, 'refused');
+
+  const noRefresh = new Connections();
+  hold(noRefresh, { secret: 's', expiresAt: past });
+  assert.equal(isBroken(server, noRefresh, 'jira'), true, 'ended with no refresh token');
+
+  const failed = new Connections();
+  hold(failed, { secret: 's', expiresAt: past, refresh: 'r', renewFailedAt: Date.now() });
+  assert.equal(isBroken(server, failed, 'jira'), true, 'renewal failed');
+  hold(failed, { secret: 's2', expiresAt: fresh, refresh: 'r' });
+  assert.equal(isBroken(server, failed, 'jira'), false, 'a successful renewal clears it');
+  failed.reject('jira', 's2', Date.now());
+  failed.clear('jira');
+  assert.equal(isBroken(server, failed, 'jira'), false, 'disconnected');
+
+  const renewable = new Connections();
+  hold(renewable, { secret: 's', expiresAt: past, refresh: 'r' });
+  assert.equal(isBroken(server, renewable, 'jira'), false, 'ended but renewable');
+});
+
+test('isBroken is true for an old token-file sign-in without scope or identity, and false once it has them', () => {
+  const server = globusServer('/x').servers.svc!;
+  const connections = new Connections();
+  assert.equal(isBroken(server, connections, 'svc'), false, 'nothing held');
+  signedIn(connections, {});
+  assert.equal(isBroken(server, connections, 'svc'), true);
+  signedIn(connections);
+  assert.equal(isBroken(server, connections, 'svc'), false);
+});
+
+test('isBroken is never true for a pasted token', () => {
+  const server = { command: '/x', args: [], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, pass_as: { fd: true as const }, check_stdin: false, expect_user: false, required: false } };
+  const connections = new Connections();
+  connections.setCredentialIf('xd', { tokens: { token: { secret: 'pasted', expiresAt: Date.now() - 1000, rejectedAt: Date.now() } }, verified: false }, connections.generation('xd'));
+  assert.equal(connectedFor(server, connections, 'xd'), true);
+  assert.equal(isBroken(server, connections, 'xd'), false);
 });

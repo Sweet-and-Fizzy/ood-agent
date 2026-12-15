@@ -43,6 +43,8 @@ export interface FakeModelOptions {
 export interface Received {
   messages: Array<Record<string, unknown>>;
   tools: string[];
+  /** Each offered tool's function definition, as sent. */
+  toolDefinitions: Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>;
   authorization: string | undefined;
   aborted: boolean;
   /** Whether the request asked for usage with stream_options. */
@@ -116,13 +118,14 @@ export async function startFakeModel(options: FakeModelOptions = {}): Promise<Fa
     void (async () => {
       const raw = JSON.parse(await body(request)) as {
         messages: Array<Record<string, unknown>>;
-        tools?: Array<{ function: { name: string } }>;
+        tools?: Array<{ function: { name: string; description?: string; parameters?: Record<string, unknown> } }>;
         stream_options?: { include_usage?: boolean };
         max_tokens?: number;
       };
       const record: Received = {
         messages: raw.messages,
         tools: (raw.tools ?? []).map((t) => t.function.name),
+        toolDefinitions: (raw.tools ?? []).map((t) => t.function),
         authorization: request.headers.authorization,
         aborted: false,
         askedUsage: raw.stream_options?.include_usage === true,

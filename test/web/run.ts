@@ -3,9 +3,10 @@
 // served with the server's real Content-Security-Policy.
 //
 //   npm run test:web
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build as esbuild } from 'esbuild';
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright';
@@ -17,6 +18,7 @@ import type { Settings } from '../../server/settings.js';
 import { randomId } from '../../server/store/files.js';
 import { aggregateChart } from '../helpers/chart.js';
 import { fakeCheckCommand } from '../helpers/fake-check-command.js';
+import { fakeToolsCommand } from '../helpers/fake-tools-command.js';
 import { harness, type Harness } from '../helpers/harness.js';
 
 const ROOT = join(__dirname, '..', '..', '..');
@@ -91,6 +93,15 @@ const inView = (locator: Locator): Promise<boolean> =>
 
 const style = (page: Page, selector: string, property: string): Promise<string> =>
   shadow<string>(page, `(r) => getComputedStyle(r.querySelector(${JSON.stringify(selector)}))[${JSON.stringify(property)}]`);
+
+/** A control's visible words. */
+const label = async (locator: Locator): Promise<string> => ((await locator.innerText()) ?? '').trim();
+
+/** Opens the Settings pane from the gear, unless it is open. */
+async function openSettings(page: Page): Promise<void> {
+  if ((await page.locator('.gear').getAttribute('aria-expanded')) !== 'true') await page.locator('.gear').click();
+  await page.locator('.pane').waitFor();
+}
 
 const idle = (page: Page) => page.locator('.send').waitFor({ timeout: 15_000 });
 
@@ -1347,12 +1358,14 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
   });
 
   await section('connect', async () => {
-    const opener = page.locator('.connect-open');
+    const opener = page.locator('.connect-open[data-server="xdmod"]');
+    const reopen = async () => { await openSettings(page); };
+    await reopen();
     const dialog = page.locator('dialog.connect');
     const field = dialog.locator('input');
     const isOpen = () => dialog.evaluate((d) => (d as HTMLDialogElement).open);
     const puts = () => state.posts.filter((p) => p.url.endsWith('/api/connect/xdmod'));
-    check('connect: the bar offers Connect XDMoD when a server to connect is configured', (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
+    check('connect: the Settings pane offers Connect XDMoD when a server to connect is configured', (await label(opener)) === 'Connect XDMoD');
     await opener.click();
     const text = (await dialog.textContent()) ?? '';
     check('connect: a modal dialog, focus in the token field', (await dialog.evaluate((d) => d.matches(':modal'))) && (await focused(page))?.tag === 'input');
@@ -1385,8 +1398,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     const sent = puts().map((p) => JSON.parse(p.body ?? '{}') as { token: string; accept_warning?: boolean });
     check('connect: Connect anyway sends the token again with accept_warning, and only then',
       sent.length === 3 && sent[1]?.accept_warning === undefined && sent[2]?.token === 't0k-warn' && sent[2]?.accept_warning === true, JSON.stringify(sent.map((b) => b.accept_warning)));
-    check('connect: success closes the dialog, the bar says XDMoD connected and focus is on it',
-      (await opener.getAttribute('aria-label')) === 'XDMoD connected' && (await focused(page))?.cls.includes('connect-open') === true);
+    check('connect: success closes the dialog, the pane says Disconnect XDMoD and focus is on it',
+      (await label(opener)) === 'Disconnect XDMoD' && (await focused(page))?.cls.includes('connect-open') === true);
     const status = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
     check('connect: the server holds the token', status.connected);
 
@@ -1399,12 +1412,12 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await ask(page, 'anything');
     await page.locator('.msg-assistant', { hasText: 'Answered while the connection ended.' }).waitFor();
     await idle(page);
-    for (let i = 0; i < 100 && (await opener.getAttribute('aria-label')) !== 'Connect XDMoD'; i++) await page.waitForTimeout(50);
-    check('connect: an answer that ends finds a connection the server no longer has, and the bar offers Connect again',
-      (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
+    for (let i = 0; i < 100 && (await label(opener)) !== 'Connect XDMoD'; i++) await page.waitForTimeout(50);
+    check('connect: an answer that ends finds a connection the server no longer has, and the pane offers Connect again',
+      (await label(opener)) === 'Connect XDMoD');
     await page.unroute('**/api/connect/xdmod');
     await page.reload();
-    await opener.waitFor();
+    await reopen();
     // A connection the server still has leaves the bar as it is.
     const checked = state.posts.length;
     h.model.push({ text: 'Answered with the connection kept.' });
@@ -1413,7 +1426,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await idle(page);
     await page.waitForTimeout(300);
     check('connect: an answer that ends leaves a connection the server still has on the bar',
-      (await opener.getAttribute('aria-label')) === 'XDMoD connected', String(state.posts.length - checked));
+      (await label(opener)) === 'Disconnect XDMoD', String(state.posts.length - checked));
 
     await opener.click();
     check('disconnect: the dialog says the token stays valid in XDMoD until revoked there or it expires',
@@ -1422,7 +1435,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await dialog.locator('button', { hasText: 'Disconnect' }).click();
     await dialog.waitFor({ state: 'hidden' });
     const after = (await page.evaluate(() => fetch('api/connect/xdmod').then((r) => r.json()))) as { connected: boolean };
-    check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
+    check('disconnect: the server forgets the token and the bar offers Connect again', !after.connected && (await label(opener)) === 'Connect XDMoD');
 
     await opener.click();
     await field.fill('t0k-warn');
@@ -1443,7 +1456,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await field.fill('t0k-ok');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
-    check('connect: Escape closes the dialog, empties the field and returns focus to the bar', !(await isOpen()) && (await field.inputValue()) === '' && (await focused(page))?.cls.includes('connect-open') === true);
+    check('connect: Escape closes the dialog, empties the field and returns focus to the button', !(await isOpen()) && (await field.inputValue()) === '' && (await focused(page))?.cls.includes('connect-open') === true);
 
     // The check's warning is held back until the dialog has been closed, so it
     // arrives for a dialog that is no longer asking.
@@ -1473,7 +1486,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await field.fill('t0k-ok');
     await page.keyboard.press('Enter');
     await dialog.waitFor({ state: 'hidden' });
-    check('connect: a good token connects from the keyboard', (await opener.getAttribute('aria-label')) === 'XDMoD connected');
+    check('connect: a good token connects from the keyboard', (await label(opener)) === 'Disconnect XDMoD');
     const bodies = state.posts.map((p) => p.body ?? '').join(' ');
     check('connect: no token reaches the console', !/t0k/.test([...state.errors, ...state.warnings].join(' ')) && /t0k-ok/.test(bodies));
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
@@ -1487,7 +1500,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await dialog.locator('.connect-message').waitFor();
     check('connect: a token checked while another window disconnected is not used, and the dialog says so',
       /while this token was being checked/.test((await dialog.locator('.connect-message').textContent()) ?? '') && (await field.inputValue()) === ''
-        && (await isOpen()) && (await opener.getAttribute('aria-label')) === 'Connect XDMoD');
+        && (await isOpen()) && (await label(opener)) === 'Connect XDMoD');
     await axe(page, 'connect dialog, superseded');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(100);
@@ -1507,17 +1520,18 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
         : { json: { connected: true, verified: false } });
     });
     await page.reload();
+    await reopen();
     const data = page.locator('.connect-open[data-server="data"]');
     await data.waitFor();
-    check('connect: each server to connect has its own button', (await page.locator('.connect-open').count()) === 2 && (await data.getAttribute('aria-label')) === 'Connect Dataverse');
+    check('connect: each server to connect has its own button in the pane', (await page.locator('.pane .connect-open').count()) === 2 && (await label(data)) === 'Connect Dataverse');
     await data.click();
     check('connect: the dialog is for the server whose button was pressed, without another server\'s note',
       ((await dialog.locator('h3').textContent()) ?? '') === 'Connect Dataverse' && !/Jupyter/.test((await dialog.textContent()) ?? ''));
     await field.fill('t0k-data');
     await dialog.locator('button[type="submit"]').click();
     await data.and(page.locator('[data-connected]')).waitFor();
-    check('connect: the token goes to that server alone, and only its button says connected',
-      dataSent.some((line) => line.startsWith('PUT') && line.includes('t0k-data')) && (await opener.first().getAttribute('aria-label')) === 'Connect XDMoD' && (await data.getAttribute('aria-label')) === 'Dataverse connected');
+    check('connect: the token goes to that server alone, and only its button says Disconnect',
+      dataSent.some((line) => line.startsWith('PUT') && line.includes('t0k-data')) && (await label(opener.first())) === 'Connect XDMoD' && (await label(data)) === 'Disconnect Dataverse');
     check('connect: a token kept unchecked is announced as saved but not checked', /not confirmed as yours/.test((await page.locator('.live').textContent()) ?? ''));
     check('connect: focus returns to the button of the server just connected', (await focused(page))?.cls.includes('connect-open') === true
       && (await page.evaluate(() => { let e = document.activeElement; while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement; return (e as HTMLElement | null)?.dataset.server; })) === 'data');
@@ -1577,8 +1591,8 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     });
     await page.reload();
     const opener = page.locator('.connect-open[data-server="globus"]');
-    await opener.waitFor();
-    check('sign-in: the bar offers Connect Globus', (await opener.getAttribute('aria-label')) === 'Connect Globus');
+    await openSettings(page);
+    check('sign-in: the pane offers Connect Globus', (await label(opener)) === 'Connect Globus');
     await opener.click();
     const startButton = dialog.locator('button.signin-start');
     check('sign-in: the dialog offers Sign in with Globus, focused, and no token field',
@@ -1597,7 +1611,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     status = { connected: true, pending: false, account: 'alice@example.edu' };
     await opener.and(page.locator('[data-connected]')).waitFor({ timeout: 5000 });
     check('sign-in: once the other tab finishes, the dialog closes and says who signed in',
-      !(await isOpen()) && /Globus connected as alice@example\.edu/.test((await page.locator('.live').textContent()) ?? '') && (await opener.getAttribute('aria-label')) === 'Globus connected');
+      !(await isOpen()) && /Globus connected as alice@example\.edu/.test((await page.locator('.live').textContent()) ?? '') && (await label(opener)) === 'Disconnect Globus');
     await opener.click();
     const connectedText = (await dialog.textContent()) ?? '';
     check('sign-in: the connected dialog names the account and does not speak of a token',
@@ -1637,6 +1651,7 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     sent.length = 0;
     starts = 0;
     await page.reload();
+    await openSettings(page);
     await opener.click();
     await dialog.locator('button.signin-start').click();
     const code = dialog.locator('input.connect-code');
@@ -1812,6 +1827,7 @@ async function widget(browser: Browser, h: Harness, url: string): Promise<void> 
     const full = (await page.locator('.full-page').getAttribute('href')) ?? '';
     check('widget: the full-page link names the app and this conversation', full.startsWith(`${url}#`) && full.length > url.length + 10, full);
     await axe(page, 'widget open on a Dashboard page');
+    check('widget: no settings gear', (await page.locator('.gear').count()) === 0);
 
     await page.locator('textarea').fill('half a thought');
     await page.keyboard.press('Escape');
@@ -1890,9 +1906,10 @@ async function keepAlive(browser: Browser, url: string): Promise<void> {
   });
   await section('keep alive', async () => {
     await page.goto(url);
-    await page.locator('.connect-open').waitFor();
+    await page.locator('.gear').waitFor();
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't0k-warn', accept_warning: true }) }));
     await page.reload();
+    await openSettings(page);
     await page.locator('.connect-open[data-connected]').waitFor();
     const start = asks;
     await page.clock.runFor(65_000);
@@ -1912,9 +1929,10 @@ async function keepAlive(browser: Browser, url: string): Promise<void> {
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
     await page.clock.runFor(65_000);
     await page.locator('.connect-open:not([data-connected])').waitFor();
-    check('keep alive: a sign-in that ended elsewhere shows on the bar', true);
+    check('keep alive: a sign-in that ended elsewhere shows in the pane', true);
     await page.evaluate(() => fetch('api/connect/xdmod', { method: 'DELETE' }));
     await page.reload();
+    await openSettings(page);
     await page.locator('.connect-open:not([data-connected])').waitFor();
     const unconnected = asks;
     await page.clock.runFor(5 * 60_000);
@@ -1924,12 +1942,634 @@ async function keepAlive(browser: Browser, url: string): Promise<void> {
   await context.close();
 }
 
+/** The relative luminance contrast of two CSS rgb() colours. */
+function contrast(a: string, b: string): number {
+  const lum = (css: string): number => {
+    const [r, g, bl] = (css.match(/[\d.]+/g) ?? ['0', '0', '0']).slice(0, 3).map((v) => {
+      const c = Number(v) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+  };
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** A site with sign-in servers: the gear in the bar and the Settings pane it opens. */
+async function settingsPane(browser: Browser, h: Harness, url: string): Promise<void> {
+  type Entry = Record<string, unknown>;
+  const globus = (extra: Entry = {}): Entry => ({ name: 'globus', display: 'Globus', sign_in: 'oauth', callback: 'portal', connected: false, note: 'Use your campus identity.', ...extra });
+  const routeConfig = async (page: Page, entries: () => Entry[]): Promise<void> => {
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { connects?: unknown[] };
+      body.connects = [...(body.connects ?? []), ...entries()];
+      await route.fulfill({ response, json: body });
+    });
+  };
+
+  await section('settings', async () => {
+    const { context, page, state } = await open(browser, url);
+    await page.locator('.gear').waitFor();
+    const gear = page.locator('.gear');
+    check('settings: the bar has a gear and no per-server buttons', (await gear.count()) === 1 && (await page.locator('.bar .connect-open').count()) === 0);
+    check('settings: the gear comes before New conversation', await page.evaluate(() => {
+      const bar = document.querySelector('ood-agent-chat')?.shadowRoot?.querySelector('.bar');
+      const kids = [...(bar?.children ?? [])];
+      return kids.findIndex((k) => k.classList.contains('gear')) !== -1 && kids.findIndex((k) => k.classList.contains('gear')) === kids.findIndex((k) => k.classList.contains('new')) - 1;
+    }));
+    check('settings: the gear is named Settings, closed, and controls nothing while closed',
+      (await gear.getAttribute('aria-label')) === 'Settings' && (await gear.getAttribute('aria-expanded')) === 'false' && (await gear.getAttribute('aria-controls')) === null && (await page.locator('.gear-dot').count()) === 0);
+    await axe(page, 'the bar with a gear, light');
+
+    await gear.click();
+    await page.locator('.pane').waitFor();
+    await page.waitForTimeout(100);
+    check('settings: opening focuses the pane, and the gear says it is open and what it controls',
+      (await focused(page))?.cls.split(' ').includes('pane') === true && (await gear.getAttribute('aria-expanded')) === 'true' && (await gear.getAttribute('aria-controls')) === 'oa-pane');
+    const rows = page.locator('.pane .connection');
+    check('settings: the pane name is not announced a second time', !/is open in the panel/.test((await page.locator('.live').textContent()) ?? ''), (await page.locator('.live').textContent()) ?? '');
+    check('settings: the pane has the heading Settings, the section Connections and a row for the server',
+      ((await page.locator('.pane h2').textContent()) ?? '').trim() === 'Settings' && ((await page.locator('.pane h3').first().textContent()) ?? '').trim() === 'Connections' && (await rows.count()) === 1);
+    const row = rows.first();
+    check('settings: the row shows the name, its status as text, the site note and a named button',
+      ((await row.locator('.connection-name').textContent()) ?? '').trim() === 'XDMoD' && ((await row.locator('.connection-status').textContent()) ?? '').trim() === 'Not connected'
+        && /one API token per account/.test((await row.textContent()) ?? '') && (await label(row.locator('button'))) === 'Connect XDMoD');
+    await axe(page, 'the Settings pane, light');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('settings: Escape closes the pane and focus returns to the gear', (await page.locator('.pane').count()) === 0 && (await focused(page))?.cls.split(' ').includes('gear') === true && (await gear.getAttribute('aria-controls')) === null);
+    await gear.click();
+    await page.locator('.pane').waitFor();
+    await gear.click();
+    await page.waitForTimeout(100);
+    check('settings: the gear toggles the pane, and focus stays on it', (await page.locator('.pane').count()) === 0 && (await focused(page))?.cls.split(' ').includes('gear') === true);
+    check('settings: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+  });
+
+  await section('settings: each row opens its own dialog', async () => {
+    const { context, page } = await open(browser, url);
+    await routeConfig(page, () => [globus()]);
+    await page.route('**/api/connect/globus', (route) => route.fulfill({ json: { available: true, display: 'Globus', sign_in: 'oauth', connected: false, pending: false } }));
+    await page.reload();
+    await openSettings(page);
+    const dialog = page.locator('dialog.connect');
+    check('settings: one row for each server', (await page.locator('.pane .connection').count()) === 2);
+    const button = page.locator('.pane .connect-open[data-server="globus"]');
+    await button.click();
+    await dialog.locator('h3').waitFor();
+    check('settings: Connect Globus opens the Globus dialog', ((await dialog.locator('h3').textContent()) ?? '') === 'Connect Globus');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('settings: closing it returns focus to that button, and the pane stays open', (await focused(page))?.text === 'Connect Globus' && (await page.locator('.pane').count()) === 1);
+    const first = page.locator('.pane .connect-open[data-server="xdmod"]');
+    await first.click();
+    await dialog.locator('h3').waitFor();
+    check('settings: Connect XDMoD opens the XDMoD dialog', ((await dialog.locator('h3').textContent()) ?? '') === 'Connect XDMoD');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(100);
+    check('settings: and focus returns to that one', (await focused(page))?.text === 'Connect XDMoD');
+    await context.close().catch(() => {});
+  });
+
+  for (const scheme of ['light', 'dark'] as const) {
+    for (const width of [1280, 420]) {
+      await section(`settings: a broken connection, ${scheme}, ${width}px`, async () => {
+        const { context, page } = await open(browser, url, { colorScheme: scheme, viewport: { width, height: 820 } });
+        await routeConfig(page, () => [globus({ broken: true })]);
+        await page.route('**/api/connect/globus', (route) => route.fulfill({ json: { available: true, display: 'Globus', sign_in: 'oauth', connected: false, pending: false, broken: true } }));
+        await page.reload();
+        const gear = page.locator('.gear');
+        await gear.waitFor();
+        check(`settings: ${scheme} ${width}: the gear's name says a connection needs attention, and the dot shows`,
+          (await gear.getAttribute('aria-label')) === 'Settings, a connection needs attention' && (await page.locator('.gear-dot').count()) === 1);
+        const dot = await style(page, '.gear-dot', 'backgroundColor');
+        const ground = await style(page, '.panel', 'backgroundColor');
+        const ratio = contrast(dot, ground);
+        check(`settings: ${scheme} ${width}: the dot has 3:1 contrast with the bar`, ratio >= 3, `${dot} on ${ground} is ${ratio.toFixed(2)}`);
+        await axe(page, `the bar with the dot, ${scheme}, ${width}px`);
+        await gear.click();
+        await page.locator('.pane').waitFor();
+        const broken = page.locator('.pane .connection[data-server="globus"]');
+        check(`settings: ${scheme} ${width}: the row says Signed out: connect again as text, with the note and a Connect button`,
+          ((await broken.locator('.connection-status').textContent()) ?? '').trim() === 'Signed out: connect again' && /campus identity/.test((await broken.textContent()) ?? '') && (await label(broken.locator('button'))) === 'Connect Globus');
+        await axe(page, `the Settings pane, ${scheme}, ${width}px`);
+        await context.close().catch(() => {});
+      });
+    }
+  }
+
+  for (const scheme of ['light', 'dark'] as const) {
+    await section(`settings: reflow at 320px, ${scheme}`, async () => {
+      const { context, page } = await open(browser, url, { colorScheme: scheme, viewport: { width: 320, height: 640 } });
+      const long = 'a'.repeat(80);
+      await routeConfig(page, () => [globus({ display: `Globus${'x'.repeat(60)}`, connected: true, account: `${long}@example.edu`, note: long })]);
+      await page.reload();
+      await page.locator('.gear').waitFor();
+      await openSettings(page);
+      const fits = await page.locator('.pane-body').evaluate((el) => [el.scrollWidth, el.clientWidth]);
+      check(`settings: ${scheme}: long names wrap in the pane at 320px`, (fits[0] as number) <= (fits[1] as number), JSON.stringify(fits));
+      check(`settings: ${scheme}: no sideways page scroll at 320px`, !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
+      await axe(page, `the Settings pane with long names, ${scheme}, 320px`);
+      await context.close().catch(() => {});
+    });
+  }
+
+  await section('settings: forced colors', async () => {
+    const { context, page } = await open(browser, url);
+    await page.emulateMedia({ forcedColors: 'active' });
+    await routeConfig(page, () => [globus({ broken: true })]);
+    await page.reload();
+    await page.locator('.gear-dot').waitFor();
+    const dot = await style(page, '.gear-dot', 'backgroundColor');
+    check('settings: in forced colors the dot still has a colour', dot !== 'rgba(0, 0, 0, 0)' && dot !== 'transparent', dot);
+    await context.close().catch(() => {});
+  });
+
+  await section('settings: broken shows and clears in another tab', async () => {
+    const { context, page } = await open(browser, url);
+    let status: Entry = { available: true, display: 'Globus', sign_in: 'oauth', connected: true, account: 'alice@example.edu' };
+    await routeConfig(page, () => [globus({ connected: true, account: 'alice@example.edu' })]);
+    await page.route('**/api/connect/globus', (route) => route.fulfill({ json: status }));
+    await page.reload();
+    await openSettings(page);
+    const gear = page.locator('.gear');
+    const state = page.locator('.pane .connection[data-server="globus"] .connection-status');
+    check('settings: a connection shows Connected as the account', ((await state.textContent()) ?? '').trim() === 'Connected as alice@example.edu' && (await gear.getAttribute('aria-label')) === 'Settings');
+    status = { available: true, display: 'Globus', sign_in: 'oauth', connected: false, broken: true };
+    h.model.push({ text: 'Answered, and Globus was refused.' });
+    await ask(page, 'anything');
+    await page.locator('.msg-assistant', { hasText: 'Answered, and Globus was refused.' }).waitFor();
+    await idle(page);
+    for (let i = 0; i < 100 && (await gear.getAttribute('aria-label')) === 'Settings'; i++) await page.waitForTimeout(50);
+    check('settings: a refusal found after an answer shows in the gear and the row', (await gear.getAttribute('aria-label')) === 'Settings, a connection needs attention' && ((await state.textContent()) ?? '').trim() === 'Signed out: connect again');
+    status = { available: true, display: 'Globus', sign_in: 'oauth', connected: true, account: 'alice@example.edu' };
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    for (let i = 0; i < 100 && (await gear.getAttribute('aria-label')) !== 'Settings'; i++) await page.waitForTimeout(50);
+    check('settings: signing in again in another tab clears it', (await gear.getAttribute('aria-label')) === 'Settings' && ((await state.textContent()) ?? '').trim() === 'Connected as alice@example.edu' && (await page.locator('.gear-dot').count()) === 0);
+    await context.close().catch(() => {});
+  });
+
+  await section('settings: an approval card closing the sheet', async () => {
+    const { context, page } = await open(browser, url, { viewport: { width: 420, height: 800 } });
+    await page.locator('.gear').waitFor();
+    h.model.push({ delayMs: 1500, toolCalls: [{ name: 'cancel_job', arguments: JSON.stringify({ job_id: 'sheet-1' }) }] });
+    await ask(page, 'cancel the sheet job');
+    await page.locator('.gear').click();
+    await page.locator('.pane').waitFor();
+    await page.locator('.approval').waitFor({ state: 'attached', timeout: 8000 });
+    await page.waitForTimeout(300);
+    check('settings: an approval card closes the sheet and focus is on the card', (await page.locator('.pane').count()) === 0 && (await focused(page))?.answer === 'reject', JSON.stringify(await focused(page)));
+    await context.close().catch(() => {});
+  });
+}
+
+/** Every text the live region says from now on, in order, each change once. */
+async function listen(page: Page): Promise<() => Promise<string[]>> {
+  await shadow(page, `(root) => {
+    const said = window.__said = [];
+    let last = root.querySelector('.live').textContent;
+    new MutationObserver(() => {
+      const text = root.querySelector('.live').textContent;
+      if (text !== last && text.trim() !== '') said.push(text);
+      last = text;
+    }).observe(root, { subtree: true, childList: true, characterData: true });
+  }`);
+  return () => page.evaluate(() => (window as unknown as { __said: string[] }).__said.slice());
+}
+
+/** Adds the record to the conversation's last question, as the server would have stored it. */
+async function recordOnLastQuestion(page: Page, needed: () => unknown[]): Promise<void> {
+  await page.route('**/api/threads/*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const response = await route.fetch();
+    const body = (await response.json()) as { messages?: Array<{ role: string; metadata?: unknown }> };
+    const last = [...(body.messages ?? [])].reverse().find((m) => m.role === 'user');
+    if (last) last.metadata = { connectNeeded: needed() };
+    await route.fulfill({ response, json: body });
+  });
+}
+
+const SUGGEST_XDMOD = { name: 'suggest_connect', arguments: '{"server":"xdmod"}' };
+
+/**
+ * Connect buttons under answers, on the full page and in the widget, from a
+ * runner that knows XDMoD, so the fake model can suggest connecting it. The
+ * XDMoD command checks a token as the fake check does and otherwise serves
+ * the fake XDMoD tools.
+ */
+async function inlineConnect(browser: Browser): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), 'ood-agent-inline-'));
+  const command = join(dir, 'xdmod-mcp');
+  writeFileSync(command, `#!/bin/sh
+case "$1" in check-token) exec '${fakeCheckCommand().command}' "$@";; *) exec '${fakeToolsCommand('xdmod').command}' "$@";; esac
+`);
+  chmodSync(command, 0o755);
+  const h = await harness({
+    ui: { name: 'Cluster Assistant', starters: ['List my jobs'] },
+    servers: { xdmod: { command, display: 'XDMoD', connect: { sign_in: 'token', url: 'https://xdmod.example.edu/', check_args: ['check-token'], expect_user: true } } },
+  });
+  const { server, url } = await serve(h);
+  try {
+    await inlineConnectSections(browser, h, url);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await h.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Adds custom events to the next runs' streams, just before the event that
+ * ends each, for the question the run sends.
+ */
+async function eventsBeforeEnd(page: Page, events: (questionId: string) => unknown[]): Promise<void> {
+  await page.route('**/runs', async (route) => {
+    const sent = JSON.parse(route.request().postData() ?? '{}') as { messages?: Array<{ id: string }> };
+    const response = await route.fetch();
+    const text = await response.text();
+    const end = text.search(/data: \{"type":"RUN_(FINISHED|ERROR)"/);
+    const added = events(sent.messages?.[0]?.id ?? '').map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+    await route.fulfill({ response, body: end === -1 ? text + added : text.slice(0, end) + added + text.slice(end) });
+  });
+}
+
+/** Holds the conversation's reads back, so what the run's own events left on the page can be looked at before the stored copy replaces it. */
+async function slowThreadReads(page: Page, ms: number): Promise<void> {
+  await page.route('**/api/threads/*', async (route) => {
+    if (route.request().method() === 'GET') await new Promise((resolve) => setTimeout(resolve, ms));
+    await route.fallback();
+  });
+}
+
+async function inlineConnectSections(browser: Browser, h: Harness, url: string): Promise<void> {
+  const origin = new URL(url).origin;
+  const disconnect = (page: Page) => page.evaluate((at) => fetch(`${at}api/connect/xdmod`, { method: 'DELETE' }), url);
+  // The full page opens the conversation its address names, so a reload of the latest one names it.
+  const reopen = async (page: Page) => {
+    const [latest] = (await page.evaluate((at) => fetch(`${at}api/threads`).then((r) => r.json()), url)) as Array<{ id: string }>;
+    await page.goto(`${url}#${latest?.id ?? ''}`);
+    await page.reload();
+  };
+
+  await section('inline connect', async () => {
+    const { context, page, state } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await disconnect(page);
+    await page.reload();
+    await page.locator('.starter').first().waitFor();
+    const said = await listen(page);
+    h.model.push({ text: 'Your usage is in XDMoD, which you have not connected.', toolCalls: [SUGGEST_XDMOD] });
+    await ask(page, 'how much did I use');
+    const answer = page.locator('.msg-assistant', { hasText: 'Your usage is in XDMoD' });
+    await answer.waitFor();
+    await idle(page);
+    const button = page.locator('.connect-inline[data-server="xdmod"]');
+    await button.waitFor();
+    check('inline connect: an answer with connect_needed shows a Connect button that opens the dialog: it reads Connect XDMoD, after the answer',
+      (await label(button)) === 'Connect XDMoD' && (await button.evaluate((b) => b.closest('.inline-connect')?.previousElementSibling?.classList.contains('msg-assistant') === true)));
+    check('inline connect: a suggested button says Suggested by the assistant',
+      ((await page.locator('.inline-connect .connect-why').textContent()) ?? '').trim() === 'Suggested by the assistant');
+    const end = (await said()).find((text) => text.startsWith('Answer: Your usage is in XDMoD')) ?? '';
+    check('inline connect: the end-of-answer announcement names the button', end.endsWith('Connect XDMoD button below.'), end);
+    const box = await button.boundingBox();
+    const margin = await button.evaluate((b) => parseFloat(getComputedStyle(b).scrollMarginBottom));
+    const composer = await page.locator('ood-agent-composer').evaluate((c) => c.getBoundingClientRect().height);
+    check('inline connect: the button is at least 24 px, with a scroll margin as tall as the composer', (box?.height ?? 0) >= 24 && (box?.width ?? 0) >= 24 && margin >= composer, `${box?.height} ${margin} ${composer}`);
+    for (const scheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await page.waitForTimeout(100);
+      await axe(page, `an answer with an inline Connect button, ${scheme}`);
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+
+    await reopen(page);
+    await button.waitFor();
+    check('inline connect: the buttons survive a reload', (await button.count()) === 1 && (await page.locator('.inline-connect .connect-why').count()) === 1);
+
+    const dialog = page.locator('dialog.connect');
+    await button.click();
+    await dialog.locator('h3').waitFor();
+    check('inline connect: the button opens the XDMoD dialog', ((await dialog.locator('h3').textContent()) ?? '') === 'Connect XDMoD');
+    const heard = await listen(page);
+    await dialog.locator('input').fill('t0k-ok');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: 'hidden' });
+    const done = page.locator('.inline-connect .connect-done[data-server="xdmod"]');
+    await done.waitFor();
+    await page.waitForTimeout(300);
+    const focus = await focused(page);
+    check('inline connect: after connecting, the button becomes a focused connected line',
+      (await button.count()) === 0 && ((await done.textContent()) ?? '').trim() === 'XDMoD connected' && (await done.getAttribute('tabindex')) === '-1' && focus?.cls.includes('connect-done') === true, JSON.stringify(focus));
+    const heardNow = await heard();
+    // The focused line is the announcement, so the live region stays quiet: said as well, it would be heard twice.
+    check('inline connect: the connection is announced once, by the focused connected line alone', heardNow.filter((text) => /XDMoD connected/.test(text)).length === 0 && focus?.text === 'XDMoD connected', `${heardNow.join(' | ')} ${JSON.stringify(focus)}`);
+
+    // A connection that ends while the next answer is written is said once, at its end.
+    const ended = await listen(page);
+    await page.route('**/api/connect/xdmod', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: { available: true, connected: false, display: 'XDMoD', broken: true } })
+      : route.fallback());
+    h.model.push({ text: 'Answered while the XDMoD sign-in ended.' });
+    await ask(page, 'something else');
+    await page.locator('.msg-assistant', { hasText: 'Answered while the XDMoD sign-in ended.' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(500);
+    const endedNow = await ended();
+    check('inline connect: a connection that broke during the run is announced once, at its end',
+      endedNow.filter((text) => text.includes('XDMoD needs to be connected again.')).length === 1, endedNow.join(' | '));
+    await page.unroute('**/api/connect/xdmod');
+    await disconnect(page);
+    await reopen(page);
+    await button.waitFor();
+
+    h.model.push({ text: 'XDMoD is needed again.', toolCalls: [SUGGEST_XDMOD] });
+    await ask(page, 'and last month');
+    await page.locator('.msg-assistant', { hasText: 'XDMoD is needed again.' }).waitFor();
+    await idle(page);
+    await page.waitForTimeout(200);
+    const blocks = page.locator('.inline-connect');
+    check('inline connect: only the latest question\'s buttons are buttons', (await blocks.count()) === 2 && (await page.locator('.connect-inline').count()) === 1
+      && ((await blocks.first().textContent()) ?? '').trim() === 'XDMoD was needed here.' && (await blocks.nth(1).locator('.connect-inline').count()) === 1,
+      ((await blocks.first().textContent()) ?? '').trim());
+    // A token kept without being checked is not what the connected line says, so it is heard as well, once.
+    await page.route('**/api/connect/xdmod', (route) => route.request().method() === 'PUT'
+      ? route.fulfill({ json: { connected: true, verified: false } })
+      : route.fallback());
+    const savedHeard = await listen(page);
+    await page.locator('.connect-inline[data-server="xdmod"]').click();
+    await dialog.locator('h3').waitFor();
+    await dialog.locator('input').fill('t0k-unchecked');
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: 'hidden' });
+    await page.locator('.inline-connect .connect-done[data-server="xdmod"]').waitFor();
+    await page.waitForTimeout(300);
+    const savedFocus = await focused(page);
+    const savedNow = await savedHeard();
+    check('inline connect: an unverified token pasted inline is heard once as saved but not confirmed, and focus is on the connected line',
+      savedNow.filter((text) => /not confirmed as yours/.test(text)).length === 1 && savedFocus?.cls.includes('connect-done') === true, `${savedNow.join(' | ')} ${JSON.stringify(savedFocus)}`);
+    await page.unroute('**/api/connect/xdmod');
+    check('inline connect: no console errors', state.errors.length === 0, state.errors.join(' | '));
+    await context.close().catch(() => {});
+  });
+
+  await section('inline connect: a turn with no answer', async () => {
+    const { context, page } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await disconnect(page);
+    const said = await listen(page);
+    h.model.push({ toolCalls: [SUGGEST_XDMOD] }, { status: 500 });
+    await ask(page, 'usage, but the model fails');
+    await page.locator('.error[role="alert"]').waitFor();
+    await idle(page);
+    const block = page.locator('.inline-connect');
+    await block.waitFor();
+    check('inline connect: a turn with no answer shows the button under the question',
+      (await block.evaluate((b) => b.previousElementSibling?.classList.contains('msg-user') === true)) && (await label(block.locator('.connect-inline'))) === 'Connect XDMoD');
+    await page.waitForTimeout(300);
+    const heard = await said();
+    check('inline connect: a run that fails announces the button under the question once', heard.filter((text) => text.includes('Connect XDMoD button below.')).length === 1, heard.join(' | '));
+    await context.close().catch(() => {});
+  });
+
+  await section('inline connect: records the page reads', async () => {
+    const { context, page, state } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await disconnect(page);
+    h.model.push({ text: 'A plain answer from before Connect buttons.' });
+    await ask(page, 'an old question');
+    await page.locator('.msg-assistant', { hasText: 'A plain answer' }).waitFor();
+    await idle(page);
+    await reopen(page);
+    await page.locator('.msg-assistant', { hasText: 'A plain answer' }).waitFor();
+    await page.waitForTimeout(200);
+    check('inline connect: an old conversation shows no connect buttons', (await page.locator('.inline-connect').count()) === 0 && state.errors.length === 0, state.errors.join(' | '));
+
+    let needed: unknown[] = [{ server: 'gone', reason: 'suggested' }, { server: 'xdmod', reason: 'broken' }];
+    await recordOnLastQuestion(page, () => needed);
+    await reopen(page);
+    await page.locator('.inline-connect').waitFor();
+    check('inline connect: a removed server\'s button is dropped', (await page.locator('.connect-inline').count()) === 1 && (await label(page.locator('.connect-inline'))) === 'Connect XDMoD' && !/gone/i.test((await page.locator('.inline-connect').textContent()) ?? ''));
+    check('inline connect: a broken entry is not said to be suggested', (await page.locator('.inline-connect .connect-why').count()) === 0);
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't0k-ok' }) }));
+    await reopen(page);
+    await page.locator('.inline-connect .connect-done').waitFor();
+    check('inline connect: a stored broken entry for a server now connected shows the connected line, once a recheck says so', (await page.locator('.connect-inline').count()) === 0 && ((await page.locator('.connect-done').textContent()) ?? '').trim() === 'XDMoD connected');
+    needed = [{ server: 'gone', reason: 'suggested' }];
+    await reopen(page);
+    await page.locator('.msg-assistant', { hasText: 'A plain answer' }).waitFor();
+    await page.waitForTimeout(200);
+    check('inline connect: a record of only removed servers shows nothing', (await page.locator('.inline-connect').count()) === 0);
+    await disconnect(page);
+    await context.close().catch(() => {});
+  });
+
+  await section('inline connect: a recorded break the page still shows connected', async () => {
+    const { context, page } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await page.evaluate(() => fetch('api/connect/xdmod', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't0k-ok' }) }));
+    await page.reload();
+    await page.locator('.starter').first().waitFor();
+    await page.route('**/api/connect/xdmod', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: { available: true, connected: false, display: 'XDMoD', broken: true } })
+      : route.fallback());
+    await eventsBeforeEnd(page, (questionId) => [{ type: 'CUSTOM', name: 'connect_needed', value: { questionId, needed: [{ server: 'xdmod', reason: 'broken' }] } }]);
+    await slowThreadReads(page, 1500);
+    await shadow(page, `(root) => {
+      window.__doneSeen = false;
+      new MutationObserver(() => { if (root.querySelector('.connect-done')) window.__doneSeen = true; }).observe(root, { subtree: true, childList: true });
+    }`);
+    const said = await listen(page);
+    h.model.push({ text: 'Your XDMoD sign-in was refused.' });
+    await ask(page, 'my usage again');
+    await page.locator('.msg-assistant', { hasText: 'Your XDMoD sign-in was refused.' }).waitFor();
+    await page.locator('.connect-inline[data-server="xdmod"]').waitFor();
+    await page.waitForTimeout(500);
+    const heard = await said();
+    const end = heard.find((text) => text.startsWith('Answer: Your XDMoD sign-in was refused.')) ?? '';
+    check('inline connect: a recorded break ends saying Connect XDMoD button below, not that it needs connecting again',
+      end.endsWith('Connect XDMoD button below.') && !heard.some((text) => text.includes('needs to be connected again')), heard.join(' | '));
+    check('inline connect: a recorded break never shows the connected line on the way', !(await page.evaluate(() => (window as unknown as { __doneSeen: boolean }).__doneSeen)));
+    await disconnect(page);
+    await context.close().catch(() => {});
+  });
+
+  await section('inline connect: an empty record drops the buttons', async () => {
+    const { context, page } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await disconnect(page);
+    let emptyAfter = false;
+    await eventsBeforeEnd(page, (questionId) => [
+      { type: 'CUSTOM', name: 'connect_needed', value: { questionId, needed: [{ server: 'xdmod', reason: 'suggested' }] } },
+      ...(emptyAfter ? [{ type: 'CUSTOM', name: 'connect_needed', value: { questionId, needed: [] } }] : []),
+    ]);
+    await slowThreadReads(page, 2500);
+    h.model.push({ text: 'First, with a record.' });
+    await ask(page, 'first');
+    await page.locator('.msg-assistant', { hasText: 'First, with a record.' }).waitFor();
+    await page.waitForTimeout(200);
+    const shownFirst = await page.locator('.connect-inline').count();
+    await idle(page);
+    emptyAfter = true;
+    h.model.push({ text: 'Second, emptied.' });
+    await ask(page, 'second');
+    await page.locator('.msg-assistant', { hasText: 'Second, emptied.' }).waitFor();
+    await page.waitForTimeout(200);
+    const shownSecond = await page.locator('.inline-connect').count();
+    check('inline connect: a live connect_needed with needed [] drops the buttons', shownFirst === 1 && shownSecond === 0, `${shownFirst} ${shownSecond}`);
+    await idle(page);
+    await context.close().catch(() => {});
+  });
+
+  await section('inline connect: a card with file facts and a Connect button', async () => {
+    const { context, page } = await open(browser, url);
+    await page.locator('.starter').first().waitFor();
+    await disconnect(page);
+    h.toolEnv.FAKE_TOOLS_FACTS = '1';
+    h.toolEnv.FAKE_TOOLS_FILES = JSON.stringify({ '/home/a.txt': 'a\nb\nc\n' });
+    const said = async (loc: ReturnType<typeof page.locator>) => ((await loc.textContent()) ?? '').trim().replace(/\s+/g, ' ');
+    h.model.push({ text: 'I will change the file. Your usage is in XDMoD, which you have not connected.', toolCalls: [{ name: 'write_file', arguments: JSON.stringify({ path: '/home/a.txt', content: 'a\nB\nc\n' }) }, SUGGEST_XDMOD] });
+    await ask(page, 'fix a and check usage');
+    const card = page.locator('.approval').last();
+    await card.waitFor();
+    await idle(page);
+    const button = page.locator('.connect-inline[data-server="xdmod"]');
+    await button.waitFor();
+    const both = async (when: string) => {
+      check(`inline connect: ${when}: the card shows its size line and a one-line diff`,
+        (await said(card.locator('[data-fact="file"]'))).startsWith('Replaces the file: 6 B to 6 B. As of ') && (await card.locator('.approval-diff pre .add').count()) === 1 && (await card.locator('.approval-diff pre .del').count()) === 1);
+      check(`inline connect: ${when}: one card and one Connect XDMoD button, not hidden or repeated`,
+        (await page.locator('.approval').count()) === 1 && (await page.locator('.inline-connect').count()) === 1 && (await page.locator('.connect-inline').count()) === 1 && (await label(button)) === 'Connect XDMoD'
+        && (await button.isVisible()) && (await card.isVisible()) && (await card.locator('[data-answer="approve"]').isVisible()));
+      check(`inline connect: ${when}: the button says it was suggested`, ((await page.locator('.inline-connect .connect-why').textContent()) ?? '').trim() === 'Suggested by the assistant');
+    };
+    await both('a pending card');
+    await axe(page, 'a pending card with file facts and an inline Connect button');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(250);
+    await axe(page, 'a pending card with file facts and an inline Connect button, OS dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(250);
+    await reopen(page);
+    await card.waitFor();
+    await button.waitFor();
+    await both('a reloaded page');
+    delete h.toolEnv.FAKE_TOOLS_FACTS;
+    delete h.toolEnv.FAKE_TOOLS_FILES;
+    h.model.push({ text: 'Left it.' });
+    await card.locator('[data-answer="reject"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Left it.' }).last().waitFor();
+    await idle(page);
+    check('inline connect: after the card is declined the button stays, once',
+      (await page.locator('.connect-inline').count()) === 1 && (await page.locator('.inline-connect').count()) === 1);
+    await context.close().catch(() => {});
+  });
+
+  const globus = { name: 'globus', display: 'Globus', sign_in: 'oauth', callback: 'portal', connected: false };
+  const widgetWith = async (scheme: 'light' | 'dark') => {
+    const opened = await open(browser, `${origin}/dashboard/one`);
+    const { page } = opened;
+    // The host page says its theme as Bootstrap does, from the start.
+    if (scheme === 'dark') {
+      await page.addInitScript(() => {
+        new MutationObserver((_, observer) => {
+          if (!document.documentElement) return;
+          document.documentElement.setAttribute('data-bs-theme', 'dark');
+          observer.disconnect();
+        }).observe(document, { childList: true });
+      });
+    }
+    await page.route('**/api/config', async (route) => {
+      const response = await route.fetch();
+      const body = (await response.json()) as { connects?: unknown[] };
+      body.connects = [...(body.connects ?? []), globus];
+      await route.fulfill({ response, json: body });
+    });
+    await page.route('**/api/connect/globus', (route) => route.fulfill({ json: { available: true, display: 'Globus', sign_in: 'oauth', connected: false, pending: false } }));
+    await page.route('**/api/connect/globus/start', (route) => route.fulfill({ json: { url: 'https://auth.globus.example/authorize?state=s1', callback: 'portal' } }));
+    await page.reload();
+    await page.locator('.launcher').click();
+    await page.locator('.panel').waitFor();
+    return opened;
+  };
+
+  for (const scheme of ['light', 'dark'] as const) {
+    await section(`inline connect: the widget, host ${scheme}`, async () => {
+      const { context, page, state } = await widgetWith(scheme);
+      await disconnect(page);
+      await recordOnLastQuestion(page, () => [{ server: 'globus', reason: 'suggested' }]);
+      h.model.push({ text: `Transfers need Globus (${scheme}).` });
+      await ask(page, `my transfers ${scheme}`);
+      await page.locator('.msg-assistant', { hasText: 'Transfers need Globus' }).waitFor();
+      await idle(page);
+      const button = page.locator('.connect-inline[data-server="globus"]');
+      await button.waitFor();
+      check(`inline connect: ${scheme}: the widget takes the host page's theme`, (await shadow<string>(page, '(r) => r.querySelector(".oa").dataset.scheme')) === scheme);
+      await axe(page, `the widget with an inline Connect button, host ${scheme}`);
+      await button.click();
+      const dialog = page.locator('dialog.connect');
+      await dialog.locator('h3').waitFor();
+      check(`inline connect: ${scheme}: the widget shows the button and an OAuth dialog`, (await dialog.evaluate((d) => d.matches(':modal'))) && ((await dialog.locator('h3').textContent()) ?? '') === 'Connect Globus');
+      await dialog.locator('.signin-start').click();
+      await dialog.locator('.signin-link').waitFor();
+      check(`inline connect: ${scheme}: the widget shows the button and an OAuth dialog without "sign in in this tab"`,
+        (await dialog.locator('.signin-here').count()) === 0 && !/in this tab/.test((await dialog.textContent()) ?? ''));
+      await axe(page, `the widget's sign-in dialog, host ${scheme}`);
+      await page.keyboard.press('Escape');
+      await page.waitForTimeout(150);
+      check(`inline connect: ${scheme}: Escape closes the dialog only, and focus returns to the button`,
+        !(await dialog.evaluate((d) => (d as HTMLDialogElement).open)) && (await page.locator('.panel').isVisible()) && (await focused(page))?.text === 'Connect Globus');
+      // Back from the provider's tab with focus still on the button: the button is replaced and focus goes to the line that replaces it.
+      await button.focus();
+      const heardBack = await listen(page);
+      await page.route('**/api/connect/globus', (route) => route.fulfill({ json: { available: true, display: 'Globus', sign_in: 'oauth', connected: true, account: 'ann@example.edu', pending: false } }));
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      const doneLine = page.locator('.inline-connect .connect-done[data-server="globus"]');
+      await doneLine.waitFor();
+      await page.waitForTimeout(300);
+      const backFocus = await focused(page);
+      const saidBack = await heardBack();
+      check(`inline connect: ${scheme}: a sign-in finished elsewhere moves focus from the replaced button to the connected line, announced once`,
+        backFocus?.cls.includes('connect-done') === true && ((await doneLine.textContent()) ?? '').trim() === 'Globus connected as ann@example.edu' && saidBack.length === 0, `${JSON.stringify(backFocus)} ${saidBack.join(' | ')}`);
+      check(`inline connect: ${scheme}: no console errors or CSP violations`, state.errors.length === 0, state.errors.join(' | '));
+      await context.close().catch(() => {});
+    });
+  }
+
+  await section('inline connect: the widget and a token server', async () => {
+    const { context, page } = await widgetWith('light');
+    await disconnect(page);
+    h.model.push({ text: 'Your usage is in XDMoD, from the widget.', toolCalls: [SUGGEST_XDMOD] });
+    await ask(page, 'widget usage');
+    await page.locator('.msg-assistant', { hasText: 'from the widget' }).waitFor();
+    await idle(page);
+    const link = page.locator('.inline-connect a.connect-full');
+    await link.waitFor();
+    const href = (await link.getAttribute('href')) ?? '';
+    check('inline connect: the widget sends a token server to the full page',
+      (await label(link)) === 'Open the full page to connect XDMoD' && href.startsWith(`${url}#`) && (await page.locator('.connect-inline').count()) === 0, href);
+    await axe(page, 'the widget with a link to the full page to connect');
+    // The dialog for such a server, reached from Settings, has no field for a token: it links to the full page.
+    // The widget has no Settings pane, so the dialog is asked for as the thread asks for it.
+    await shadow(page, `(root) => root.querySelector('ood-agent-thread').dispatchEvent(new CustomEvent('oa-connect', { bubbles: true, composed: true, detail: { server: 'xdmod', opener: null } }))`);
+    const widgetDialog = page.locator('dialog.connect');
+    await widgetDialog.locator('h3').waitFor();
+    const fullLink = widgetDialog.locator('a.connect-full');
+    check('inline connect: the widget dialog for a token server links to the full page and has no token field',
+      (await widgetDialog.locator('input').count()) === 0 && (await fullLink.count()) === 1 && (await label(fullLink)) === 'Open the full page to connect XDMoD' && ((await fullLink.getAttribute('href')) ?? '').startsWith(`${url}#`));
+    await axe(page, 'the widget dialog that links to the full page to connect');
+    await context.close().catch(() => {});
+  });
+}
+
 /** A site with no server to connect shows no Connect button and no dialog for it. */
 async function unconfigured(browser: Browser, url: string): Promise<void> {
   const { context, page } = await open(browser, url);
   await section('connect: not configured', async () => {
     await page.locator('.starter').first().waitFor();
-    check('connect: no Connect button or dialog without a server to connect', (await page.locator('.connect-open').count()) === 0 && (await page.locator('dialog.connect').count()) === 0);
+    check('connect: no gear, Connect button or dialog without a server to connect', (await page.locator('.gear').count()) === 0 && (await page.locator('.connect-open').count()) === 0 && (await page.locator('dialog.connect').count()) === 0);
   });
   await context.close().catch(() => {});
 }
@@ -2264,7 +2904,7 @@ async function darkAndNarrow(browser: Browser, url: string): Promise<void> {
     check('narrow: list behind a toggle, thread shown', !(await page.locator('.side').isVisible()) && (await page.locator('.list-toggle').isVisible()));
     check('narrow: no sideways page scroll', !(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)));
     const bar = await page.locator('.bar').evaluate((el) => [el.getBoundingClientRect().right, window.innerWidth, ...[...el.children].map((c) => `${c.className}:${Math.round(c.getBoundingClientRect().width)}`)]);
-    check('narrow: the header bar fits, Connect XDMoD shortened to its name', (bar[0] as number) <= (bar[1] as number) && (await page.locator('.connect-open').innerText()).trim() === 'XDMoD' && (await page.locator('.connect-open').getAttribute('aria-label')) === 'Connect XDMoD', JSON.stringify(bar));
+    check('narrow: the header bar fits, with the gear as an icon named Settings', (bar[0] as number) <= (bar[1] as number) && (await page.locator('.gear').innerText()).trim() === '' && (await page.locator('.gear').getAttribute('aria-label')) === 'Settings', JSON.stringify(bar));
     await page.locator('.list-toggle').focus();
     await page.keyboard.press('Enter');
     await page.waitForTimeout(100);
@@ -3045,6 +3685,8 @@ void (async () => {
     await markdownUnits(browser);
     await unconfigured(browser, plain.url);
     await fullPage(browser, h, url);
+    await settingsPane(browser, h, url);
+    await inlineConnect(browser);
     await darkAndNarrow(browser, url);
     await widget(browser, h, url);
     await keepAlive(browser, url);

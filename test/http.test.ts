@@ -1107,6 +1107,34 @@ test('the page is told only of the models the user may use, and of those that an
   assert.deepEqual(restricted.config.models, { s: 'Secure model' });
 });
 
+test('config and the status route carry broken: true only for a sign-in that can no longer give a token', async () => {
+  const h = await harness();
+  const { command } = fakeCheckCommand();
+  const oauth = {
+    authorize_url: 'https://p.example/authorize', token_url: 'https://p.example/token', client_id: 'c',
+    scopes: ['openid'], callback: 'portal' as const, redirect_uri: `https://ondemand.example.edu${BASE}/api/connect/jira/callback`, refresh: false, shared_session: false,
+  };
+  const jira = { command, args: [], env: [], display: 'Jira', connect: { sign_in: 'oauth' as const, oauth, pass_as: { env: 'SVC_TOKEN' }, check_stdin: false, expect_user: false, required: true } };
+  const pasted = { command, args: [], env: [], display: 'XDMoD', connect: { sign_in: 'token' as const, url: 'https://xd.example.edu/', pass_as: { fd: true as const }, check: ['check-token'], check_stdin: true, expect_user: true, required: false } };
+  const { url, server } = await serve(h, undefined, { ...h.settings, servers: { jira, xd: pasted } });
+  try {
+    type Connect = { name: string; connected: boolean; broken?: true };
+    const connects = async () => ((await (await fetch(`${url}/api/config`)).json()) as { connects: Connect[] }).connects;
+    const status = async (name: string) => (await (await fetch(`${url}/api/connect/${name}`)).json()) as { connected: boolean; broken?: true };
+    assert.ok((await connects()).every((c) => !('broken' in c)), 'nothing held');
+    assert.ok(!('broken' in (await status('jira'))));
+    h.connections.setCredentialIf('jira', { tokens: { main: { secret: 'held', expiresAt: Date.now() + 3600_000 } }, verified: false, main: 'main' }, h.connections.generation('jira'));
+    assert.ok((await connects()).every((c) => !('broken' in c)), 'connected');
+    h.connections.reject('jira', 'held', Date.now());
+    assert.deepEqual((await connects()).map((c) => [c.name, c.connected, c.broken]), [['jira', false, true], ['xd', false, undefined]]);
+    assert.deepEqual(await status('jira'), { available: true, connected: false, broken: true, verified: false, display: 'Jira', sign_in: 'oauth', pending: false });
+    assert.ok(!('broken' in (await status('xd'))));
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
 test('a thread is still read when settling its expired cards fails', async () => {
   const h = await harness();
   const { url, server } = await serve(h);

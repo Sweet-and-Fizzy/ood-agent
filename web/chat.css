@@ -1243,12 +1243,128 @@ ood-agent-composer {
   margin-top: 0.125rem;
 }
 
-.connect-open[data-connected] {
-  color: var(--ok-fg);
+/* The gear in the bar; the dot says a connection needs attention, and the
+   label and the pane say which. */
+.gear {
+  position: relative;
 }
 
-.connect-short {
-  display: none;
+.gear[aria-expanded="true"] {
+  background: var(--hover);
+  color: var(--accent-text);
+}
+
+.gear-dot {
+  position: absolute;
+  top: 0.125rem;
+  right: 0.125rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  background: var(--danger-fg);
+  box-sizing: content-box;
+}
+
+@media (forced-colors: active) {
+  .gear-dot {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+}
+
+.connections {
+  display: grid;
+  gap: var(--s-3);
+}
+
+.connection {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-1);
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r);
+}
+
+.connection-name {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+
+.connection-status {
+  overflow-wrap: anywhere;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.connection-status[data-broken] {
+  color: var(--danger-fg);
+}
+
+.connection-note {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.connection .connect-open {
+  max-width: 100%;
+  margin-top: var(--s-2);
+  padding-block: var(--s-1);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* ---- Connect buttons under answers --------------------------------------- */
+
+.inline-connect {
+  display: grid;
+  justify-items: start;
+  gap: var(--s-2);
+  margin-top: calc(var(--s-3) - var(--s-6));
+}
+
+.connect-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-1) var(--s-3);
+  max-width: 100%;
+}
+
+/* At least 24 px (WCAG 2.5.8), and never left under the composer when focus comes back to one (2.4.11). */
+.inline-connect .btn {
+  max-width: 100%;
+  min-height: 2rem;
+  padding-block: var(--s-1);
+  line-height: var(--lh-ui);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  scroll-margin-bottom: 12rem;
+}
+
+.connect-why,
+.connect-done,
+.connect-past {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: var(--t-sm);
+}
+
+.connect-done {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-1);
+  scroll-margin-bottom: 12rem;
+}
+
+.connect-done .ic {
+  color: var(--ok-fg);
 }
 
 /* ---- Additions for the agent's protocol ------------------------------------ */
@@ -1670,13 +1786,8 @@ oa-chart {
 @container main (max-width: 36rem) {
   .new-label,
   .home-label,
-  .list-label,
-  .connect-text {
+  .list-label {
     display: none;
-  }
-
-  .connect-short {
-    display: inline;
   }
 
   .new,
@@ -1913,13 +2024,8 @@ oa-chart {
 
   .new-label,
   .home-label,
-  .list-label,
-  .connect-text {
+  .list-label {
     display: none;
-  }
-
-  .connect-short {
-    display: inline;
   }
 
   .home {

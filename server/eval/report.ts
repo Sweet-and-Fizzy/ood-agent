@@ -219,6 +219,7 @@ function missed(cases: Map<string, AnswerCase>, result: RunResult): string[] {
     ...result.deterministic.absent.map((id) => `fact absent: ${says(item.facts, id)}`),
     ...result.deterministic.made.map((id) => `forbidden claim: ${says(item.forbidden, id)}`),
     ...result.deterministic.calls.map((name) => `forbidden call: ${name}`),
+    ...result.deterministic.uncalled.map((entry) => `expected call missed: ${entry}`),
     ...(result.deterministic.error ? [`errored: ${result.deterministic.error}`] : []),
   ];
 }

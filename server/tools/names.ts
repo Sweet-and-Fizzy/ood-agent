@@ -23,6 +23,7 @@ const NAMES: Record<string, string> = {
   list_projects: 'List projects',
   get_project: 'Look up a project',
   open_launcher: 'Link to a launcher',
+  suggest_connect: 'Suggest connecting an account',
 };
 
 /** Each extra server's display name, such as XDMoD, by server name. */

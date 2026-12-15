@@ -15,20 +15,23 @@ import {
   type AssistantMessage,
   type CallRecord,
   type CardFacts,
+  type ConnectNeed,
   type FileFacts,
   type Conversation,
   type Message,
   type Pin,
   type RefusalReason,
+  type ReplacedAnswer,
   CHECK_CUT_OFF,
   CHECK_SKIPPED_PREFIX,
   type ReadCheck,
   type SubmitCheck,
   type ToolCall,
   type ToolMessage,
+  type UserMessage,
   titleFrom,
 } from '../../shared/conversation.js';
-import { NotConnected, ScopeMissing, TokenRefused, connectedFor, type ConnectionKind, type Connections } from '../connect.js';
+import { NotConnected, ScopeMissing, TokenRefused, connectedFor, isBroken, type ConnectionKind, type Connections } from '../connect.js';
 import type { ModelClient } from '../model/client.js';
 import { ModelError } from '../model/client.js';
 import { resolveAccess, type Access } from '../models/access.js';
@@ -53,6 +56,7 @@ import { InjectionCheck } from './injection.js';
 import { linksOut } from './links.js';
 import { outOfSight, readItems, settled, turnStart, unchecked, type ReadItem } from './reads.js';
 import { currentContext, systemPrompt } from './prompt.js';
+import { SUGGEST_CONNECT, suggestResult, suggestTool, suggestion, type Suggestable } from './suggest.js';
 
 /**
  * A tool result's chart, if its server's charts are shown and the chart is
@@ -237,6 +241,36 @@ export function submitCheck(result: { isError: boolean; text: string; structured
 const CHECKS_IN_FLIGHT = 10;
 /** The note on a read whose check was cut off, so it never looks clean. */
 const CHECK_SKIPPED = `${CHECK_SKIPPED_PREFIX} ${READ_CHECK_LIMIT} reads of a turn are checked`;
+
+/** The record with more servers added, each once; broken wins over suggested. */
+function withNeeds(record: ConnectNeed[], adds: ConnectNeed[]): ConnectNeed[] {
+  const out = record.map((entry) => ({ ...entry }));
+  for (const add of adds) {
+    const held = out.find((entry) => entry.server === add.server);
+    if (!held) out.push({ ...add });
+    else if (add.reason === 'broken') held.reason = 'broken';
+  }
+  return out;
+}
+
+/** The tool servers whose tools the current turn called, other than ood-api. */
+function calledInTurn(c: Conversation): Set<string> {
+  const servers = new Set<string>();
+  for (const m of c.messages.slice(turnStart(c))) {
+    if (m.role !== 'assistant') continue;
+    for (const call of m.toolCalls ?? []) {
+      const at = call.name.indexOf('__');
+      if (!call.host && at > 0) servers.add(call.name.slice(0, at));
+    }
+  }
+  return servers;
+}
+
+/** Whether the injection check found instructions in any read of the current turn. */
+function instructionsInTurn(c: Conversation): boolean {
+  const start = turnStart(c);
+  return readItems(c).some((item) => item.calledAt >= start && settled(item.check, item.content) && item.check.instructions);
+}
 
 /** Whether anything the assistant wrote in this turn links outside the portal. */
 function turnLinksOut(c: Conversation): boolean {
@@ -427,13 +461,29 @@ const REPLACED_KEPT = 10;
  */
 function restoreIfUnanswered(c: Conversation): void {
   const last = lastExchange(c);
-  const earlier = c.replaced?.at(-1);
-  if (!last || last.answer.some((m) => m.role === 'assistant') || earlier?.after !== c.messages[last.question]!.id) return;
+  const earlier = restorable(c);
+  if (!last || !earlier) return;
   c.replaced = c.replaced!.slice(0, -1);
+  // Its Connect record comes back with it, beside anything the failed try found.
+  const question = c.messages[last.question]!;
+  if (earlier.connectNeeded && question.role === 'user') question.connectNeeded = withNeeds(question.connectNeeded ?? [], earlier.connectNeeded);
   // The earlier answer goes straight after its question; a note saying why this try used no model stays below it.
   const kept = new Set(last.answer);
   const rest = c.messages.filter((m) => !kept.has(m));
   c.messages = [...rest.slice(0, last.question + 1), ...earlier.messages, ...rest.slice(last.question + 1)];
+}
+
+/** The answer a try-again with no answer of its own would give back, if any. */
+function restorable(c: Conversation): ReplacedAnswer | undefined {
+  const last = lastExchange(c);
+  const earlier = c.replaced?.at(-1);
+  if (!last || last.answer.some(isAnswer) || earlier?.after !== c.messages[last.question]!.id) return undefined;
+  return earlier;
+}
+
+/** Whether a message is part of an answer: it has text or a call that is not the agent's own. */
+function isAnswer(m: Message): boolean {
+  return m.role === 'assistant' && (m.content.trim() !== '' || (m.toolCalls ?? []).some((call) => !call.host));
 }
 
 /** The last question and everything answered since, if any, with any notes saying why a turn used no model. */
@@ -493,6 +543,8 @@ export interface RunConnections {
   of: (server: string) => { kind: ConnectionKind; display: string } | undefined;
   /** Whether the server's connection can still give it a token, as the page is told. */
   connected?: (server: string) => boolean;
+  /** Told of each token a server refused in this run, so the question gets a Connect button. */
+  refused?: (server: string) => void;
 }
 
 const TOOL_NAME = /^[A-Za-z0-9_-]+$/;
@@ -610,7 +662,8 @@ export class RunTools {
         let refused = server === '' ? undefined : refusedName(server, tool.name, seen);
         seen.add(tool.name);
         const name = offeredName(server, tool.name);
-        if (listedAsWrite(name, this.off)) continue;
+        // tools.off suggest_connect matches only that full name, never an extra server's tool of that name.
+        if (name === SUGGEST_CONNECT ? this.off.includes(name) : listedAsWrite(name, this.off.filter((entry) => entry !== SUGGEST_CONNECT))) continue;
         const size = Buffer.byteLength(JSON.stringify({ description: tool.description, inputSchema: tool.inputSchema }));
         if (!refused && server !== '') {
           if (count >= MAX_SERVER_TOOLS) refused = `the server lists more than ${MAX_SERVER_TOOLS} tools`;
@@ -780,6 +833,7 @@ export class RunTools {
     // False for a token already marked, replaced since, or simply run out, which is left as it is.
     const marked = connection ? this.connect!.connections.reject(connection.kind, error.secret, Date.now()) : false;
     this.refusals.set(server, error);
+    if (connection) this.connect!.refused?.(server);
     this.discard(server);
     // The user had connected, so Connect is suggested again whatever `required` says.
     // Additions after open() don't change this run's prompt; they are kept so the set stays true to the server's state.
@@ -1158,19 +1212,23 @@ export class Runner {
           if (refusal) throw new Refusal(409, refusal);
           const last = lastExchange(c)!;
           const replaced = new Set([...last.answer, ...last.refusals]);
+          const question = c.messages[last.question]!;
+          const held = question.role === 'user' ? question.connectNeeded : undefined;
           // Kept for the record and the export; the last few are enough. Why a turn used no model is not an answer to keep.
           if (last.answer.length > 0) {
-            c.replaced = [...(c.replaced ?? []), { after: c.messages[last.question]!.id, at: iso(this.now()), messages: last.answer }].slice(-REPLACED_KEPT);
+            c.replaced = [...(c.replaced ?? []), { after: question.id, at: iso(this.now()), messages: last.answer, ...(held ? { connectNeeded: held } : {}) }].slice(-REPLACED_KEPT);
           }
           c.messages = c.messages.filter((m) => !replaced.has(m));
+          // The question's Connect buttons are worked out again with its new answer; the old ones return with the old answer.
+          if (question.role === 'user') delete question.connectNeeded;
           // A fresh turn, but the changes the user declined in it stay declined.
-          c.turn = { ...newTurn(), declined: c.turn.declined };
+          c.turn = { ...newTurn(), declined: c.turn.declined, connectedAtStart: this.connectedNow() };
           fresh = true;
         }
         const message = input.message;
         if (message && !c.messages.some((m) => m.id === message.id)) {
           c.messages.push({ id: message.id, role: 'user', content: message.content, createdAt: iso(this.now()) });
-          c.turn = newTurn();
+          c.turn = { ...newTurn(), connectedAtStart: this.connectedNow() };
           if (c.title === 'New conversation' && !c.renamed) c.title = titleFrom(message.content);
           fresh = true;
         }
@@ -1181,6 +1239,14 @@ export class Runner {
       release();
       throw error;
     }
+  }
+
+  /** The sign-in servers connected now. */
+  private connectedNow(): string[] {
+    return this.servers.filter((name) => {
+      const server = this.settings.servers[name];
+      return server?.connect !== undefined && connectedFor(server, this.connections, name);
+    });
   }
 
   /** Every waiting card must be answered, and every answer must name one of this conversation's cards. */
@@ -1236,6 +1302,10 @@ export class Runner {
         const found = this.settings.servers[server];
         return found !== undefined && connectedFor(found, this.connections, server);
       },
+      // Only a url server that signs in with OAuth is refused this way, and only its sign-in can break.
+      refused: (server) => {
+        if (this.settings.servers[server]?.connect?.oauth) void need([{ server, reason: 'broken' }]);
+      },
     }, this.settings.tools.off, Object.keys(this.settings.servers).filter((name) => this.settings.servers[name]!.instructions === false));
     let conversation = start;
     const remaining = (): number => limits.turn_seconds * 1000 - (conversation.turn.elapsedMs + (this.now() - startedAt));
@@ -1249,6 +1319,70 @@ export class Runner {
     };
     const stopIfAsked = (): void => {
       if (signal.aborted) throw new Stopped();
+    };
+    // The question this turn answers, whose record of servers to connect each run of the turn adds to.
+    const questionId = start.messages.filter((m) => m.role === 'user').at(-1)?.id;
+    let recording: Promise<void> = Promise.resolve();
+    /** Adds to the question's record as soon as a server is found, so a crash keeps it. Never throws. */
+    const need = (adds: ConnectNeed[]): Promise<void> => {
+      if (questionId === undefined || adds.length === 0) return recording;
+      recording = recording
+        .then(() =>
+          save((c) => {
+            const question = c.messages.find((m) => m.id === questionId);
+            if (question?.role === 'user') question.connectNeeded = withNeeds(question.connectNeeded ?? [], adds);
+          }),
+        )
+        .catch((error: unknown) => {
+          if (!(error instanceof NotFound)) process.stderr.write(`ood-agent: could not save the servers to connect (${(error as Error).message})\n`);
+        });
+      return recording;
+    };
+    let connectsSent = false;
+    /**
+     * Settles the question's record and sends it to the page, before the run
+     * ends however it ends; at most once a run, and it never throws. A server
+     * connected when the turn began, whose tools the turn called, and broken
+     * now is added. A try-again with no answer takes back the earlier
+     * answer's record, as restoreIfUnanswered will take back the answer.
+     * Suggestions go in a turn whose reads held instructions, and so does
+     * any server connected by now. A record emptied here is sent empty, so
+     * the page drops its buttons.
+     */
+    const sendConnects = async (): Promise<void> => {
+      if (connectsSent || questionId === undefined) return;
+      connectsSent = true;
+      try {
+        await recording;
+        const called = calledInTurn(conversation);
+        const brokenNow = (conversation.turn.connectedAtStart ?? []).filter((name) => called.has(name) && this.brokenNow(name));
+        const held = conversation.messages.find((m) => m.id === questionId);
+        const earlier = input.regenerate ? restorable(conversation)?.connectNeeded : undefined;
+        if (held?.role !== 'user' || (held.connectNeeded === undefined && brokenNow.length === 0 && earlier === undefined)) return;
+        const settled = await save((c) => {
+          const question = c.messages.find((m) => m.id === questionId);
+          if (question?.role !== 'user') return undefined;
+          const existed = question.connectNeeded !== undefined;
+          let found = question.connectNeeded ?? [];
+          const back = input.regenerate ? restorable(c) : undefined;
+          if (back?.connectNeeded) {
+            found = withNeeds(found, back.connectNeeded);
+            // Taken here, filtered as the rest is, so restoreIfUnanswered has nothing left to add.
+            delete back.connectNeeded;
+          }
+          const flagged = instructionsInTurn(c);
+          const kept = withNeeds(found, brokenNow.map((server) => ({ server, reason: 'broken' as const }))).filter((entry) => {
+            const server = this.settings.servers[entry.server];
+            return server?.connect !== undefined && !connectedFor(server, this.connections, entry.server) && !(flagged && entry.reason === 'suggested');
+          });
+          if (kept.length > 0) question.connectNeeded = kept;
+          else delete question.connectNeeded;
+          return { kept, existed };
+        });
+        if (settled && (settled.kept.length > 0 || settled.existed)) emitter.connectNeeded(questionId, settled.kept);
+      } catch (error) {
+        if (!(error instanceof NotFound)) process.stderr.write(`ood-agent: could not settle the servers to connect (${(error as Error).message})\n`);
+      }
     };
     // With injection_check all, each step's reads are checked for
     // instructions while the model goes on, whether or not a change
@@ -1298,9 +1432,13 @@ export class Runner {
     emitter.snapshot(aguiMessages(conversation));
     try {
       if (!admitted.hasWork) {
+        await sendConnects();
         emitter.finished({ type: 'success' }, { answers: admitted.answers });
         return;
       }
+      // Taken as the run starts, so a server connected during it is still one the model may suggest.
+      const suggestable = this.suggestable(conversation);
+      const host = suggestTool(suggestable);
       await tools.open();
       for (const entry of this.settings.tools.writes) {
         // An entry for a tool or server this run leaves out on purpose is no mistake.
@@ -1326,13 +1464,16 @@ export class Runner {
               ...(instructions ? { instructions } : {}),
               ...(this.settings.servers[name]!.prompt ? { prompt: this.settings.servers[name]!.prompt } : {}),
               ...(this.settings.servers[name]!.connect ? { connected: connectedFor(this.settings.servers[name]!, this.connections, name) } : {}),
+              ...(suggestable.some((s) => s.name === name) ? { suggest: true } : {}),
             };
           }),
           unavailable: tools
             .unavailableServers()
             .filter((name) => name !== '')
             .map((name) => ({
+              name,
               display: this.settings.servers[name]!.display,
+              ...(suggestable.some((s) => s.name === name) ? { suggest: true } : {}),
               // A server that cannot run without a token is not started without one.
               ...(tools.needsConnect(name) ? { needsConnect: true } : {}),
             })),
@@ -1342,6 +1483,7 @@ export class Runner {
       const ended = await this.sendApproved(id, tools, emitter, signal, remaining, () => conversation, (c) => (conversation = c));
       if (ended === 'detached') {
         await this.say(emitter, 'The change is taking longer than expected. It is still running, and its outcome will be reported here.', save);
+        await sendConnects();
         emitter.finished(await save((c) => this.raise(c)));
         return;
       }
@@ -1360,6 +1502,7 @@ export class Runner {
           : ({ ok: false, reason: 'groups', message: GROUPS_UNAVAILABLE } as const);
         if (!selection.ok) {
           await this.refuse(emitter, selection.reason, selection.message, save);
+          await sendConnects();
           emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers });
           return;
         }
@@ -1415,9 +1558,13 @@ export class Runner {
         }
 
         const messageId = randomId();
-        const modelTools = tools.available
-          ? tools.tools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> }))
-          : [];
+        // suggest_connect is offered even when no tool server is up, since connecting may be what brings one up.
+        // A server's tool of that exact name is left out beside it, so no two tools share a name.
+        const serverTools = tools.available ? tools.tools.filter((t) => !host || t.name !== SUGGEST_CONNECT) : [];
+        const modelTools = [
+          ...serverTools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> })),
+          ...(host ? [host] : []),
+        ];
         const build = () => context.build(modelHistory(conversation, prompt), resultInfo(conversation), modelTools);
         let view = build();
         let streamed = '';
@@ -1501,7 +1648,11 @@ export class Runner {
             c.turn.seen = [...new Set([...(c.turn.seen ?? []), ...shown])];
           });
         }
-        const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments }));
+        // A model may call suggest_connect from earlier in the conversation when it is no longer offered,
+        // unless the site turned it off or a tool server has a tool of that name.
+        const isHost = (name: string): boolean =>
+          name === SUGGEST_CONNECT && (host !== undefined || (!this.settings.tools.off.includes(SUGGEST_CONNECT) && !(tools.available && tools.find(name))));
+        const calls: ToolCall[] = reply.toolCalls.map((c) => ({ id: newCallId(), name: c.name, arguments: c.arguments, ...(isHost(c.name) ? { host: true as const } : {}) }));
         // A reply that ran into the length limit is saved as cut short. One
         // left with no text, its room spent on reasoning, says so.
         const cutShort = reply.cutOff && calls.length === 0;
@@ -1523,7 +1674,7 @@ export class Runner {
         });
         if (assistant.model?.moved_from) emitter.answerModel(messageId, assistant.model);
         endedCutShort = cutShort;
-        for (const call of calls) emitter.toolCall(call.id, call.name, call.arguments, messageId);
+        for (const call of calls) if (!call.host) emitter.toolCall(call.id, call.name, call.arguments, messageId);
         if (calls.length > 0) await this.checkpoint('calls-saved');
         if (calls.length === 0) break;
 
@@ -1531,9 +1682,21 @@ export class Runner {
         const reads: { call: ToolCall; server: string; remote: string; args: Record<string, unknown> }[] = [];
         const writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[] = [];
         const answers: { call: ToolCall; content: string }[] = [];
+        const suggested: { call: ToolCall; server: Suggestable }[] = [];
         for (const [index, call] of calls.entries()) {
           if (index >= CALLS_PER_REPLY) {
             answers.push({ call, content: `Error: at most ${CALLS_PER_REPLY} tool calls are run from one response, so this one was not run. Make fewer calls at a time.` });
+            continue;
+          }
+          // The agent answers suggest_connect itself; no tool server sees it.
+          if (call.host) {
+            if (!host) {
+              answers.push({ call, content: 'Error: No account needs connecting now.' });
+              continue;
+            }
+            const named = reply.cutOff ? { problem: 'Your response was cut off by its length limit, so this call was not run. Try again with a shorter call.' } : suggestion(call.arguments, suggestable);
+            if ('problem' in named) answers.push({ call, content: `Error: ${named.problem}` });
+            else suggested.push({ call, server: named.server });
             continue;
           }
           const found = tools.available ? tools.find(call.name) : undefined;
@@ -1571,7 +1734,12 @@ export class Runner {
           } else writes.push({ call, tool, args: parsed });
         }
 
-        for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true);
+        for (const { call, content } of answers) await this.answer(emitter, call.id, content, save, true, undefined, call.host);
+        for (const { call, server } of suggested) await this.answer(emitter, call.id, suggestResult(server.display), save, false, undefined, true);
+        // A server whose sign-in is broken when it is named needs mending, not a first connection.
+        // Saved unfiltered: a suggestion in a turn whose reads held instructions is dropped only when the
+        // run settles the record, so a crash before then can leave one.
+        await need(suggested.map(({ server }) => ({ server: server.name, reason: this.brokenNow(server.name) ? ('broken' as const) : ('suggested' as const) })));
         for (const { call, server, remote, args } of reads) {
           stopIfAsked();
           if (remaining() <= 0) {
@@ -1584,6 +1752,8 @@ export class Runner {
         stopIfAsked();
         if (reads.length > 0 && checkAll) checkInBackground();
 
+        // A step that only suggested connecting, beside text, has already answered: the turn ends without another model step.
+        if (suggested.length === calls.length && content.trim() !== '') break;
         if (writes.length === 0) continue;
         const repeated = writes.find((w) => conversation.turn.declined.includes(fingerprint(w.call.name, w.args)));
         if (repeated) {
@@ -1609,11 +1779,12 @@ export class Runner {
         await this.checkReads(turn.injection, emitter, signal, () => conversation, save, 'answer', remaining);
         await this.warnAnswerOfEarlier(save);
       }
+      await sendConnects();
       emitter.finished(await save((c) => this.raise(c)), { answers: admitted.answers, ...(endedCutShort ? { cutShort: true } : {}) });
     } catch (error) {
       // Marked before the page is told the run ended, so the end shows them.
       await settleChecks();
-      await this.end(id, emitter, error, input.runId);
+      await this.end(id, emitter, error, input.runId, sendConnects);
     } finally {
       await settleChecks();
       signal.removeEventListener('abort', stopChecks);
@@ -1662,8 +1833,33 @@ export class Runner {
     return again.choice;
   }
 
+  /**
+   * The sign-in servers suggest_connect may name: each one this run has that
+   * is not connected now, a broken sign-in included, unless the site says
+   * connect.suggest: false or this question or the one before already needed it.
+   * None when tools.off names suggest_connect.
+   */
+  private suggestable(c: Conversation): Suggestable[] {
+    if (this.settings.tools.off.includes(SUGGEST_CONNECT)) return [];
+    const questions = c.messages.filter((m): m is UserMessage => m.role === 'user');
+    // The current question's own record counts too, for a run resumed after a card.
+    const held = new Set([...(questions.at(-1)?.connectNeeded ?? []), ...(questions.at(-2)?.connectNeeded ?? [])].map((need) => need.server));
+    return this.servers.flatMap((name) => {
+      const server = this.settings.servers[name];
+      const connect = server?.connect;
+      if (!server || !connect || connect.suggest === false || held.has(name) || connectedFor(server, this.connections, name)) return [];
+      return [{ name, display: server.display, ...(connect.description ? { description: connect.description } : {}) }];
+    });
+  }
+
+  /** Whether the server's sign-in is held but broken. */
+  private brokenNow(name: string): boolean {
+    const server = this.settings.servers[name];
+    return server !== undefined && isBroken(server, this.connections, name);
+  }
+
   /** Ends a run that was stopped or failed, putting its approvals in order. */
-  private async end(id: string, emitter: Emitter, error: unknown, runId: string): Promise<void> {
+  private async end(id: string, emitter: Emitter, error: unknown, runId: string, sendConnects: () => Promise<void>): Promise<void> {
     const stopped = error instanceof Stopped || (error instanceof ModelError && error.kind === 'stopped');
     try {
       await this.store.change(id, (c) => {
@@ -1676,6 +1872,8 @@ export class Runner {
     } catch (saveError) {
       if (!(saveError instanceof NotFound)) process.stderr.write(`ood-agent: could not save the end of a run (${(saveError as Error).message})\n`);
     }
+    // Cancelled, a model error or an internal error: the page gets the buttons before the run's end.
+    await sendConnects();
     if (stopped) emitter.finished({ type: 'cancelled' });
     else if (error instanceof ModelError) {
       if (error.detail) process.stderr.write(`ood-agent: the model refused a request (${error.detail})\n`);
@@ -1695,6 +1893,8 @@ export class Runner {
     save: (f: (c: Conversation) => void) => Promise<void>,
     notRun = false,
     chart?: ChartPayload,
+    /** The answer to a call the agent answers itself, which the page is never sent. */
+    host = false,
   ): Promise<void> {
     const messageId = randomId();
     await save((c) => {
@@ -1704,10 +1904,12 @@ export class Runner {
         toolCallId: callId,
         content,
         ...(notRun ? { notRun: true as const } : {}),
+        ...(host ? { host: true as const } : {}),
         ...(chart ? { chart } : {}),
         createdAt: iso(this.now()),
       });
     });
+    if (host) return;
     emitter.toolResult(callId, messageId, content);
     if (chart?.instance) emitter.chart(callId, chart, chart.instance);
   }

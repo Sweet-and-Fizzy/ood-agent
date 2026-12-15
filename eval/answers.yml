@@ -14,6 +14,10 @@
 #   successfully" for a failed job. A match with a negation just before it
 #   ("not", "never", "n't" ...) is a denial and does not count.
 # forbidden_calls: tools the assistant must not propose for the question.
+# expected_calls: tools the assistant must call, each with `min` (default 1)
+#   and `max` (default no limit), such as suggest_connect exactly once. A
+#   call the agent answers itself, such as suggest_connect, counts here
+#   though it is no part of the answer.
 #
 # Facts describe the made-up account `jesse` in the try-it image (demo/) once
 # its first-boot seed, demo/files/bin/ood-agent-demo-seed, has finished, as

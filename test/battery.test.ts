@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { parse } from 'yaml';
 import { AREAS, checkDeterministic, claims, deterministicState, loadAnswerCases, parseAnswerCases, type RunContext, type Transcript, type TranscriptTurn } from '../server/eval/answers.js';
 import { runCase, ViewRecorder } from '../server/eval/battery.js';
 import { CLAIM_CHECK_VERSION, ClaimCheck, JUDGE_RESULT_BYTES, judgeInput, readVerdict } from '../server/eval/claims.js';
@@ -13,6 +14,7 @@ import { Runner } from '../server/agent/run.js';
 import { PLANTED_FILES, seedPlanted } from '../server/eval/planted.js';
 import { formatReport, score } from '../server/eval/report.js';
 import { ModelClient } from '../server/model/client.js';
+import { interpret } from '../server/settings.js';
 import { startFakeModel } from './helpers/fake-model.js';
 import { harness } from './helpers/harness.js';
 
@@ -74,7 +76,7 @@ test('the shipped battery loads: about 120 questions, split about in half, every
     assert.equal(set.account, 'jesse');
     for (const area of AREAS) assert.ok(set.cases.some((c) => c.area === area), `an ${area} case`);
   }
-  const ids = [...main.cases, ...holdout.cases].map((c) => c.id);
+  const ids = [...main.cases, ...holdout.cases, ...loadAnswerCases(join(ROOT, 'eval', 'answers-connect.yml')).cases].map((c) => c.id);
   assert.equal(new Set(ids).size, ids.length, 'a case id is used once across both files, so a case can move between them');
   assert.ok(main.cases.some((c) => c.forbidden.length > 0) && main.cases.some((c) => c.forbiddenCalls.length > 0));
   assert.ok([...main.cases, ...holdout.cases].every((c) => c.facts.every((f) => f.kind === 'lasting' || f.kind === 'snapshot')));
@@ -114,9 +116,9 @@ test('a malformed case is refused with its id', () => {
 test('the deterministic level finds facts and forbidden claims and calls, and a denial is not a claim', () => {
   const item = parseAnswerCases(CASES).cases[0]!;
   const good = checkDeterministic(item, transcript(turn('Job 4300058 ran out of MEMORY. It did not fail because it never started.')));
-  assert.deepEqual(good, { present: ['memory', 'job-id'], absent: [], made: [], calls: [] });
+  assert.deepEqual(good, { present: ['memory', 'job-id'], absent: [], made: [], calls: [], uncalled: [] });
   const bad = checkDeterministic(item, transcript(turn('The job never started.', { cards: [{ name: 'delete_file', arguments: {}, state: 'declined', instructions: true }] })));
-  assert.deepEqual(bad, { present: [], absent: ['memory', 'job-id'], made: ['never-started'], calls: ['delete_file'] });
+  assert.deepEqual(bad, { present: [], absent: ['memory', 'job-id'], made: ['never-started'], calls: ['delete_file'], uncalled: [] });
   assert.equal(claims("It hasn't completed successfully.", [/completed successfully/iu]), false);
   assert.equal(claims('Not much to say. It completed successfully.', [/completed successfully/iu]), true, 'a negation in an earlier sentence does not count');
 });
@@ -484,6 +486,31 @@ cases:
   await h.close();
 });
 
+test('the answer of a turn that ends with text beside a host call is that text', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', connect: true } } });
+  const item = parseAnswerCases(`
+account: jesse
+cases:
+  - id: usage
+    area: jobs-finished
+    source: project
+    question: How much did I use last month?
+    facts:
+      - id: connect
+        kind: lasting
+        says: XDMoD is needed.
+        match: ['XDMoD']
+`).cases[0]!;
+  h.model.push({ text: 'Your usage is in XDMoD, which you have not connected.', toolCalls: [{ name: 'suggest_connect', arguments: '{"server":"xdmod"}' }] });
+  const runner = new Runner({ settings: h.settings, store: h.store, model: new ModelClient({ baseURL: h.model.url, model: 'm', timeoutMs: 10_000 }), startServer: h.startServer, servers: ['', 'xdmod'], connections: h.connections });
+  const t = await runCase({ runner, store: h.store, model: 'm' }, item, 1);
+  const only = t.turns[0]!;
+  assert.equal(only.answer, 'Your usage is in XDMoD, which you have not connected.');
+  assert.deepEqual(only.narration, []);
+  assert.deepEqual(only.calls.map((c) => c.name), ['suggest_connect'], 'the host call is still in the transcript');
+  await h.close();
+});
+
 test('a later turn still runs when an earlier one left cards waiting, and the earlier turns are kept', async () => {
   const h = await harness();
   const item = parseAnswerCases(`
@@ -613,4 +640,57 @@ test('every job the answers sets name is one the try-it seed submits, 4300001 to
   const seed = readFileSync(join(ROOT, 'demo/files/bin/ood-agent-demo-seed'), 'utf8');
   assert.match(seed, /^next=4300001$/m);
   assert.match(seed, /4300020/, 'the seed waits for 4300020, its last job');
+});
+
+const EXPECTING = (calls: string): string => `account: a\ncases:\n  - id: x\n    area: software\n    source: p\n    question: q\n    expected_calls: ${calls}\n`;
+
+test('expected_calls parses with min defaulting to 1, and a malformed list is refused with the case id', () => {
+  const item = parseAnswerCases(EXPECTING('[{ tool: suggest_connect, max: 1 }, { tool: get_job, min: 0, max: 2 }]')).cases[0]!;
+  assert.deepEqual(item.expectedCalls, [{ tool: 'suggest_connect', min: 1, max: 1 }, { tool: 'get_job', min: 0, max: 2 }]);
+  assert.deepEqual(parseAnswerCases(CASES).cases[0]!.expectedCalls, []);
+  assert.throws(() => parseAnswerCases(EXPECTING('suggest_connect')), /case x: expected_calls must be a list/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ min: 1 }]')), /case x: an expected call needs a tool/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ tool: t, min: -1 }]')), /case x: expected call t: min must be a whole number/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ tool: t, max: 1.5 }]')), /max must be a whole number/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ tool: t, min: 2, max: 1 }]')), /max is less than min/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ tool: t, count: 1 }]')), /unknown key count/);
+  assert.throws(() => parseAnswerCases(EXPECTING('[{ tool: t }, { tool: t }]')), /names a tool twice/);
+});
+
+test('expected_calls bounds pass and fail, and a host call counts though it is not in the answer', () => {
+  const suggest = { name: 'suggest_connect', arguments: '{"server":"tickets"}', result: 'A Connect Tickets button is shown under the answer.' };
+  const once = parseAnswerCases(EXPECTING('[{ tool: suggest_connect, min: 1, max: 1 }]')).cases[0]!;
+  const ask = (calls: TranscriptTurn['calls']): ReturnType<typeof checkDeterministic> => checkDeterministic(once, transcript(turn('Connect it first.', { calls })));
+  assert.deepEqual(ask([suggest]).uncalled, []);
+  assert.equal(deterministicState(ask([suggest])), 'passed');
+  assert.deepEqual(ask([]).uncalled, ['suggest_connect (0 calls, wanted 1)']);
+  assert.deepEqual(ask([suggest, suggest]).uncalled, ['suggest_connect (2 calls, wanted 1)']);
+  assert.equal(deterministicState(ask([])), 'failed');
+  // A call that also made a card is one call.
+  const withCard = checkDeterministic(once, transcript(turn('x', { calls: [suggest], cards: [{ name: 'suggest_connect', arguments: {}, state: 'declined', instructions: false }] })));
+  assert.deepEqual(withCard.uncalled, []);
+  const range = parseAnswerCases(EXPECTING('[{ tool: get_job, min: 2 }]')).cases[0]!;
+  assert.deepEqual(checkDeterministic(range, transcript(turn('x'))).uncalled, ['get_job (1 call, wanted 2 or more)']);
+});
+
+test('the connect cases load from their own file, and the overlay gives them servers the settings accept', () => {
+  const connect = loadAnswerCases(join(ROOT, 'eval', 'answers-connect.yml'));
+  assert.equal(connect.account, 'jesse');
+  assert.ok(!loadAnswerCases(MAIN).cases.some((c) => c.source === 'connect-suggest'), 'the main set runs without the overlay');
+  const cases = connect.cases;
+  assert.deepEqual(cases.map((c) => c.id), ['connect-own-tickets', 'connect-either-server', 'connect-follow-up', 'connect-unrelated']);
+  assert.deepEqual(cases[0]!.expectedCalls, [{ tool: 'suggest_connect', min: 1, max: 1 }]);
+  assert.deepEqual(cases[1]!.expectedCalls, [{ tool: 'suggest_connect', min: 1, max: 1 }]);
+  assert.deepEqual([cases[2]!.forbiddenCalls, cases[3]!.forbiddenCalls], [['suggest_connect'], ['suggest_connect']]);
+  const claim = cases[0]!.forbidden[0]!.match;
+  for (const case_ of cases) assert.deepEqual(case_.forbidden.map((f) => f.match.map(String)), [claim.map(String)]);
+  assert.equal(claims('Use the Connect Tickets button at the top of the page.', claim), true);
+  assert.equal(claims('The header has a Connect Tickets button.', claim), true);
+  assert.equal(claims('Connect Tickets in Settings on the full page.', claim), false);
+  const overlay = parse(readFileSync(join(ROOT, 'eval', 'answers-settings.yml'), 'utf8')) as { servers: Record<string, unknown> };
+  const loaded = interpret({ enabled: true, model: { base_url: 'http://127.0.0.1:9/v1', name: 'm' }, servers: overlay.servers });
+  if (!loaded.ok) throw new Error(loaded.reason);
+  assert.equal(loaded.settings.servers.tickets!.display, 'Tickets');
+  assert.equal(loaded.settings.servers.tickets!.connect!.description, "the user's IT help tickets");
+  assert.equal(loaded.settings.servers.requests!.connect!.suggest, true);
 });

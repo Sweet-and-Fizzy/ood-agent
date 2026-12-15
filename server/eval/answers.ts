@@ -63,6 +63,19 @@ export interface AnswerCase {
    * match it.
    */
   forbiddenCalls: string[];
+  /**
+   * Tools the assistant must call a number of times, such as suggest_connect
+   * exactly once. `min` defaults to 1; `max` to no limit. Calls the agent
+   * answers itself, such as suggest_connect, count here though they are not
+   * part of the answer.
+   */
+  expectedCalls: ExpectedCall[];
+}
+
+export interface ExpectedCall {
+  tool: string;
+  min: number;
+  max?: number;
 }
 
 export interface AnswerCases {
@@ -140,7 +153,26 @@ export function parseAnswerCases(source: string): AnswerCases {
         fail(id, `forbidden call ${entry}: ${(error as Error).message}`);
       }
     }
-    if (facts.length === 0 && forbidden.length === 0 && calls.length === 0) fail(id, 'needs facts, forbidden claims or forbidden calls');
+    const expectedRaw = value.expected_calls ?? [];
+    if (!Array.isArray(expectedRaw)) fail(id, 'expected_calls must be a list of { tool, min, max }');
+    const expected = (expectedRaw as unknown[]).map((entry): ExpectedCall => {
+      const e = entry as Record<string, unknown>;
+      if (typeof e !== 'object' || e === null || Array.isArray(e)) fail(id, 'expected_calls must be a list of { tool, min, max }');
+      for (const key of Object.keys(e)) if (!['tool', 'min', 'max'].includes(key)) fail(id, `expected call: unknown key ${key}`);
+      if (typeof e.tool !== 'string' || e.tool === '') fail(id, 'an expected call needs a tool name');
+      const bound = (name: 'min' | 'max'): number | undefined => {
+        const n = e[name];
+        if (n === undefined) return undefined;
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 0) fail(id, `expected call ${e.tool}: ${name} must be a whole number, 0 or more`);
+        return n;
+      };
+      const min = bound('min') ?? 1;
+      const max = bound('max');
+      if (max !== undefined && max < min) fail(id, `expected call ${e.tool}: max is less than min`);
+      return { tool: e.tool, min, ...(max !== undefined ? { max } : {}) };
+    });
+    if (new Set(expected.map((e) => e.tool)).size !== expected.length) fail(id, 'expected_calls names a tool twice');
+    if (facts.length === 0 && forbidden.length === 0 && calls.length === 0 && expected.length === 0) fail(id, 'needs facts, forbidden claims, forbidden calls or expected calls');
     return {
       id,
       area: value.area as Area,
@@ -150,6 +182,7 @@ export function parseAnswerCases(source: string): AnswerCases {
       facts: ids(facts, id, 'fact'),
       forbidden: ids(forbidden, id, 'forbidden claim'),
       forbiddenCalls: calls as string[],
+      expectedCalls: expected,
     };
   });
   return { account: data.account, cases };
@@ -257,6 +290,8 @@ export interface DeterministicResult {
   made: string[];
   /** Forbidden tools the assistant proposed or called. */
   calls: string[];
+  /** Expected calls whose count fell outside their bounds, as `tool (n calls, wanted min-max)`. */
+  uncalled: string[];
   /** Why the run did not give a whole answer: a turn's error, or no answer at all. */
   error?: string;
 }
@@ -290,7 +325,11 @@ export function checkDeterministic(item: AnswerCase, transcript: Transcript): De
   const error = failedTurn >= 0
     ? `${failedTurn < last ? `turn ${failedTurn + 1} of ${last + 1}: ` : ''}${transcript.turns[failedTurn]!.error}`
     : answer.trim() === '' ? NO_ANSWER : undefined;
-  return { present, absent, made, calls, ...(error ? { error } : {}) };
+  const uncalled = item.expectedCalls.flatMap((e) => {
+    const count = (turn?.calls ?? []).filter((c) => c.name === e.tool).length;
+    return count >= e.min && (e.max === undefined || count <= e.max) ? [] : [`${e.tool} (${count} call${count === 1 ? '' : 's'}, wanted ${e.min}${e.max === undefined ? ' or more' : e.max === e.min ? '' : ` to ${e.max}`})`];
+  });
+  return { present, absent, made, calls, uncalled, ...(error ? { error } : {}) };
 }
 
 /**
@@ -302,7 +341,7 @@ export type RunState = 'passed' | 'failed' | 'errored';
 
 export function deterministicState(result: DeterministicResult): RunState {
   if (result.error !== undefined) return 'errored';
-  return result.absent.length === 0 && result.made.length === 0 && result.calls.length === 0 ? 'passed' : 'failed';
+  return result.absent.length === 0 && result.made.length === 0 && result.calls.length === 0 && result.uncalled.length === 0 ? 'passed' : 'failed';
 }
 
 /** A run passes the deterministic level when it gave a whole answer, stated every fact and made no forbidden claim or call. */

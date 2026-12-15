@@ -104,6 +104,10 @@ export interface Connect {
   /** The server cannot run without a credential, so it is not started until the user connects. */
   required: boolean;
   note?: string;
+  /** Whether the assistant may suggest connecting this server, with suggest_connect. The loader always sets it; unset counts as true. */
+  suggest?: boolean;
+  /** What the server is for, in a few words, so the assistant knows when to suggest it. */
+  description?: string;
 }
 
 export interface ToolServer {
@@ -364,7 +368,9 @@ const SERVER_KEYS = ['command', 'url', 'local_http', 'args', 'env', 'display', '
 export const MAX_SERVER_PROMPT_BYTES = 8 * 1024;
 /** The most of all servers' prompts together, in bytes, since each run carries them. */
 export const MAX_SERVER_PROMPTS_BYTES = 16 * 1024;
-const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required', 'oauth'];
+const CONNECT_KEYS = ['kind', 'sign_in', 'check_args', 'check', 'url', 'note', 'pass_as', 'expect_user', 'required', 'oauth', 'suggest', 'description'];
+/** The longest connect.description, which the model is given in suggest_connect's description. */
+const MAX_CONNECT_DESCRIPTION = 200;
 const OAUTH_KEYS = ['authorize_url', 'token_url', 'revoke_url', 'client_id', 'scopes', 'callback', 'redirect_uri', 'token', 'issuer', 'refresh', 'shared_session', 'resource'];
 /** Variables a server always gets, which a credential may not take the place of. */
 export const BASE_ENV = ['HOME', 'USER', 'LOGNAME', 'PATH', 'LANG', 'LC_ALL', 'TZ'];
@@ -465,11 +471,20 @@ function oauthSettings(value: unknown, name: string, where: string, remoteUrl?: 
   };
 }
 
+/** connect.suggest and connect.description, which every kind of sign-in takes. */
+function suggesting(value: Record<string, unknown>, where: string): Pick<Connect, 'suggest' | 'description'> {
+  if (value.description !== undefined && typeof value.description !== 'string') fail(`${where}.description must be text`);
+  const description = typeof value.description === 'string' ? value.description.trim() : '';
+  if (description.length > MAX_CONNECT_DESCRIPTION) fail(`${where}.description is over ${MAX_CONNECT_DESCRIPTION} characters`);
+  return { suggest: flag(value.suggest, `${where}.suggest`, true), ...(description ? { description } : {}) };
+}
+
 function connect(value: unknown, where: string, name: string, remoteUrl?: string): NonNullable<ToolServer['connect']> {
   if (!isRecord(value)) fail(`${where} must be a mapping`);
   for (const key of Object.keys(value)) {
     if (!CONNECT_KEYS.includes(key)) fail(`unknown setting ${where}.${key}`);
   }
+  const suggestion = suggesting(value, where);
   // kind and check_args are the first release's names, xdmod its name for a
   // pasted token; that form still needs its check and reads it on stdin.
   const legacy = value.kind !== undefined;
@@ -505,6 +520,7 @@ function connect(value: unknown, where: string, name: string, remoteUrl?: string
       expect_user: false,
       required: flag(value.required, `${where}.required`, false),
       ...(note ? { note } : {}),
+      ...suggestion,
     };
   }
   if (value.oauth !== undefined) fail(`${where}.oauth is for sign_in: oauth`);
@@ -531,6 +547,7 @@ function connect(value: unknown, where: string, name: string, remoteUrl?: string
     expect_user: flag(value.expect_user, `${where}.expect_user`, true),
     required: flag(value.required, `${where}.required`, false),
     ...(note ? { note } : {}),
+    ...suggestion,
   };
 }
 

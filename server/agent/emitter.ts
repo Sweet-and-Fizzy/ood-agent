@@ -3,7 +3,7 @@
 // however it ends.
 import { EventType, type BaseEvent, type Interrupt, type Message } from '@ag-ui/core';
 import type { ChartPayload } from '@connectci/xdmod-charts';
-import type { AnswerModel } from '../../shared/conversation.js';
+import type { AnswerModel, ConnectNeed } from '../../shared/conversation.js';
 import { randomId } from '../store/files.js';
 
 export type Send = (event: BaseEvent) => void;
@@ -66,6 +66,11 @@ export class Emitter {
   /** The model that wrote an answer after a move, for the page alone; a reload gets it from the saved answer. */
   answerModel(messageId: string, model: AnswerModel): void {
     this.emit({ type: EventType.CUSTOM, name: 'answer_model', value: { messageId, model } });
+  }
+
+  /** The servers a question needs the user to connect, for its Connect buttons; a reload gets them from the saved question. */
+  connectNeeded(questionId: string, needed: ConnectNeed[]): void {
+    this.emit({ type: EventType.CUSTOM, name: 'connect_needed', value: { questionId, needed } });
   }
 
   /** A tool call's chart, for the page alone; keyed by the call's id. */
