@@ -13,11 +13,11 @@
 // end it follows new text again, anywhere else it stays.
 import { LitElement, html, nothing } from 'lit';
 import { repeat } from 'lit/directives/repeat.js';
-import type { SubmitCheck, Config, Interrupt, Rating, ReadWarning } from './api.js';
+import type { CardFacts, DiffLine, EarlierWrite, FileFacts, JobFacts, SubmitCheck, Config, Interrupt, Rating, ReadWarning } from './api.js';
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, chartLabels, connectsOnFullPage, connectsShown, readSummary, revealHidden, turnCharts, type ConnectsShown, type Item, type PaneItem, type ToolView, type TurnChart } from './view.js';
+import { argText, chartLabels, connectsOnFullPage, connectsShown, readSummary, revealHidden, shownArguments, shownValue, sizeText, turnCharts, type ConnectsShown, type Item, type PaneItem, type ToolView, type TurnChart } from './view.js';
 
 // The chart element, with Plot and d3, is fetched the first time a chart is
 // offered, so a page or Dashboard widget that never shows one doesn't load it.
@@ -69,26 +69,10 @@ function isTextEntry(target: EventTarget | null): boolean {
   return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input, textarea, select'));
 }
 
-function brief(args: string): string {
-  try {
-    const parsed = JSON.parse(args) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return Object.entries(parsed as Record<string, unknown>).map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join(', ');
-    }
-  } catch {
-    // Shown as it came.
-  }
-  return args;
-}
-
-function parsedArgs(args: string): Array<[string, unknown]> {
-  try {
-    const parsed = JSON.parse(args) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return Object.entries(parsed as Record<string, unknown>);
-  } catch {
-    // Falls through.
-  }
-  return args.trim() === '' ? [] : [['', args]];
+function brief(tool: string, args: string): string {
+  const shown = shownArguments(tool, args);
+  if (shown.raw) return args;
+  return shown.entries.map(([key, value]) => `${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`).join(', ');
 }
 
 /** An argument value with line breaks kept and hidden characters named. */
@@ -99,6 +83,28 @@ function revealedParts(text: string) {
 
 function revealed(value: unknown) {
   return html`<pre class="arg-value">${revealedParts(argText(value))}</pre>`;
+}
+
+/** A time as a card shows it: a day is added when it is not today, so a card raised again later says when its facts were found. */
+function clock(iso: string): string {
+  const when = new Date(iso);
+  return when.toLocaleString(undefined, when.toDateString() === new Date().toDateString() ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
+function elapsedText(seconds: number): string {
+  const minutes = Math.max(1, Math.floor(seconds / 60));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  if (days > 0) return t('elapsed_dh', { d: days, h: hours });
+  if (hours > 0) return t('elapsed_hm', { h: hours, m: minutes % 60 });
+  return t('elapsed_m', { m: minutes });
+}
+
+function resourcesText(job: JobFacts): string | undefined {
+  if (job.gpus) return job.gpus === 1 ? t('res_gpus_one') : t('res_gpus', { n: job.gpus });
+  const cpus = job.cpus ? (job.cpus === 1 ? t('res_cpus_one') : t('res_cpus', { n: job.cpus })) : undefined;
+  const nodes = job.nodes ? (job.nodes === 1 ? t('res_nodes_one') : t('res_nodes', { n: job.nodes })) : undefined;
+  return cpus && nodes ? t('res_on', { cpus, nodes }) : cpus ?? nodes;
 }
 
 export class AgentThread extends LitElement {
@@ -700,7 +706,7 @@ export class AgentThread extends LitElement {
   }
 
   private tool(tool: ToolView) {
-    const args = parsedArgs(tool.args);
+    const args = shownArguments(tool.name, tool.args).entries;
     const state = t(`status_${tool.status}` as StringKey);
     const mark = tool.status === 'running' || tool.status === 'claimed'
       ? html`<span class="spinner"></span>`
@@ -711,7 +717,7 @@ export class AgentThread extends LitElement {
           <summary>
             <span class="tool-mark" aria-hidden="true">${mark}</span>
             <code class="tool-name">${tool.name}</code>
-            <span class="tool-args">${brief(tool.args)}</span>
+            <span class="tool-args">${brief(tool.name, tool.args)}</span>
             <span class="tool-state">${state}</span>
             <span class="tool-chevron">${icon('chevron')}</span>
           </summary>
@@ -768,6 +774,8 @@ export class AgentThread extends LitElement {
               ? html`<p class="approval-warning" data-warning="unchecked">${icon('alert')}<span>${t('approval_unchecked')}</span></p>`
               : nothing}
           ${meta.check ? this.slurmCheck(meta.check) : nothing}
+          ${meta.earlierWrites?.length ? this.earlierWrites(meta.earlierWrites) : nothing}
+          ${meta.facts ? this.cardFacts(meta.facts) : nothing}
           ${meta.after?.length ? html`
             <div class="approval-context">
               <p>${t('approval_after')}</p>
@@ -786,7 +794,7 @@ export class AgentThread extends LitElement {
         </div>
         <dl class="fields">
           <dt>${t('approval_tool')}</dt><dd><code>${meta.tool ?? ''}</code></dd>
-          ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${revealedParts(key)}</dt><dd>${revealed(value)}</dd>`)}
+          ${Object.entries(meta.arguments ?? {}).map(([key, value]) => html`<dt>${revealedParts(key)}</dt><dd>${revealed(shownValue(meta.tool, key, value, meta.arguments ?? {}))}</dd>`)}
         </dl>
         <p class="approval-hint">${t('approval_nothing_yet')}${expires ? html` ${t('approval_expires', { time: expires })}.` : nothing}</p>
         ${decided === undefined ? html`
@@ -801,14 +809,111 @@ export class AgentThread extends LitElement {
       </section>`;
   }
 
+  /** Earlier changes to the same file in this conversation. */
+  private earlierWrites(writes: EarlierWrite[]) {
+    const newest = writes[0] as EarlierWrite;
+    const base = t(newest.mayHaveRun ? 'written_earlier_maybe' : 'written_earlier', { time: clock(newest.at) });
+    const more = writes.length - 1;
+    const text = more > 0 ? `${base.replace(/\.$/, '')}, ${t(more === 1 ? 'written_earlier_more_one' : 'written_earlier_more', { count: more })}.` : base;
+    return html`<p class="approval-warning" data-warning="written-earlier">${icon('alert')}<span>${text}</span></p>`;
+  }
+
+  /** What was found out without the model when the card was made, with the time. */
+  private cardFacts(facts: CardFacts) {
+    const asOf = t('facts_as_of', { time: clock(facts.gatheredAt) });
+    return html`${facts.file ? this.fileFacts(facts.file, asOf) : nothing}${facts.job ? this.jobFacts(facts.job, facts.gatheredAt) : nothing}`;
+  }
+
+  private fileFacts(file: FileFacts, asOf: string) {
+    const before = file.before === undefined ? undefined : sizeText(file.before.size);
+    const after = sizeText(file.after.size);
+    // A later change to a file has no size to compare with, so it says only its own.
+    const opening = file.laterChange ? t(file.kind === 'append' ? 'file_later_append' : 'file_later_overwrite', { size: after }) : file.kind === 'create' ? t('file_create', { size: after }) : t(file.kind === 'append' ? 'file_append' : 'file_overwrite', { before: before ?? after, after });
+    const parts = [opening];
+    if (file.binary) {
+      const was = file.before?.sha256?.slice(0, 12);
+      const now = file.after.sha256?.slice(0, 12);
+      if (was && now) parts.push(t('file_binary', { before12: was, after12: now }));
+      else if (now) parts.push(t('file_binary_new', { digest: now }));
+    }
+    if (file.secret) {
+      parts.push(t('file_secret'));
+      const was = file.before?.sha256?.slice(0, 12);
+      const now = file.after.sha256?.slice(0, 12);
+      if (was && now) parts.push(t('file_digest', { before12: was, after12: now }));
+      else if (now) parts.push(t('file_digest_new', { digest: now }));
+    }
+    if (file.tooLarge) parts.push(t('file_too_large'));
+    if (file.mismatch) parts.push(t('file_mismatch'));
+    if (file.laterChange) parts.push(t('file_later_change'));
+    const shrinks = file.kind === 'overwrite' && file.before !== undefined && file.after.size < file.before.size / 2;
+    return html`
+      <p class="approval-check" data-fact="file">${icon('info')}<span>${parts.join(' ')} ${asOf}</span></p>
+      ${shrinks ? html`<p class="approval-warning" data-warning="shrinks">${icon('alert')}<span>${t('file_shrinks')}</span></p>` : nothing}
+      ${file.diff ? this.diff(file.diff) : nothing}`;
+  }
+
+  /** The changed lines. The + and - stay as text and the gaps are put in words, so no line depends on colour. */
+  private diff(diff: NonNullable<FileFacts['diff']>) {
+    const summary = t('diff_summary', { added: diff.added, removed: diff.removed });
+    if (diff.endingsOnly || diff.tooDifferent) {
+      return html`<details class="approval-diff" open><summary>${summary}</summary><p>${t(diff.endingsOnly ? 'diff_endings_only' : 'diff_too_different')}</p></details>`;
+    }
+    const lines = diff.lines;
+    // "No newline at end of file" follows the last line of each side, when that line is shown.
+    const lastOf = (kinds: string[]) => lines.map((line, i) => (kinds.includes(line.kind) ? i : -1)).reduce((a, b) => Math.max(a, b), -1);
+    const noNewline = new Set<number>();
+    // A trailing gap means lines after the last one shown were left out, so what is shown is not the end of the file.
+    const atEnd = diff.more === 0 && lines.at(-1)?.kind !== '@';
+    if (atEnd && diff.noFinalNewline?.before) noNewline.add(lastOf(['-', ' ']));
+    if (atEnd && diff.noFinalNewline?.after) noNewline.add(lastOf(['+', ' ']));
+    noNewline.delete(-1);
+    const line = (entry: DiffLine, index: number) => {
+      const note = noNewline.has(index) ? html`<span class="gap">${t('diff_no_newline')}</span>\n` : nothing;
+      if (entry.kind === '@') return html`<span class="gap">${entry.text === '1' ? t('diff_gap_one') : t('diff_gap', { count: entry.text })}</span>\n`;
+      const cls = entry.kind === '+' ? 'add' : entry.kind === '-' ? 'del' : 'same';
+      // Screen readers do not voice a + or -, so the kind is also said in words.
+      const said = entry.kind === '+' ? html`<span class="vh">${t('diff_added')}</span>` : entry.kind === '-' ? html`<span class="vh">${t('diff_removed')}</span>` : nothing;
+      return html`<span class=${cls}>${said}${entry.kind}${revealedParts(entry.text)}</span>\n${note}`;
+    };
+    return html`
+      <details class="approval-diff" open>
+        <summary>${summary}</summary>
+        <pre tabindex="0" role="group" aria-label=${t('diff_label')}>${lines.map(line)}${diff.more > 0 ? html`<span class="gap">${t(diff.more === 1 ? 'diff_more_one' : 'diff_more', { more: diff.more })}</span>` : nothing}</pre>
+      </details>`;
+  }
+
+  /** What the scheduler said of a job, which the cancel would end. */
+  private jobFacts(job: JobFacts, gatheredAt: string) {
+    const time = clock(gatheredAt);
+    const name = revealedParts(job.name ?? t('job_name_fallback', { jobId: job.jobId }));
+    const array = job.array ? html` ${t('job_array')}` : nothing;
+    if (job.state === 'running' || job.state === 'suspended') {
+      const resources = resourcesText(job);
+      const head = job.elapsedSeconds === undefined ? 'job_running' : 'job_running_for';
+      const text = t(head, { name: '\u0000', elapsed: job.elapsedSeconds === undefined ? '' : elapsedText(job.elapsedSeconds) }) + (resources ? t('job_on', { resources }) : '') + t('job_running_tail', { time });
+      return html`<p class="approval-warning" data-warning="running">${icon('alert')}<span>${this.withName(text, name)}${array}</span></p>`;
+    }
+    const pending = job.nativeState === 'PENDING' && job.state !== 'queued_held';
+    // ood_core's word for a job held back is queued_held; the page says held.
+    const word = job.state === 'queued_held' ? 'held' : job.state;
+    const text = pending ? t('job_pending', { name: '\u0000', time }) : t('job_state', { name: '\u0000', state: word, time });
+    // The state is the scheduler's own word, so it is shown revealed like the name.
+    return html`<p class="approval-check" data-fact=${pending ? 'pending' : 'job-state'}>${icon('info')}<span>${this.withName(text, name, pending ? undefined : word)}${array}</span></p>`;
+  }
+
+  /** A sentence with the job's name, and its state when given, put in by revealedParts. */
+  private withName(text: string, name: ReturnType<typeof revealedParts>, state?: string) {
+    const [first = '', ...rest] = text.split('\u0000');
+    const tail = rest.join('\u0000');
+    if (state === undefined) return html`${first}${name}${tail}`;
+    const at = tail.indexOf(state);
+    return at < 0 ? html`${first}${name}${tail}` : html`${first}${name}${tail.slice(0, at)}${revealedParts(state)}${tail.slice(at + state.length)}`;
+  }
+
   /** What Slurm said of a job when its card was proposed, after the card's own warnings. */
   private slurmCheck(check: SubmitCheck) {
-    // A day is shown with a time that is not today, so a card raised again later says when Slurm was asked.
-    const today = new Date().toDateString();
-    const at = (iso: string) => {
-      const when = new Date(iso);
-      return when.toLocaleString(undefined, when.toDateString() === today ? { hour: 'numeric', minute: '2-digit' } : { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-    };
+    const at = clock;
     const asOf = t('check_as_of', { time: at(check.checkedAt) });
     if (check.status === 'accept') {
       // "Right away" is judged against when Slurm was asked, not when the card is looked at.

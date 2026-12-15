@@ -1,6 +1,8 @@
 // How stored and streamed messages become what the thread shows.
 import { DIMENSION_LABELS, formatDay, isChartWorthy, parsePayload, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
+import { pathFromPartial, shownContent } from '../shared/secrets.js';
 import type { CallView, ConnectNeed, Connectable, Message, ReadWarning } from './api.js';
+import { t } from './strings.js';
 
 /** A chart to draw: the payload, and the XDMoD instance the site's settings name for its server. */
 export interface ChartShown {
@@ -232,6 +234,47 @@ export function readSummary(args: Record<string, unknown>): string {
 /** One argument's value as text: strings as they are, anything else as indented JSON. */
 export function argText(value: unknown): string {
   return typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+}
+
+/** A byte count in binary units. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return t('size_b', { n: bytes });
+  const [key, divisor] = bytes < 1024 * 1024 ? (['size_kib', 1024] as const) : (['size_mib', 1024 * 1024] as const);
+  return t(key, { n: (bytes / divisor).toFixed(1) });
+}
+
+/**
+ * What to show for one argument of a tool call. A write_file's content is
+ * masked line by line, or named as key material; nothing else is changed.
+ * Every place that shows a call's arguments goes through this, so the stored
+ * value, which the server needs, is never what is rendered.
+ */
+export function shownValue(tool: string | undefined, key: string, value: unknown, args: Record<string, unknown>): unknown {
+  if (tool !== 'write_file' || key !== 'content' || typeof value !== 'string') return value;
+  const shown = shownContent(args.path, value);
+  return 'text' in shown ? shown.text : t('arg_key_material', { size: sizeText(shown.keyBytes) });
+}
+
+/**
+ * A call's arguments as the page shows them. Arguments still arriving are not
+ * yet JSON: they are shown as they are, except for write_file, whose content
+ * may hold a secret, so only its path is shown until the arguments are whole.
+ */
+export function shownArguments(tool: string, raw: string): { entries: Array<[string, unknown]>; raw: boolean } {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const args = parsed as Record<string, unknown>;
+      return { entries: Object.entries(args).map(([key, value]) => [key, shownValue(tool, key, value, args)]), raw: false };
+    }
+  } catch {
+    // Falls through.
+  }
+  if (tool === 'write_file') {
+    const path = pathFromPartial(raw);
+    return { entries: path === undefined ? [] : [['path', path]], raw: false };
+  }
+  return { entries: raw.trim() === '' ? [] : [['', raw]], raw: true };
 }
 
 // Control characters other than line breaks and tabs, and characters that

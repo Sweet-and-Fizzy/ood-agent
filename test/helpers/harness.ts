@@ -26,6 +26,8 @@ export interface FakeServer {
   display: string;
   /** The child exits at once, as a server that cannot start would. */
   exitAtStart?: boolean;
+  /** The server also offers write_file, as the fake does with FAKE_TOOLS_FACTS=1. */
+  writeFile?: boolean;
   /** The server has a `connect` section, so it is given the Connections token. */
   connect?: boolean;
   /** Its connect says the server cannot run without a token. */
@@ -136,7 +138,7 @@ export async function harness(settingsOverrides: Record<string, unknown> = {}, n
     // The chart goes in a file: a large one would pass the limit on one environment variable.
     const chartFile = join(dir, 'chart.json');
     if (fake.chart !== undefined) writeFileSync(chartFile, JSON.stringify(fake.chart));
-    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}), ...(fake.chart === undefined ? {} : { FAKE_TOOLS_CHART_FILE: chartFile }), ...(fake.instructions === undefined ? {} : { FAKE_TOOLS_INSTRUCTIONS: fake.instructions }) });
+    const made = fakeToolsCommand(name, { FAKE_TOOLS_ENV_LOG: envLog, FAKE_TOOLS_TOKEN_LOG: tokenLog, ...(fake.exitAtStart ? { FAKE_TOOLS_EXIT: '1' } : {}), ...(fake.writeFile ? { FAKE_TOOLS_FACTS: '1' } : {}), ...(fake.chart === undefined ? {} : { FAKE_TOOLS_CHART_FILE: chartFile }), ...(fake.instructions === undefined ? {} : { FAKE_TOOLS_INSTRUCTIONS: fake.instructions }) });
     servers[name] = { log: made.log, envLog, tokenLog };
     serverSettings[name] = {
       command: made.command,

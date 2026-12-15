@@ -153,6 +153,8 @@ The assistant writes its problems to the user's per-user server log, `/var/log/o
 | Long conversations stop with a message that they no longer fit | `context.window_tokens`, or with `models` `models.<name>.window_tokens`, is larger than the model's real context | Set it to the model's context size; see [Settings](settings.md#long-conversations) |
 | The site's policies seem ignored | They could not be read, or are too long | `ood-agent: the site's policies ...` in the log; see [the site's policies](settings.md#the-sites-policies) |
 
+Each run also writes one line of counts, `ood-agent: counts {...}`, which is not a problem. It is compact JSON with every zero left out, and no line is written when a run has nothing to count. `cards` has `shown`, `approved`, `declined` and `expired`, each a count by the full name of the tool the card was for. `reads` has `checked` (clean), `flagged` (the check found instructions), `skipped` (past the turn's limit on checks), `failed` and `cutOff` (the turn ended before the check finished), counting results checked in that run, including ones from an earlier turn's reads. For example, `ood-agent: counts {"cards":{"shown":{"write_file":1}},"reads":{"checked":2}}`. The line holds tool names and numbers only: no conversation id, user, path, argument or text from a file or job. Nothing acts on the counts. A card that expires is counted by the run that ends it; opening its conversation ends it first, and then no run counts it.
+
 ## Upgrading
 
 In the app's directory, fetch the tags and check out the new release, then restart users' servers:

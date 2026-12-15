@@ -2,6 +2,7 @@
 // saved) before any byte is streamed, then executed: approved writes are
 // checked, claimed and sent once, and the model is called until it answers,
 // proposes writes that need approval, or reaches a limit.
+import { homedir } from 'node:os';
 import type { Interrupt } from '@ag-ui/core';
 import type { Tool } from '@modelcontextprotocol/client';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/client/validators/ajv';
@@ -13,12 +14,15 @@ import {
   type AnswerModel,
   type AssistantMessage,
   type CallRecord,
+  type CardFacts,
   type ConnectNeed,
+  type FileFacts,
   type Conversation,
   type Message,
   type Pin,
   type RefusalReason,
   type ReplacedAnswer,
+  CHECK_CUT_OFF,
   CHECK_SKIPPED_PREFIX,
   type ReadCheck,
   type SubmitCheck,
@@ -37,11 +41,14 @@ import type { ContextSettings, Settings, ToolServer } from '../settings.js';
 import { randomId } from '../store/files.js';
 import { NotFound, type Store } from '../store/conversations.js';
 import { ChildBusy, type ToolChild, type ToolResult } from '../tools/child.js';
-import { boundRead, isDestructive, isWrite, listedAsWrite } from '../tools/classify.js';
+import { READ_FILE_LIMIT, boundRead, isDestructive, isWrite, listedAsWrite } from '../tools/classify.js';
 import { displayName, plainName, setToolTitle, toolTitle } from '../tools/names.js';
 import { ContextView, TOO_LONG, resultInfo, marked } from './context.js';
 import type { Emitter } from './emitter.js';
 import { WAITING, aguiMessages, modelHistory } from './history.js';
+import { keyMaterialPath } from '../../shared/secrets.js';
+import { dropDiff, earlierWrites, fileFactsFrom, fileInfoFrom, jobFactsFrom, samePath, type FileInfo } from './facts.js';
+import { countsLine, runCounts } from './counters.js';
 import { fingerprint } from './fingerprint.js';
 
 export { fingerprint };
@@ -131,6 +138,8 @@ export interface Admitted {
   input: RunInput;
   conversation: Conversation;
   answers: AnswerResult[];
+  /** The conversation as stored before the user's answers were applied, for the run's counts. */
+  before: Conversation;
   /** Whether the run has anything for the model: a new message or a fresh answer. */
   hasWork: boolean;
   release: () => void;
@@ -183,6 +192,10 @@ const EARLIER_CHECK_LIMIT = 40;
 const SUBMIT_CHECK_MS = 15_000;
 /** Below this much of the turn left, a job is not checked at all. */
 const MIN_CHECK_MS = 5_000;
+/** How long gathering facts for a reply's cards may take in all before they are shown without the rest. */
+const FACTS_MS = 5_000;
+/** The most tool calls gathering facts makes for one reply. */
+const MAX_FACT_CALLS = 8;
 /** The most job submissions in one reply that are checked with Slurm; the rest show no check. */
 const SUBMIT_CHECK_LIMIT = 3;
 /** A check's text from Slurm is cut to this many characters, on one line. */
@@ -227,7 +240,6 @@ export function submitCheck(result: { isError: boolean; text: string; structured
 /** Checks sent at once for a card. */
 const CHECKS_IN_FLIGHT = 10;
 /** The note on a read whose check was cut off, so it never looks clean. */
-const CHECK_CUT_OFF = 'not checked: the turn ended before the check finished';
 const CHECK_SKIPPED = `${CHECK_SKIPPED_PREFIX} ${READ_CHECK_LIMIT} reads of a turn are checked`;
 
 /** The record with more servers added, each once; broken wins over suggested. */
@@ -346,12 +358,13 @@ export function readsBefore(
 }
 
 /** The AG-UI interrupt that shows a waiting call's card. */
-export function interruptFor(c: Conversation, record: CallRecord, checking = true): Interrupt {
+export function interruptFor(c: Conversation, record: CallRecord, checking = true, home = homedir()): Interrupt {
   const print = fingerprint(record.name, record.arguments);
   const mayHaveRun = c.calls.some((r) => (r.state === 'claimed' || r.state === 'unknown') && fingerprint(r.name, r.arguments) === print);
   const declinedBefore = c.calls.some((r) => r.id !== record.id && r.state === 'declined' && fingerprint(r.name, r.arguments) === print);
   const { reads: after, more: afterMore, instructions, unchecked: notChecked } = readsBefore(c, record, checking);
   const name = displayName(record.name, record.title);
+  const earlier = earlierWrites(c, record, home);
   return {
     id: record.interruptId,
     reason: 'tool_approval',
@@ -373,6 +386,8 @@ export function interruptFor(c: Conversation, record: CallRecord, checking = tru
       instructions,
       ...(notChecked ? { unchecked: true } : {}),
       ...(record.check ? { check: record.check } : {}),
+      ...(record.facts ? { facts: record.facts } : {}),
+      ...(earlier.length > 0 ? { earlierWrites: earlier } : {}),
     },
   };
 }
@@ -1095,6 +1110,7 @@ export class Runner {
    */
   private finish(conversation: Conversation, record: CallRecord, state: CallRecord['state'], outcome: string, tell = true, returned?: string): void {
     advance(record, state);
+    dropDiff(record);
     record.outcome = outcome;
     record.finishedAt = iso(this.now());
     if (returned !== undefined) {
@@ -1218,7 +1234,7 @@ export class Runner {
         }
         return structuredClone(c);
       });
-      return { input, conversation, answers, hasWork: fresh, release };
+      return { input, conversation, answers, before, hasWork: fresh, release };
     } catch (error) {
       release();
       throw error;
@@ -1750,7 +1766,9 @@ export class Runner {
         const [carded, asked] = await Promise.allSettled([checked('card'), this.checkSubmits(tools, emitter, conversation, writes, signal, remaining)]);
         if (carded.status === 'rejected') throw carded.reason;
         if (asked.status === 'rejected') throw asked.reason;
-        await save((c) => this.propose(c, writes, input.runId, asked.value));
+        // After the submit checks, not beside them, so a call cut off here cannot cut one off there.
+        const facts = await this.cardFacts(tools, conversation, writes, signal, remaining);
+        await save((c) => this.propose(c, writes, input.runId, asked.value, facts));
         break;
       }
       if (checkAll) await checked('step');
@@ -1778,6 +1796,13 @@ export class Runner {
           if (input.regenerate) restoreIfUnanswered(c);
         })
         .catch(() => {});
+      // The conversation may have been deleted while the run went on.
+      try {
+        const line = countsLine(runCounts(admitted.before, this.store.read(id)));
+        if (line) process.stderr.write(`${line}\n`);
+      } catch {
+        // Nothing to count.
+      }
       admitted.release();
     }
   }
@@ -2162,8 +2187,115 @@ export class Runner {
     return checks;
   }
 
+  /**
+   * Gathers what can be said of each write's target without the model, from
+   * ood-api's own reads, when the cards are made. Only ood-api's tools, only
+   * those the site has not listed in tools.writes, and no more than
+   * MAX_FACT_CALLS calls inside FACTS_MS for the whole reply; a write whose
+   * facts could not be had shows its card without them. For a write_file, its
+   * file_info and, for a text file small enough to read, its text, which gives
+   * a diff only when it is the text file_info's digest names.
+   */
+  private async cardFacts(
+    tools: RunTools,
+    conversation: Conversation,
+    writes: { call: ToolCall; args: Record<string, unknown> }[],
+    signal: AbortSignal,
+    remaining: () => number,
+  ): Promise<Map<string, CardFacts>> {
+    const facts = new Map<string, CardFacts>();
+    if (!tools.available || remaining() < MIN_CHECK_MS) return facts;
+    const usable = (name: string): boolean => tools.find(name)?.server === '' && !listedAsWrite(name, this.settings.tools.writes);
+    const offered = (name: string): boolean => tools.find(name) !== undefined;
+    // A fact tool the site lists as a change is never run on the model's behalf, offered or not.
+    const files = usable('file_info') && (!offered('read_file') || usable('read_file'));
+    // Released ood-api ignores brief and gives no structured content, so a get_job without it would be a slow call that shows nothing.
+    const briefSchema = tools.find('get_job')?.tool.inputSchema as { properties?: Record<string, unknown> } | undefined;
+    const jobs = usable('get_job') && briefSchema?.properties !== undefined && 'brief' in briefSchema.properties;
+    if (!files && !jobs) return facts;
+
+    const until = Date.now() + FACTS_MS;
+    const bound = AbortSignal.any([signal, AbortSignal.timeout(FACTS_MS)]);
+    let used = 0;
+    // A call that failed discards the helper, and starting another is not bound by the deadline, so gathering ends there.
+    let broken = false;
+    /** One fact call, or undefined when the budget is spent or the call failed. */
+    const ask = async (name: string, args: Record<string, unknown>): Promise<ToolResult | undefined> => {
+      if (signal.aborted) throw new Stopped();
+      const left = Math.min(until - Date.now(), remaining());
+      if (broken || used >= MAX_FACT_CALLS || left <= 0) return undefined;
+      used += 1;
+      try {
+        const child = await tools.idle('');
+        return await child.read(name, args, left, bound);
+      } catch {
+        // A call that failed may have left the helper mid-call; the next call gets a new one. The submit checks are over.
+        tools.discard('');
+        broken = true;
+        if (signal.aborted) throw new Stopped();
+        return undefined;
+      }
+    };
+
+    const seen = new Set<string>();
+    const infoByPath = new Map<string, FileInfo | undefined>();
+    const home = homedir();
+    for (const { call, args } of writes) {
+      const print = fingerprint(call.name, args);
+      if (seen.has(print)) continue;
+      seen.add(print);
+      if (conversation.calls.some((r) => r.state === 'pending' && !r.approved && fingerprint(r.name, r.arguments) === print)) continue;
+      if (files && call.name === 'write_file' && typeof args.path === 'string' && typeof args.content === 'string') {
+        const file = await this.fileFacts(ask, args.path, args.content, args.append === true, infoByPath, usable('read_file'), home);
+        if (file) facts.set(call.id, { gatheredAt: iso(this.now()), file });
+      } else if (jobs && call.name === 'cancel_job' && typeof args.job_id === 'string') {
+        const asked = await ask('get_job', { ...(typeof args.cluster_id === 'string' ? { cluster_id: args.cluster_id } : {}), job_id: args.job_id, brief: true });
+        const job = asked && !asked.isError ? jobFactsFrom(args.job_id, asked.structured) : undefined;
+        if (job) facts.set(call.id, { gatheredAt: iso(this.now()), job });
+      }
+    }
+    return facts;
+  }
+
+  private async fileFacts(
+    ask: (name: string, args: Record<string, unknown>) => Promise<ToolResult | undefined>,
+    path: string,
+    content: string,
+    append: boolean,
+    infoByPath: Map<string, FileInfo | undefined>,
+    canRead: boolean,
+    home: string,
+  ): Promise<FileFacts | undefined> {
+    // A path asked about once is not asked again, whether or not that gave facts, so a later write never gets a diff.
+    const asked = [...infoByPath.keys()].find((key) => samePath(key, path, home));
+    if (asked !== undefined) {
+      const earlier = infoByPath.get(asked);
+      // The first write's facts are about the file before either write, so this one shows only its own size.
+      return earlier ? { kind: append ? 'append' : 'overwrite', after: { size: Buffer.byteLength(content, 'utf8') }, laterChange: true } : undefined;
+    }
+    infoByPath.set(path, undefined);
+    const answered = await ask('file_info', { path });
+    const info = answered && !answered.isError ? fileInfoFrom(answered.structured) : undefined;
+    if (!info) return undefined;
+    let oldText: string | undefined;
+    if (canRead && !append && !keyMaterialPath(path) && info.exists && info.type === 'file' && !info.binary && info.sha256 !== undefined && (info.size ?? 0) <= READ_FILE_LIMIT) {
+      const read = await ask('read_file', boundRead('read_file', { path }));
+      // The sizes from file_info still hold when the read failed; only the changes cannot be shown.
+      if (!read || read.isError) {
+        const sizes = fileFactsFrom(path, content, append, info, undefined);
+        if (!sizes) return undefined;
+        infoByPath.set(path, info);
+        return { ...sizes, mismatch: true };
+      }
+      oldText = read.text;
+    }
+    const found = fileFactsFrom(path, content, append, info, oldText);
+    if (found) infoByPath.set(path, info);
+    return found;
+  }
+
   /** Turns the model's writes into waiting cards, merging repeats and replacing changed versions. */
-  private propose(c: Conversation, writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[], runId: string, checks: Map<string, SubmitCheck> = new Map()): void {
+  private propose(c: Conversation, writes: { call: ToolCall; tool: Tool; args: Record<string, unknown> }[], runId: string, checks: Map<string, SubmitCheck> = new Map(), facts: Map<string, CardFacts> = new Map()): void {
     const now = this.now();
     const expiresAt = iso(now + this.settings.approvals.expire_minutes * 60_000);
     const fresh = new Set<string>();
@@ -2201,6 +2333,7 @@ export class Runner {
         expiresAt,
         reported: false,
         ...(checks.has(call.id) ? { check: checks.get(call.id)! } : {}),
+        ...(facts.has(call.id) ? { facts: facts.get(call.id)! } : {}),
       });
       fresh.add(call.id);
       tell(WAITING);
@@ -2224,6 +2357,33 @@ export class Runner {
       interrupts.push(interruptFor(c, record, this.checking));
     }
     return interrupts.length > 0 ? { type: 'interrupt', interrupts } : { type: 'success' };
+  }
+
+  /**
+   * Ends the conversation's expired cards, so a card nobody returns to does
+   * not keep its diff lines stored. Does nothing while a run holds the
+   * conversation: that run ends them when it finishes. `known` is the
+   * conversation as the caller read it, and the answer says whether any card
+   * was ended, so the caller reads again only then.
+   */
+  async settleExpired(id: string, known?: Conversation): Promise<boolean> {
+    if (!(known ?? this.store.read(id)).calls.some((r) => r.state === 'pending' && !r.approved && this.expired(r))) return false;
+    const release = await this.store.runLock(id);
+    if (!release) return false;
+    try {
+      await this.store.change(
+        id,
+        (c) => {
+          for (const record of c.calls) {
+            if (record.state === 'pending' && !record.approved && this.expired(record)) this.finish(c, record, 'expired', 'The approval expired before the user answered. Nothing was changed.');
+          }
+        },
+        false,
+      );
+      return true;
+    } finally {
+      release();
+    }
   }
 
   /** The cards waiting in a conversation, under their current interrupt ids. */

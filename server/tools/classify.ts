@@ -80,7 +80,7 @@ export function isDestructive(tool: Pick<Tool, 'annotations'>): boolean {
   return tool.annotations?.destructiveHint !== false;
 }
 
-const READ_FILE_LIMIT = 1024 * 1024;
+export const READ_FILE_LIMIT = 1024 * 1024;
 
 /**
  * Adjusts a read's arguments before it is sent. `read_file` is held to 1 MiB,

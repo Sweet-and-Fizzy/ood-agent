@@ -203,6 +203,8 @@ Conversations are kept in each user's home, under `~/<portal>/data/sys/ood-agent
 
 The tools' restrictions come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
 
+A card that overwrites a file shows a diff of the changed lines with values that look like secrets masked, such as a password, token or key, before the card is stored. The content the assistant asked to write is masked the same way on the card, in the tool rows and side pane, and in an exported conversation. A file that holds key material, such as `id_rsa`, `.pem`, `.key`, `.ppk`, `.netrc` or `.kube/config` files or text with a private key block, shows sizes and SHA-256 digests only, and its content is not shown. Masking is by pattern, so a secret on an unlabelled line may still show.
+
 ## The site's policies
 
 ood-api serves the Markdown files in `/etc/ood/config/agents.d` as its `ood://context` resource, for any assistant that connects to it. ood-agent reads it at the start of each turn and adds it to the model's instructions, so a site writes its rules once for every assistant. For example, `/etc/ood/config/agents.d/usage.md`:

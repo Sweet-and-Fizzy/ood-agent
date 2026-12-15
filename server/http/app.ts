@@ -368,10 +368,15 @@ export function createApp(options: AppOptions): RequestListener & {
     };
   };
 
-  const thread = (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage): unknown => {
+  const thread = async (state: Extract<AppState, { enabled: true }>, id: string, req: IncomingMessage): Promise<unknown> => {
     // The profile's runner, so a card keeps the warnings its check gave it.
     const { runner } = profiled(state, req);
-    const c = state.store.read(id);
+    let c = state.store.read(id);
+    try {
+      if (await runner.settleExpired(id, c)) c = state.store.read(id);
+    } catch {
+      // Settling is housekeeping; a lock or store problem does not stop the thread from being read.
+    }
     return {
       id: c.id,
       title: c.title,
@@ -688,7 +693,7 @@ export function createApp(options: AppOptions): RequestListener & {
     const id = parts[1] ?? '';
     if (!isConversationId(id)) throw new HttpError(404, THREAD_NOT_FOUND);
     if (parts.length === 2) {
-      if (method === 'GET') return send(res, 200, thread(state, id, req));
+      if (method === 'GET') return send(res, 200, await thread(state, id, req));
       if (method === 'PATCH') {
         const filing = readFiling(await readJson(req));
         const summary = await state.store.change(

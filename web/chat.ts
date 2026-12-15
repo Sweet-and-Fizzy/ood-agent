@@ -14,7 +14,7 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import { isMac, loadChart, type AgentThread } from './thread.js';
 import { plainText, setToolResults } from './markdown.js';
-import { argText, chartFrom, chartLabels, connectsOnFullPage, itemsFrom, movedLine, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
+import { argText, chartFrom, shownArguments, chartLabels, connectsOnFullPage, itemsFrom, movedLine, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
 // OOD serves every app under /pun/; the Dashboard is the system app beside this one.
@@ -1686,14 +1686,8 @@ export class AgentChat extends LitElement {
     }
     const tool = this.items.flatMap((item) => (item.kind === 'assistant' ? item.tools : [])).find((view) => view.id === pane.id);
     if (!tool) return nothing;
-    // Arguments still arriving are not yet JSON, and are shown as they are.
-    let args: Array<[string, unknown]> | null = null;
-    try {
-      const parsed = JSON.parse(tool.args) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = Object.entries(parsed as Record<string, unknown>);
-    } catch {
-      // Shown raw below.
-    }
+    const shown = shownArguments(tool.name, tool.args);
+    const args = shown.raw ? null : shown.entries;
     return html`
       <p class="pane-state" data-status=${tool.status}>${t(`status_${tool.status}` as Parameters<typeof t>[0])}</p>
       ${args?.length ? html`

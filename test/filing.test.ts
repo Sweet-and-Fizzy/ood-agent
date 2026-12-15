@@ -126,3 +126,19 @@ test('a title from the first message drops hidden characters', () => {
   assert.equal(titleFrom('\u200B'), 'New conversation');
   assert.equal(exportFileName('日本語', 'AbCdEfGhIjKl'), 'conversation-AbCdEfGh.md');
 });
+
+test('the export masks a write_file content and names key material', () => {
+  const at = new Date(0).toISOString();
+  const call = (id: string, args: Record<string, unknown>) => ({ id, name: 'write_file', arguments: JSON.stringify(args) });
+  const conversation = {
+    id: 'c', title: 't', createdAt: at, updatedAt: at, calls: [],
+    messages: [
+      { id: 'u', role: 'user', content: 'write it', createdAt: at },
+      { id: 'a', role: 'assistant', content: '', toolCalls: [call('c1', { path: '/home/u/app.env', content: 'HOST=a\nAPI_KEY=export-secret-value\n' }), call('c2', { path: '/home/u/id_rsa', content: 'key-text-for-export' })], createdAt: at },
+    ],
+  } as unknown as Parameters<typeof exportMarkdown>[0];
+  const text = exportMarkdown(conversation, 'Assistant', new Date(0));
+  assert.ok(!text.includes('export-secret-value') && !text.includes('key-text-for-export'));
+  assert.ok(text.includes('API_KEY=\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022') && text.includes('HOST=a'));
+  assert.ok(text.includes('Key material, 19 B'));
+});
