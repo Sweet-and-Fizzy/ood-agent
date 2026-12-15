@@ -6,6 +6,7 @@
 //   node build/eval.cjs [--cases eval/answers.yml] [--runs 3] [--only id,id]
 //                       [--judge-model NAME | --no-judge] [--time-zone ZONE]
 //                       [--parallel 1] [--out DIR] [--previous DIR]
+//                       [--settings-overlay FILE]
 //   node build/eval.cjs --rejudge DIR [--out DIR] [--cases FILE] [--only id,id]
 //                       [--judge-model NAME | --no-judge]
 //   node build/eval.cjs --seed-planted
@@ -26,11 +27,13 @@ import { join, resolve } from 'node:path';
 import { Runner, RunTools, validTimeZone } from '../agent/run.js';
 import { Connections, startServerFor } from '../connect.js';
 import { ModelClient } from '../model/client.js';
-import { loadSettings, readModelKey, singleModel, type Settings } from '../settings.js';
+import { parse } from 'yaml';
+import { DEFAULT_SETTINGS_PATH, interpret, loadSettings, readModelKey, singleModel, type Loaded, type Settings } from '../settings.js';
 import { Store } from '../store/conversations.js';
 import { ToolChild } from '../tools/child.js';
 import { setServerDisplays } from '../tools/names.js';
 import { loadAnswerCases, type AnswerCase, type RunContext, type Transcript } from './answers.js';
+import { mergeSettings, readOverlay } from './overlay.js';
 import { runCase, ViewRecorder } from './battery.js';
 import { CLAIM_CHECK_VERSION, ClaimCheck, type Verdict } from './claims.js';
 import { seedPlanted } from './planted.js';
@@ -44,6 +47,21 @@ function option(name: string): string | undefined {
 const flag = (name: string): boolean => args.includes(name);
 
 class Usage extends Error {}
+
+/** The site's settings, with the overlay file's fragment merged in for this run only; the settings file is not changed. */
+function loadWithOverlay(overlay: string | undefined): Loaded {
+  const loaded = loadSettings();
+  if (overlay === undefined || !loaded.ok) return loaded;
+  let fragment: Record<string, unknown>;
+  try {
+    fragment = readOverlay(resolve(overlay));
+  } catch (error) {
+    throw new Usage(`--settings-overlay: ${(error as Error).message}`);
+  }
+  // loadSettings has just read and vetted this file.
+  const base = parse(readFileSync(process.env.OOD_AGENT_CONFIG ?? DEFAULT_SETTINGS_PATH, 'utf8')) as unknown;
+  return interpret(mergeSettings(base, fragment));
+}
 
 /** An option's value as a positive whole number, or its default when it is not given. */
 function count(name: string, fallback: number): number {
@@ -158,7 +176,7 @@ function readTranscripts(dir: string): Transcript[] {
     .map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')) as Transcript);
 }
 
-const VALUED = ['--cases', '--runs', '--only', '--judge-model', '--time-zone', '--parallel', '--out', '--previous', '--rejudge'];
+const VALUED = ['--settings-overlay', '--cases', '--runs', '--only', '--judge-model', '--time-zone', '--parallel', '--out', '--previous', '--rejudge'];
 const FLAGS = ['--no-judge', '--seed-planted'];
 
 async function main(): Promise<number> {
@@ -210,7 +228,7 @@ async function main(): Promise<number> {
   const me = userInfo().username;
   if (!rejudge && me !== loaded.account) throw new Usage(`these cases are written for the made-up account ${loaded.account}; run this as ${loaded.account}, not ${me}`);
 
-  const settingsLoaded = loadSettings();
+  const settingsLoaded = loadWithOverlay(option('--settings-overlay'));
   if (!settingsLoaded.ok) throw new Usage(settingsLoaded.reason);
   for (const warning of settingsLoaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = settingsLoaded;

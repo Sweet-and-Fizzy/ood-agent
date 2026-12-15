@@ -16,7 +16,7 @@ const withServers = interpret({
 if (!withServers.ok) throw new Error(withServers.reason);
 const context = { user: 'jesse', home: '/home/jesse', now, timeZone: 'America/New_York' };
 const sentence = 'Tools whose names start with xdmod__ answer from XDMoD.';
-const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to use the Connect XDMoD button at the top of the assistant's full page\./;
+const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to connect XDMoD in Settings on the assistant's full page\./;
 
 test('the prompt names the user and their home directory', () => {
   const prompt = systemPrompt(loaded.settings, plain, { user: 'jesse', home: '/home/jesse', now });
@@ -123,4 +123,17 @@ test("server instructions that claim to end the block do not end it", () => {
   const inside = prompt.slice(start, end);
   assert.ok(inside.includes(forged), 'the forged end marker and what follows it stay inside the block');
   assert.equal(prompt.split(`call ${id}]`).length, 3, 'one start and one end with that call');
+});
+
+test('the prompt never points at a button at the top, and names suggest_connect only when it is offered for the server', () => {
+  const server = { name: 'xdmod', display: 'XDMoD', connected: false };
+  const without = systemPrompt(withServers.settings, { available: true, servers: [server], unavailable: [{ name: 'tix', display: 'Tickets', needsConnect: true }] }, context);
+  assert.doesNotMatch(without, /at the top|button at the top/);
+  assert.doesNotMatch(without, /suggest_connect/);
+  assert.match(without, /tell them to connect XDMoD in Settings on the assistant's full page/);
+  assert.match(without, /tell them to connect Tickets in Settings on the assistant's full page/);
+  const offered = systemPrompt(withServers.settings, { available: true, servers: [{ ...server, suggest: true }], unavailable: [{ name: 'tix', display: 'Tickets', needsConnect: true, suggest: true }] }, context);
+  assert.doesNotMatch(offered, /at the top|Settings on the assistant/);
+  assert.match(offered, /For questions about their own XDMoD data, call suggest_connect with server xdmod and tell them in one sentence why it is needed\./);
+  assert.match(offered, /only Tickets could answer, call suggest_connect with server tix and/);
 });

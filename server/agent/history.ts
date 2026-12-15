@@ -193,8 +193,8 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
   for (const [index, message] of conversation.messages.entries()) {
     if (message.role === 'user') {
       endTurn();
-      out.push({ id: message.id, role: 'user', content: message.content });
-    } else if (message.role === 'tool') {
+      out.push({ id: message.id, role: 'user', content: message.content, ...(message.connectNeeded ? { metadata: { connectNeeded: message.connectNeeded } } : {}) });
+    } else if (message.role === 'tool' && !message.host) {
       out.push({ id: message.id, role: 'tool', toolCallId: message.toolCallId, content: message.content });
       if (message.chart) charts.push({ toolCallId: message.toolCallId, chart: message.chart, instance: message.chart.instance });
       // A change's returned text warns under the answer of the turn it came back in.
@@ -206,14 +206,22 @@ export function aguiMessages(conversation: Conversation): AguiMessage[] {
     } else if (message.role === 'note' && message.refusal !== undefined) {
       out.push({ id: message.id, role: 'assistant', content: message.content, metadata: { refusal: message.refusal } });
     } else if (message.role === 'assistant') {
+      // Calls the agent answered itself, and their tool messages, are no tool rows on the page.
+      const shownCalls = (message.toolCalls ?? []).filter((c) => !c.host);
+      // A step that only made such calls, with no text, leaves nothing to show.
+      const empty = message.content === '' && shownCalls.length === 0 && !message.incomplete && !message.model;
+      if (empty) {
+        for (const read of deferred.get(message.id) ?? []) noteRead(read);
+        continue;
+      }
       earlier = message.earlierReads ?? [];
       answer = {
         id: message.id,
         role: 'assistant',
         content: message.content,
         ...(message.incomplete || message.model ? { metadata: { ...(message.incomplete ? { incomplete: message.incomplete } : {}), ...(message.model ? { model: message.model } : {}) } } : {}),
-        ...(message.toolCalls?.length
-          ? { toolCalls: message.toolCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
+        ...(shownCalls.length
+          ? { toolCalls: shownCalls.map((c) => ({ id: c.id, type: 'function' as const, function: { name: c.name, arguments: c.arguments } })) }
           : {}),
       };
       out.push(answer);

@@ -91,8 +91,9 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
   const results = new Map(after.flatMap((m) => (m.role === 'tool' ? [[m.toolCallId, m] as const] : [])));
   const assistant = after.flatMap((m) => (m.role === 'assistant' ? [m] : []));
   // The answer is what follows the last tool call; the text before it, and
-  // beside it in the same message, is narration.
-  const lastCall = assistant.map((m) => (m.toolCalls ?? []).length > 0).lastIndexOf(true);
+  // beside it in the same message, is narration. A call the agent answers
+  // itself, such as suggest_connect, does not count, so text beside one is the answer.
+  const lastCall = assistant.map((m) => (m.toolCalls ?? []).some((c) => !c.host)).lastIndexOf(true);
   const texts = (list: typeof assistant): string[] => list.map((m) => m.content.trim()).filter((t) => t !== '');
   const calls: TranscriptTurn['calls'] = [];
   const ids = new Set<string>();

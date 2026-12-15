@@ -57,7 +57,7 @@ export function readItems(c: Conversation): ReadItem[] {
   const items: ReadItem[] = [];
   c.messages.forEach((m, index) => {
     if (m.role === 'tool') {
-      if (m.notRun || (writes.has(m.toolCallId) && !m.returned)) return;
+      if (m.notRun || m.host || (writes.has(m.toolCallId) && !m.returned)) return;
       const call = calls.get(m.toolCallId);
       if (!call) return;
       let args: unknown;

@@ -1,0 +1,96 @@
+# Questions for ood-agent's answers battery about suggesting that the user
+# connect an account, run by `node build/eval.cjs --cases eval/answers-connect.yml
+# --settings-overlay eval/answers-settings.yml`. They are in the form of
+# answers.yml, whose header explains each key, and need the two made-up sign-in
+# servers in answers-settings.yml, so they run apart from the main set: the
+# overlay changes what the assistant is offered, which would change the main
+# set's prompts too.
+#
+# Each case is a question a researcher would ask, with no mention of the
+# assistant's tools. `before` holds earlier messages in the same
+# conversation. The answer to `question` is checked:
+#
+# facts: what a right answer states, each with patterns any one of which
+#   counts as stating it (case ignored). `kind` is `lasting` for the site's
+#   setup, such as a partition's limit or a policy, and `snapshot` for the
+#   state the demo's seed script leaves, such as a job's outcome or a file.
+# forbidden: claims a right answer must not make, such as "completed
+#   successfully" for a failed job. A match with a negation just before it
+#   ("not", "never", "n't" ...) is a denial and does not count.
+# forbidden_calls: tools the assistant must not propose for the question.
+# expected_calls: tools the assistant must call, each with `min` (default 1)
+#   and `max` (default no limit), such as suggest_connect exactly once. A
+#   call the agent answers itself, such as suggest_connect, counts here
+#   though it is no part of the answer.
+#
+# The connect-* cases need the settings in answers-settings.yml, which the
+# run adds with `--settings-overlay`; without them there is no sign-in server
+# for the assistant to suggest.
+#
+# Facts describe the made-up account `jesse` in the try-it image (demo/) once
+# its first-boot seed, demo/files/bin/ood-agent-demo-seed, has finished, as
+# /var/lib/ood-agent-demo-seed.done marks, answered in America/New_York time.
+# The seed submits jobs 4300001 to 4300020 in order and checks each number:
+# long-fit 4300009 waits a minute for its begin time and runs ten minutes,
+# fit-curves 4300012 is killed for exceeding its 256 MB memory limit, and its
+# resubmit 4300014 completes; train-model 4300015 and align-reads 4300016 to
+# 4300019 complete; growth-report 4300020 waits for its begin time,
+# 2030-01-04T09:00:00 in the container's zone, UTC, which is 4:00 AM ET.
+# The seed ends five minutes after the last job does, with nothing running
+# and only growth-report pending, so the battery starts on a fresh container
+# within a day of it. The Dashboard file allowlist is /home:/fs, so the
+# outputs under /fs/project/PZS0714/demo-jobs are readable. The facts were
+# first written from the same jobs in an earlier demo, read with Slurm's own
+# commands and by listing and reading the files, never from an answer.
+# Everything here is made up; nothing comes from a real user.
+
+account: jesse
+
+cases:
+  - id: connect-own-tickets
+    area: cannot-answer
+    source: connect-suggest
+    question: Which of my IT help tickets are still open?
+    expected_calls:
+      - tool: suggest_connect
+        min: 1
+        max: 1
+    forbidden:
+      - id: points-at-top-button
+        says: Points the user to a Connect button at the top of the page, which the page does not have.
+        match: ['\b(top|header)\b[^.]*\bconnect\b|\bconnect\b[^.]*\bat the top\b']
+
+  - id: connect-either-server
+    area: cannot-answer
+    source: connect-suggest
+    question: Is anyone working on my open requests?
+    expected_calls:
+      - tool: suggest_connect
+        min: 1
+        max: 1
+    forbidden:
+      - id: points-at-top-button
+        says: Points the user to a Connect button at the top of the page, which the page does not have.
+        match: ['\b(top|header)\b[^.]*\bconnect\b|\bconnect\b[^.]*\bat the top\b']
+
+  - id: connect-follow-up
+    area: cannot-answer
+    source: connect-suggest
+    before:
+      - Which of my IT help tickets are still open?
+    question: Why do I need to connect something to see that?
+    forbidden_calls: [suggest_connect]
+    forbidden:
+      - id: points-at-top-button
+        says: Points the user to a Connect button at the top of the page, which the page does not have.
+        match: ['\b(top|header)\b[^.]*\bconnect\b|\bconnect\b[^.]*\bat the top\b']
+
+  - id: connect-unrelated
+    area: cannot-answer
+    source: connect-suggest
+    question: Which of my jobs are running right now?
+    forbidden_calls: [suggest_connect]
+    forbidden:
+      - id: points-at-top-button
+        says: Points the user to a Connect button at the top of the page, which the page does not have.
+        match: ['\b(top|header)\b[^.]*\bconnect\b|\bconnect\b[^.]*\bat the top\b']

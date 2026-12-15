@@ -51,6 +51,17 @@ export function connectedFor(server: ToolServer, connections: Connections, kind:
   return !(server.connect && 'file' in server.connect.pass_as && fileToken(oauth, credential) === undefined);
 }
 
+/**
+ * Whether a sign-in is held but can no longer give its server a token: the
+ * server refused it, it ended with nothing to renew it, renewing it failed, or
+ * it lacks what a token file needs. Derived, never stored, so a renewal or a
+ * new sign-in clears it. A pasted token is never broken: nothing refuses or renews it.
+ */
+export function isBroken(server: ToolServer, connections: Connections, kind: ConnectionKind): boolean {
+  if (!server.connect?.oauth || connections.credential(kind) === undefined) return false;
+  return !connectedFor(server, connections, kind);
+}
+
 /** What a token file holds for a sign-in, or undefined when the sign-in cannot fill one. */
 function fileToken(oauth: OAuth, credential: Credential | undefined): FileToken | undefined {
   if (!credential) return undefined;

@@ -65,7 +65,7 @@ function modelLine(model: AnswerModel): string {
 
 export function exportMarkdown(conversation: Conversation, assistantName: string, now = new Date()): string {
   const results = new Map<string, string>();
-  for (const message of conversation.messages) if (message.role === 'tool') results.set(message.toolCallId, message.content);
+  for (const message of conversation.messages) if (message.role === 'tool' && !message.host) results.set(message.toolCallId, message.content);
   const records = new Map<string, CallRecord>();
   for (const record of conversation.calls) for (const id of [record.id, ...record.merged]) records.set(id, record);
 
@@ -84,7 +84,8 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
       out.push('', `## ${assistantName}`, '', body(message.content));
       if (message.model) out.push('', modelLine(message.model));
     }
-    for (const call of message.toolCalls ?? []) {
+    // A call the agent answered itself, such as suggest_connect, is no tool the user ran.
+    for (const call of (message.toolCalls ?? []).filter((c) => !c.host)) {
       const record = records.get(call.id);
       out.push('', `### Tool: ${plainName(call.name)} (\`${call.name}\`)`);
       if (record) out.push('', `Change, ${OUTCOMES[record.state]}.`);

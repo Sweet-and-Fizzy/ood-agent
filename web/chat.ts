@@ -14,7 +14,7 @@ import { t } from './strings.js';
 import { contrast, css, luminance, onFill, readable, toRgb, type Rgb } from './theme.js';
 import { isMac, loadChart, type AgentThread } from './thread.js';
 import { plainText, setToolResults } from './markdown.js';
-import { argText, chartFrom, chartLabels, itemsFrom, movedLine, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
+import { argText, chartFrom, chartLabels, connectsOnFullPage, itemsFrom, movedLine, turnCharts, type Item, type PaneItem, type TurnChart } from './view.js';
 
 const GUARDED = ['--muted', '--accent-text', '--danger-fg', '--warn-fg', '--ok-fg', '--accent-contrast', '--danger-contrast'];
 // OOD serves every app under /pun/; the Dashboard is the system app beside this one.
@@ -145,6 +145,7 @@ export class AgentChat extends LitElement {
     connectSignIn: { state: true },
     threadScrolls: { state: true },
     scheme: { state: true },
+    unconfirmed: { state: true },
   };
 
   /** page: the app's own full page. widget: a button and panel on another page. */
@@ -194,6 +195,8 @@ export class AgentChat extends LitElement {
   declare connectSignIn: { url: string; state: string; callback: 'portal' | 'paste' } | undefined;
   /** The colour scheme in use, which charts draw their series for. */
   declare scheme: 'light' | 'dark';
+  /** Servers a record says broke that the page still shows connected, until a recheck says which. */
+  declare unconfirmed: Set<string>;
 
   /** How often the conversation is read again while a change runs. */
   pollMs = 10_000;
@@ -245,6 +248,7 @@ export class AgentChat extends LitElement {
     this.threadScrolls = false;
     this.connectSignIn = undefined;
     this.scheme = 'light';
+    this.unconfirmed = new Set();
   }
 
   private get widget(): boolean {
@@ -283,21 +287,102 @@ export class AgentChat extends LitElement {
   };
   private readonly stayAlive = (): void => {
     if (Date.now() - this.lastActive > ACTIVE_FOR_MS) return;
-    this.recheckConnected();
+    this.recheckAndSay();
   };
+
+  /** Connections found broken while a run was under way, which its end says. */
+  private brokeDuringRun: Connectable[] = [];
+
+  /** Rechecks the connections and says any that broke: now, or at the end of the run under way. */
+  private recheckAndSay(): void {
+    void this.recheckConnected().then((broke) => {
+      if (this.run !== null) this.brokeDuringRun.push(...broke);
+      else this.sayBroken(broke);
+    });
+  }
+
+  /** Each broken entry of a question's record, as question and server. */
+  private brokenEntries(items: Item[]): Set<string> {
+    return new Set(items.flatMap((item) => (item.kind === 'user' ? (item.connectNeeded ?? []).filter((need) => need.reason === 'broken').map((need) => `${item.id}\n${need.server}`) : [])));
+  }
+
+  // A record that says a server broke, for one the page still shows
+  // connected, is believed until a recheck says otherwise: its button shows
+  // meanwhile. Outside a run the recheck is asked now; a run's end asks anyway.
+  private noteBroken(before: Item[]): void {
+    const was = this.brokenEntries(before);
+    const fresh = [...this.brokenEntries(this.items)].filter((key) => !was.has(key)).map((key) => key.split('\n')[1] ?? '')
+      .filter((server) => this.config?.connects?.find((entry) => entry.name === server)?.connected);
+    if (!fresh.length) return;
+    this.unconfirmed = new Set([...this.unconfirmed, ...fresh]);
+    if (this.run === null) this.recheckAndSay();
+  }
+
+  private confirm(name: string): void {
+    if (!this.unconfirmed.has(name)) return;
+    const left = new Set(this.unconfirmed);
+    left.delete(name);
+    this.unconfirmed = left;
+  }
 
   // A connection the bar shows may have ended on the server: a sign-in whose
   // renewal failed during an answer, or one disconnected in another tab.
   // Asked on the keep-alive and when an answer ends, since an answer is
-  // where a renewal fails.
-  private recheckConnected(): void {
-    for (const entry of this.config?.connects ?? []) {
-      if (!entry.connected) continue;
+  // where a renewal fails. Resolves to the servers found newly broken.
+  private recheckConnected(): Promise<Connectable[]> {
+    const asks = (this.config?.connects ?? []).filter((entry) => entry.connected || entry.broken).map((entry) => {
       const asked = this.connectionChanges.get(entry.name) ?? 0;
-      api.connect.status(entry.name).then((status) => {
-        if (!status.connected && asked === (this.connectionChanges.get(entry.name) ?? 0)) this.setConnected(entry.name, false, false);
-      }, () => {});
-    }
+      return api.connect.status(entry.name).then((status): Connectable[] => {
+        // Confirming alone can turn the button under an answer into the connected line.
+        const replacesFocus = this.unconfirmed.has(entry.name) && this.inlineButtonFocused(entry.name);
+        this.confirm(entry.name);
+        if (replacesFocus) void this.focusDone(entry.name);
+        if (asked !== (this.connectionChanges.get(entry.name) ?? 0)) return [];
+        const now = this.config?.connects?.find((c) => c.name === entry.name);
+        if (!now) return [];
+        const broke = status.broken === true && !now.broken;
+        // Ended on the server, ended for good, or signed in again in another tab.
+        if (status.connected ? now.broken : now.connected || Boolean(status.broken) !== Boolean(now.broken)) {
+          this.setConnected(entry.name, status.connected, status.verified ?? false, status.account, status.broken);
+        }
+        return broke ? [now] : [];
+      }, () => []);
+    });
+    return Promise.all(asks).then((found) => found.flat());
+  }
+
+  /** Says once that each of these connections broke, as the gear's name alone would not be noticed. */
+  private sayBroken(broke: Connectable[]): void {
+    if (broke.length) this.say(broke.map((entry) => t('connect_broke', { name: entry.display })).join(' '));
+  }
+
+  /**
+   * What the end of an answer says of the Connect buttons under it: the
+   * latest question's servers that are not connected, as buttons, or in the
+   * widget as links to the full page.
+   */
+  private buttonsBelow(): Connectable[] {
+    const question = this.items.findLast((item) => item.kind === 'user');
+    if (question?.kind !== 'user') return [];
+    return (question.connectNeeded ?? []).flatMap((need) => this.config?.connects?.find((entry) => entry.name === need.server && (!entry.connected || this.unconfirmed.has(entry.name))) ?? []);
+  }
+
+  /**
+   * The one announcement at the end of a run: what ended, the Connect buttons
+   * below the answer, and any connection that broke on the way and has no
+   * button. The recheck is waited for, briefly, so they are said together.
+   */
+  private async sayAtEnd(ending: string, rechecked: Promise<Connectable[]>): Promise<void> {
+    const late = Symbol('late');
+    const found = await Promise.race([rechecked, new Promise<typeof late>((resolve) => setTimeout(() => resolve(late), 2000))]);
+    // Worked out after the recheck, which may have found a recorded break.
+    const below = this.buttonsBelow();
+    const buttons = below.map((entry) => t(this.widget && connectsOnFullPage(entry) ? 'connect_full_below' : 'connect_below', { name: entry.display }));
+    const broke = [...this.brokeDuringRun.splice(0), ...(found === late ? [] : found)]
+      .filter((entry, i, all) => !below.some((b) => b.name === entry.name) && all.findIndex((other) => other.name === entry.name) === i);
+    const text = [ending, ...buttons, ...broke.map((entry) => t('connect_broke', { name: entry.display }))].filter(Boolean).join(' ');
+    if (text) this.say(text);
+    if (found === late) this.sayBroken((await rechecked).filter((entry) => !below.some((b) => b.name === entry.name)));
   }
 
   // Back from the provider's tab: a sign-in finished there while no dialog
@@ -481,7 +566,9 @@ export class AgentChat extends LitElement {
 
   private apply(view: Thread): void {
     this.calls = view.calls;
+    const before = this.items;
     this.items = itemsFrom(view.messages, view.calls);
+    this.noteBroken(before);
     this.approvals = view.approvals;
     this.ratings = view.ratings ?? {};
     this.canRetry = view.retry === true;
@@ -655,15 +742,59 @@ export class AgentChat extends LitElement {
     return this.config?.connects?.find((entry) => entry.name === this.connectName);
   }
 
-  private setConnected(name: string, connected: boolean, verified: boolean, account?: string): void {
+  private setConnected(name: string, connected: boolean, verified: boolean, account?: string, broken?: boolean): void {
+    // Connected outside the dialog while focus is on this server's Connect button under an answer:
+    // the button is about to be replaced by the line that says so, and focus would drop to the page.
+    const replacesFocus = connected && this.config?.connects?.find((entry) => entry.name === name)?.connected === false && this.inlineButtonFocused(name);
+    this.confirm(name);
     this.connectionChanges.set(name, (this.connectionChanges.get(name) ?? 0) + 1);
     const connects = this.config?.connects;
     if (this.config && connects) {
-      this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified, account: connected ? account : undefined } : entry)) };
+      this.config = { ...this.config, connects: connects.map((entry) => (entry.name === name ? { ...entry, connected, verified, account: connected ? account : undefined, broken: broken && !connected ? true : undefined } : entry)) };
     }
+    if (replacesFocus) void this.focusDone(name);
   }
 
-  private async openConnect(name: string): Promise<void> {
+  /** Whether focus is on the Connect button or link under an answer for this server. */
+  private inlineButtonFocused(name: string): boolean {
+    const active = (this.renderRoot as Document | ShadowRoot).activeElement;
+    return active != null && active.matches(`.inline-connect [data-server="${CSS.escape(name)}"]`);
+  }
+
+  /**
+   * Moves focus to the line that replaced a server's Connect button. The
+   * line is the announcement: it names the server and, once known, the account.
+   */
+  private async focusDone(name: string): Promise<void> {
+    await this.updateComplete;
+    await this.thread?.updateComplete;
+    this.find<HTMLElement>(`.inline-connect .connect-done[data-server="${CSS.escape(name)}"]`)?.focus();
+  }
+
+  /** What to say once the Connect dialog has closed, unless focus lands on the line that says it. */
+  private connectSay = '';
+  /** What is held says no more than the connected line does, so focus on the line stands in for it. */
+  private connectSayIsLine = false;
+
+  /**
+   * Says that a connection finished: once, by the line focus lands on or by this.
+   * From a button under an answer it waits for the close, which shows where focus went.
+   */
+  private sayConnected(text: string, isLine = true): void {
+    if (this.connectInline && this.find<HTMLDialogElement>('dialog.connect')?.open) {
+      this.connectSay = text;
+      this.connectSayIsLine = isLine;
+    } else this.say(text);
+  }
+
+  /** What had focus when the Connect dialog opened, for focus to go back to. */
+  private connectOpener: HTMLElement | null = null;
+  /** The dialog was opened from a Connect button under an answer. */
+  private connectInline = false;
+
+  private async openConnect(name: string, opener: HTMLElement | null = null): Promise<void> {
+    this.connectOpener = opener;
+    this.connectInline = opener?.closest('.inline-connect') != null;
     this.connectName = name;
     await this.updateComplete;
     const dialog = this.find<HTMLDialogElement>('dialog.connect');
@@ -683,8 +814,8 @@ export class AgentChat extends LitElement {
         this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
         return;
       }
-      if (dialog.open && this.connectName === name && (status.connected !== this.connecting?.connected || (status.verified ?? false) !== (this.connecting?.verified ?? false) || status.account !== this.connecting?.account)) {
-        this.setConnected(name, status.connected, status.verified ?? false, status.account);
+      if (dialog.open && this.connectName === name && (status.connected !== this.connecting?.connected || (status.verified ?? false) !== (this.connecting?.verified ?? false) || status.account !== this.connecting?.account || Boolean(status.broken) !== Boolean(this.connecting?.broken))) {
+        this.setConnected(name, status.connected, status.verified ?? false, status.account, status.broken);
         await this.updateComplete;
         this.find<HTMLElement>('dialog.connect [autofocus]')?.focus();
       }
@@ -709,7 +840,7 @@ export class AgentChat extends LitElement {
   }
 
   // On every close, however it happened, nothing typed is kept and focus
-  // goes back to the bar's button.
+  // goes back to what opened it.
   private async connectClosed(): Promise<void> {
     this.connectAttempt++;
     // The provider's tab may still finish the sign-in; the bar learns of it when the dialog opens again.
@@ -725,7 +856,17 @@ export class AgentChat extends LitElement {
     this.connectMessage = '';
     this.connectWarned = false;
     await this.updateComplete;
-    this.find<HTMLElement>(`.connect-open[data-server="${this.connectName}"]`)?.focus();
+    await this.thread?.updateComplete;
+    // A Connect button under an answer is gone once its server connects:
+    // focus goes to the line that took its place.
+    const done = this.connectInline ? this.find<HTMLElement>(`.inline-connect .connect-done[data-server="${CSS.escape(this.connectName)}"]`) : null;
+    const opener = this.connectOpener?.isConnected ? this.connectOpener : (done ?? this.find<HTMLElement>('.gear'));
+    this.connectOpener = null;
+    opener?.focus();
+    // Focus on the done line says the connection itself, so saying it again would be heard twice.
+    const said = this.connectSay;
+    this.connectSay = '';
+    if (said && !(this.connectSayIsLine && done && opener === done)) this.say(said);
   }
 
   // The token lives only in the field and in this call; it is never kept on
@@ -765,8 +906,8 @@ export class AgentChat extends LitElement {
         // connected view has replaced this field.
         field.value = '';
         this.setConnected(name, true, result.verified);
+        this.sayConnected(t(result.verified ? 'connect_done' : 'connect_saved', { name: display }), result.verified);
         this.closeConnect();
-        this.say(t(result.verified ? 'connect_done' : 'connect_saved', { name: display }));
       }
     } catch (error) {
       if (attempt !== this.connectAttempt) return;
@@ -862,8 +1003,8 @@ export class AgentChat extends LitElement {
     const display = this.connecting?.display ?? '';
     this.setConnected(name, true, false, account);
     this.connectSignIn = undefined;
+    this.sayConnected(account ? t('signin_done_as', { name: display, account }) : t('connect_done', { name: display }));
     this.closeConnect();
-    this.say(account ? t('signin_done_as', { name: display, account }) : t('connect_done', { name: display }));
   }
 
   // The code is sent once; any answer empties the field.
@@ -921,20 +1062,8 @@ export class AgentChat extends LitElement {
     }
   }
 
-  private connectButtons() {
-    const connects = this.config?.connects ?? [];
-    if (this.widget) return nothing;
-    // In a narrow bar only the server's name shows; the button is still named in full.
-    return connects.map((connect) => {
-      const label = connect.connected ? t('connect_connected', { name: connect.display }) : t('connect_open', { name: connect.display });
-      return html`
-      <button type="button" class=${`btn connect-open${connect.connected ? ' ghost' : ''}`} data-server=${connect.name} aria-haspopup="dialog" ?data-connected=${connect.connected}
-              aria-label=${label} @click=${() => this.openConnect(connect.name)}>${connect.connected ? icon('check') : nothing}<span class="connect-text" aria-hidden="true">${label}</span><span class="connect-short" aria-hidden="true">${connect.display}</span></button>`;
-    });
-  }
-
   private connectDialog() {
-    if (!this.config?.connects?.length || this.widget) return nothing;
+    if (!this.config?.connects?.length) return nothing;
     const connect = this.connecting;
     if (!connect) return html`<dialog class="connect" @close=${this.connectClosed}></dialog>`;
     const name = connect.display;
@@ -943,6 +1072,16 @@ export class AgentChat extends LitElement {
           ${icon('alert')}<p>${this.connectMessage}</p></div>`
       : nothing;
     const oauth = connect.sign_in === 'oauth';
+    // A token or a pasted code is never typed into a page that is not the portal's own: the widget sends these to the full page.
+    if (this.widget && !connect.connected && connectsOnFullPage(connect)) {
+      return html`<dialog class="connect" aria-labelledby="oa-connect-title" @close=${this.connectClosed}>
+        <h3 id="oa-connect-title">${t('connect_title', { name })}</h3>
+        <p><a class="btn primary connect-full" href=${this.fullPage} autofocus>${t('connect_full_page', { name })}</a></p>
+        <div class="confirm-actions">
+          <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
+        </div>
+      </dialog>`;
+    }
     if (oauth && !connect.connected) return html`<dialog class="connect" aria-labelledby="oa-connect-title" @close=${this.connectClosed}>${this.signInContent(connect, message)}</dialog>`;
     const content = connect.connected ? html`
         <h3 id="oa-connect-title">${t('disconnect_title', { name })}</h3>
@@ -1009,7 +1148,7 @@ export class AgentChat extends LitElement {
       return html`${intro}
         <p>${t('signin_portal', { name })}</p>
         ${link}
-        <p><a class="signin-here" href=${signIn.url} rel="noreferrer">${t('signin_here')}</a></p>
+        ${this.widget ? nothing : html`<p><a class="signin-here" href=${signIn.url} rel="noreferrer">${t('signin_here')}</a></p>`}
         ${message}
         <div class="confirm-actions">
           <button type="button" class="btn" @click=${this.closeConnect}>${t('cancel')}</button>
@@ -1100,6 +1239,8 @@ export class AgentChat extends LitElement {
     this.stopPolling();
     const run: Run = { threadId, runId: newId(), controller: new AbortController(), finished: false, stopping: false };
     this.run = run;
+    // Left from a run that never said them, or a recheck after it, they are not this run's to say.
+    this.brokeDuringRun = [];
     this.busy = true;
     this.status = t('thinking');
     this.stopped = false;
@@ -1162,9 +1303,12 @@ export class AgentChat extends LitElement {
 
   private handle(event: AgEvent, run: Run, cardsRaised: () => void): void {
     switch (event.type) {
-      case 'MESSAGES_SNAPSHOT':
+      case 'MESSAGES_SNAPSHOT': {
+        const before = this.items;
         this.items = itemsFrom(event.messages ?? [], this.calls);
+        this.noteBroken(before);
         break;
+      }
       case 'TEXT_MESSAGE_START':
         if (event.messageId) {
           this.assistantItem(event.messageId);
@@ -1217,6 +1361,18 @@ export class AgentChat extends LitElement {
         break;
       }
       case 'CUSTOM': {
+        // The question's whole record of servers to connect; the latest one sent wins, and an empty one drops its buttons.
+        if (event.name === 'connect_needed') {
+          const before = this.items;
+          const needed = event.value?.needed ?? [];
+          this.items = before.map((item) => {
+            if (item.kind !== 'user' || item.id !== event.value?.questionId) return item;
+            const { connectNeeded: _, ...rest } = item;
+            return needed.length ? { ...rest, connectNeeded: needed } : rest;
+          });
+          this.noteBroken(before);
+          break;
+        }
         const model = event.name === 'answer_model' ? event.value?.model : undefined;
         if (event.value?.messageId && model?.moved_from) {
           const item = this.assistantItem(event.value.messageId);
@@ -1236,30 +1392,33 @@ export class AgentChat extends LitElement {
         break;
       case 'RUN_FINISHED': {
         run.finished = true;
-        this.recheckConnected();
+        const rechecked = this.recheckConnected();
         const outcome = event.outcome;
+        let ending = '';
         if (outcome?.type === 'interrupt' && outcome.interrupts?.length) {
           this.approvals = outcome.interrupts;
           this.decisions = new Map();
           cardsRaised();
           const first = outcome.interrupts[0]?.metadata;
-          this.say(t('approval_needed', { summary: first?.title ?? first?.tool ?? '' }));
+          ending = t('approval_needed', { summary: first?.title ?? first?.tool ?? '' });
         } else if (outcome?.type === 'cancelled') {
           this.stopped = true;
-          this.say(t('stopped_announce'));
+          ending = t('stopped_announce');
         } else {
           const last = [...this.items].reverse().find((item) => item.kind === 'assistant');
           if (last && last.kind === 'assistant' && event.result?.cutShort) {
             last.incomplete = 'length';
             this.touch();
-            this.say(t('answer_cut_short', { text: plainText(last.text) }));
-          } else if (last && last.kind === 'assistant' && last.text.trim()) this.say(t('answer_complete', { text: plainText(last.text) }));
+            ending = t('answer_cut_short', { text: plainText(last.text) });
+          } else if (last && last.kind === 'assistant' && last.text.trim()) ending = t('answer_complete', { text: plainText(last.text) });
         }
+        void this.sayAtEnd(ending, rechecked);
         break;
       }
       case 'RUN_ERROR':
         run.finished = true;
-        this.recheckConnected();
+        // After the alert, the Connect buttons under the question, and any break, are said once.
+        void this.sayAtEnd('', this.recheckConnected());
         this.error = event.message ?? t('connection_closed');
         break;
     }
@@ -1398,7 +1557,8 @@ export class AgentChat extends LitElement {
     // opened twice would say the same words.
     this.say('');
     await this.updateComplete;
-    this.say(t('pane_opened', { title: item.title }));
+    // Focus lands on the pane, named Settings, which says it already.
+    if (item.kind !== 'settings') this.say(t('pane_opened', { title: item.title }));
   }
 
   /** The charts the pane has opened by itself, each once. */
@@ -1477,12 +1637,13 @@ export class AgentChat extends LitElement {
     const key = this.pane?.key;
     // A chart that opened by itself goes back to what had focus then.
     const auto = this.pane?.kind === 'chart' && this.pane.auto === true;
+    const settings = this.pane?.kind === 'settings';
     const back = auto && this.autoReturn?.isConnected ? this.autoReturn : null;
     this.pane = null;
     this.autoReturn = null;
     await this.updateComplete;
     if (!key) return;
-    const opener = auto ? back : this.thread?.opener(key);
+    const opener = settings ? this.find<HTMLElement>('.gear') : auto ? back : this.thread?.opener(key);
     if (opener) opener.focus();
     else this.composer?.focusInput();
   }
@@ -1493,7 +1654,27 @@ export class AgentChat extends LitElement {
     this.say(t('copied'));
   }
 
+  private settingsBody() {
+    const connects = this.config?.connects ?? [];
+    return html`
+      <h3 id="oa-connections-title" class="tool-label">${t('connections')}</h3>
+      <ul class="connections" aria-labelledby="oa-connections-title">
+        ${connects.map((connect) => {
+          const status = connect.broken ? t('status_signed_out') : connect.connected ? (connect.account ? t('status_connected_as', { account: connect.account }) : t('status_connected')) : t('status_not_connected');
+          return html`
+          <li class="connection" data-server=${connect.name}>
+            <span class="connection-name">${connect.display}</span>
+            <span class="connection-status" ?data-broken=${connect.broken}>${connect.broken ? icon('alert') : connect.connected ? icon('check') : nothing}${status}</span>
+            ${connect.connected || !connect.note ? nothing : html`<span class="connection-note">${connect.note}</span>`}
+            <button type="button" class=${`btn connect-open${connect.connected ? '' : ' primary'}`} data-server=${connect.name} aria-haspopup="dialog" ?data-connected=${connect.connected}
+                    @click=${(event: Event) => this.openConnect(connect.name, event.currentTarget as HTMLElement)}>${connect.connected ? t('disconnect_named', { name: connect.display }) : t('connect_open', { name: connect.display })}</button>
+          </li>`;
+        })}
+      </ul>`;
+  }
+
   private paneBody(pane: PaneItem) {
+    if (pane.kind === 'settings') return this.settingsBody();
     if (pane.kind === 'code') return html`<pre class="pane-code" tabindex="0" role="group" aria-label=${t('code')}>${pane.text}</pre>`;
     if (pane.kind === 'table') return html`<div class="table-wrap" tabindex="0" role="group" aria-label=${t('table')}>${pane.table}</div>`;
     if (pane.kind === 'chart') {
@@ -1628,6 +1809,11 @@ export class AgentChat extends LitElement {
     else if (this.widget && this.widgetOpen && !(fromComposer && this.composer?.value.trim())) void this.toggleWidget(false);
   }
 
+  /** The full page's address, at the open conversation. */
+  private get fullPage(): string {
+    return `${APP_URL}${this.currentId ? `#${encodeURIComponent(this.currentId)}` : ''}`;
+  }
+
   private bar(name: string, current: Summary | undefined) {
     const title = html`<span class="bar-name">${name}</span>${current ? html`<span class="bar-sep" aria-hidden="true">/</span><span class="vh">, </span><span class="bar-title">${current.title}</span>` : nothing}`;
     const toggle = html`
@@ -1646,18 +1832,25 @@ export class AgentChat extends LitElement {
           ${toggle}
           <h2 id="oa-title" class="bar-heading">${title}</h2>
           ${fresh}
-          <a class="btn ghost icon-btn full-page" href=${`${APP_URL}${this.currentId ? `#${encodeURIComponent(this.currentId)}` : ''}`}
+          <a class="btn ghost icon-btn full-page" href=${this.fullPage}
              aria-label=${t('open_full_page')} title=${t('open_full_page')}>${icon('expand')}</a>
           <button type="button" class="btn ghost icon-btn widget-close" aria-label=${t('close_assistant')} title=${t('close_assistant')}
                   @click=${() => this.toggleWidget(false)}>${icon('close')}</button>
         </div>`;
     }
+    const connects = this.config?.connects ?? [];
+    const attention = connects.some((connect) => connect.broken);
+    const settingsOpen = this.pane?.kind === 'settings';
+    const gear = connects.length === 0 ? nothing : html`
+      <button type="button" class="btn ghost icon-btn gear" aria-label=${attention ? t('settings_attention') : t('settings')} title=${attention ? t('settings_attention') : t('settings')}
+              aria-expanded=${String(settingsOpen)} aria-controls=${settingsOpen ? 'oa-pane' : nothing}
+              @click=${() => this.openPane({ key: 'settings', kind: 'settings', title: t('settings') })}>${icon('gear')}${attention ? html`<span class="gear-dot" aria-hidden="true"></span>` : nothing}</button>`;
     return html`
       <div class="bar">
         <a class="btn ghost home" href=${dashboardUrl()} aria-label=${t('dashboard_back')} title=${t('dashboard_back')}>${icon('home')}<span class="home-label">${t('dashboard')}</span></a>
         ${toggle}
         <h1 id="oa-title" class="bar-heading">${title}</h1>
-        ${this.connectButtons()}
+        ${gear}
         ${fresh}
       </div>`;
   }
@@ -1697,7 +1890,8 @@ export class AgentChat extends LitElement {
               @oa-starter=${(event: CustomEvent<{ text: string }>) => { void this.send(event.detail.text); void this.focusComposer(); }}
               @oa-decide=${(event: CustomEvent<{ interrupt: Interrupt; approve: boolean | null }>) => this.decide(event.detail.interrupt, event.detail.approve)}
               @oa-copy=${(event: CustomEvent<{ item: Item }>) => this.copyItem(event.detail.item)}
-              .ratings=${this.ratings} .canRetry=${this.canRetry} .modelNames=${this.namesOfModels()} .scheme=${this.scheme} .widget=${widget}
+              .ratings=${this.ratings} .canRetry=${this.canRetry} .modelNames=${this.namesOfModels()} .scheme=${this.scheme} .widget=${widget} .fullPage=${widget ? this.fullPage : ''} .unconfirmed=${this.unconfirmed}
+              @oa-connect=${(event: CustomEvent<{ server: string; opener: HTMLElement }>) => this.openConnect(event.detail.server, event.detail.opener)}
               @oa-rate=${(event: CustomEvent<{ item: Item; rating: Rating }>) => this.rate(event.detail.item, event.detail.rating)}
               @oa-retry=${() => this.retry()}
               @oa-say=${(event: CustomEvent<{ text: string }>) => this.say(event.detail.text)}

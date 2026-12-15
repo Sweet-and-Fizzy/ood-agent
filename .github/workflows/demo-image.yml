@@ -170,6 +170,15 @@ jobs:
         run: |
           docker exec -u jesse -e USER=jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
             --runs 3 --time-zone America/New_York --out /home/jesse/battery
+      - name: Run the connect battery
+        # Its cases need the two made-up sign-in servers of the overlay, which would change the main set's prompts, so
+        # it runs apart, with its output inside the main run's directory to be kept, left out and reported with it.
+        if: ${{ !cancelled() && steps.model.outputs.set == 'true' }}
+        run: |
+          docker exec -u jesse -e USER=jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
+            --cases /var/www/ood/apps/sys/ood-agent/eval/answers-connect.yml \
+            --settings-overlay /var/www/ood/apps/sys/ood-agent/eval/answers-settings.yml \
+            --runs 3 --time-zone America/New_York --out /home/jesse/battery/connect
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'
         # Everything in the battery is made up, but artifacts and summaries are
@@ -194,6 +203,7 @@ jobs:
             exit 1
           fi
           [ -f battery/report.txt ] && { echo "\`\`\`"; cat battery/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
+          [ -f battery/connect/report.txt ] && { echo "Connect cases"; echo "\`\`\`"; cat battery/connect/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v4
         if: always() && steps.model.outputs.set == 'true'
         with:

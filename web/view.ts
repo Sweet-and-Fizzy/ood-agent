@@ -1,6 +1,6 @@
 // How stored and streamed messages become what the thread shows.
 import { DIMENSION_LABELS, formatDay, isChartWorthy, parsePayload, toView, type ChartPayload, type ChartView } from '@connectci/xdmod-charts';
-import type { CallView, Message, ReadWarning } from './api.js';
+import type { CallView, ConnectNeed, Connectable, Message, ReadWarning } from './api.js';
 
 /** A chart to draw: the payload, and the XDMoD instance the site's settings name for its server. */
 export interface ChartShown {
@@ -32,7 +32,7 @@ export interface ToolView {
 }
 
 export type Item =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; connectNeeded?: ConnectNeed[] }
   | { kind: 'assistant'; id: string; text: string; tools: ToolView[]; incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; readWarning?: ReadWarning; refusal?: string; entry?: string; moved?: { entry: string; from: string; why: 'unavailable' | 'access' } };
 
 /** The entry of the nearest earlier answer that recorded a model, if any. */
@@ -61,8 +61,10 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   const items: Item[] = [];
   const tools = new Map<string, ToolView>();
   for (const message of messages) {
-    if (message.role === 'user') items.push({ kind: 'user', id: message.id, text: message.content });
-    else if (message.role === 'assistant') {
+    if (message.role === 'user') {
+      const needed = message.metadata?.connectNeeded;
+      items.push({ kind: 'user', id: message.id, text: message.content, ...(needed?.length ? { connectNeeded: needed } : {}) });
+    } else if (message.role === 'assistant') {
       const views = (message.toolCalls ?? []).map((c) => ({ id: c.id, name: c.function.name, args: c.function.arguments, status: 'done' }));
       for (const view of views) tools.set(view.id, view);
       // A turn's charts come on its last assistant message, keyed by the call that sent each.
@@ -85,6 +87,50 @@ export function itemsFrom(messages: Message[], calls: CallView[]): Item[] {
   }
   for (const tool of tools.values()) tool.status = toolStatus(tool, calls, false);
   return items;
+}
+
+/**
+ * Whether the widget sends the user to the full page to connect this server:
+ * a pasted token or code would be typed on the page the widget sits on,
+ * where that page's own scripts could read it.
+ */
+export function connectsOnFullPage(entry: Pick<Connectable, 'sign_in' | 'callback'>): boolean {
+  return entry.sign_in !== 'oauth' || entry.callback === 'paste';
+}
+
+/** A question's servers to connect, as the thread shows them: as buttons only for the latest such question. */
+export interface ConnectsShown {
+  question: string;
+  needed: ConnectNeed[];
+  live: boolean;
+}
+
+/**
+ * Each question's servers to connect, keyed by the item they show under:
+ * the turn's last answer with text, or the question when the turn has none.
+ * Servers `known` does not name, which the site has since removed, are
+ * dropped. Only the latest question with any left shows them as buttons.
+ */
+export function connectsShown(items: Item[], known: (server: string) => boolean): Map<string, ConnectsShown> {
+  const shown = new Map<string, ConnectsShown>();
+  let question: { id: string; needed: ConnectNeed[] } | undefined;
+  let under = '';
+  const endTurn = () => {
+    if (question) shown.set(under, { question: question.id, needed: question.needed, live: false });
+    question = undefined;
+  };
+  for (const item of items) {
+    if (item.kind === 'user') {
+      endTurn();
+      const needed = (item.connectNeeded ?? []).filter((need) => known(need.server));
+      question = needed.length ? { id: item.id, needed } : undefined;
+      under = item.id;
+    } else if (item.text.trim() !== '') under = item.id;
+  }
+  endTurn();
+  const latest = [...shown.values()].at(-1);
+  if (latest) latest.live = true;
+  return shown;
 }
 
 /** A turn's chart, with the turn it belongs to: the id of the turn's question, which stays put while the answer arrives. */
@@ -216,6 +262,7 @@ export type PaneItem = { key: string; title: string } & (
   | { kind: 'code'; text: string }
   | { kind: 'table'; table: HTMLTableElement }
   | { kind: 'tool'; id: string }
+  | { kind: 'settings' }
   // A turn's chart, by its turn, so the pane follows a newer chart of the
   // same turn. `auto` when it opened as the chart arrived rather than from
   // its entry, so closing it does not look for the entry.

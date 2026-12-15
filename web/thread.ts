@@ -3,7 +3,7 @@
 //
 //   oa-starter { text }    oa-decide { interrupt, approve }    oa-copy { item }
 //   oa-pane { PaneItem }    oa-rate { item, rating }    oa-retry    oa-to-end
-//   oa-ask-again { text }   oa-announce { text }
+//   oa-ask-again { text }   oa-announce { text }    oa-connect { server, opener }
 //
 // It also places the view, as the ACCESS full-screen client does. A question
 // just sent scrolls to the top of the view and stays there while its answer
@@ -17,7 +17,7 @@ import type { SubmitCheck, Config, Interrupt, Rating, ReadWarning } from './api.
 import { icon } from './icons.js';
 import './markdown.js';
 import { t, type StringKey } from './strings.js';
-import { argText, chartLabels, readSummary, revealHidden, turnCharts, type Item, type PaneItem, type ToolView, type TurnChart } from './view.js';
+import { argText, chartLabels, connectsOnFullPage, connectsShown, readSummary, revealHidden, turnCharts, type ConnectsShown, type Item, type PaneItem, type ToolView, type TurnChart } from './view.js';
 
 // The chart element, with Plot and d3, is fetched the first time a chart is
 // offered, so a page or Dashboard widget that never shows one doesn't load it.
@@ -123,6 +123,8 @@ export class AgentThread extends LitElement {
     modelNames: { attribute: false },
     scheme: { attribute: false },
     widget: { attribute: false },
+    fullPage: { attribute: false },
+    unconfirmed: { attribute: false },
     atEnd: { state: true },
     sending: { attribute: false },
   };
@@ -166,6 +168,10 @@ export class AgentThread extends LitElement {
   declare scheme: 'light' | 'dark';
   /** Shown as a widget on another page, whose own CSP may not allow drawing a chart's PNG. */
   declare widget: boolean;
+  /** In the widget, the full page's address for this conversation, where a server signed in to by pasting is connected. */
+  declare fullPage: string;
+  /** Servers a record says broke, still shown as connected until a recheck: their buttons show meanwhile. */
+  declare unconfirmed: Set<string>;
   /** The view is at the end, so Scroll to bottom is not offered. */
   declare atEnd: boolean;
   /** This page's own run is under way, such as one sending the cards' answers. */
@@ -192,6 +198,8 @@ export class AgentThread extends LitElement {
   /** Each turn's chart, by the id of the turn's last message, and the name each goes by. */
   private charts = new Map<string, TurnChart>();
   private labels = new Map<string, string>();
+  /** Each question's servers to connect, by the item they show under. */
+  private connects = new Map<string, ConnectsShown>();
   /** The pane key of the chart entry that had focus before this render. */
   private focusedEntry: string | null = null;
 
@@ -217,6 +225,8 @@ export class AgentThread extends LitElement {
     this.modelNames = {};
     this.scheme = 'light';
     this.widget = false;
+    this.fullPage = '';
+    this.unconfirmed = new Set();
     this.atEnd = true;
     this.sending = false;
     this.scrolls = false;
@@ -574,10 +584,11 @@ export class AgentThread extends LitElement {
     this.charts = turnCharts(this.items);
     if (this.charts.size > 0) loadChart();
     this.labels = chartLabels(this.charts.values());
+    this.connects = connectsShown(this.items, (server) => this.config?.connects?.some((entry) => entry.name === server) === true);
     return html`
       <div class="column">
         ${empty ? this.welcome() : nothing}
-        ${repeat(this.items, (item) => item.id, (item) => (item.kind === 'user' ? this.user(item) : this.assistant(item)))}
+        ${repeat(this.items, (item) => item.id, (item) => html`${item.kind === 'user' ? this.user(item) : this.assistant(item)}${this.connectsUnder(item.id)}`)}
         ${this.stopped && !this.lastIsIncomplete() ? html`<p class="stopped">${icon('stop')}${t('stopped')}</p>` : nothing}
         ${this.approvals.map((interrupt) => this.approval(interrupt))}
         ${this.changeRunning ? html`<p class="running">${icon('clock')}<span>${t('change_running')}</span></p>` : nothing}
@@ -652,6 +663,40 @@ export class AgentThread extends LitElement {
         ${!streaming && item.readWarning ? this.readWarning(item.readWarning) : nothing}
         ${settled ? this.actions(item) : nothing}
       </article>`;
+  }
+
+  /**
+   * A question's servers to connect, after its answer in reading order. The
+   * latest question's are buttons, each becoming a line once its server is
+   * connected; older ones are a plain line each.
+   */
+  private connectsUnder(id: string) {
+    const shown = this.connects.get(id);
+    if (!shown) return nothing;
+    const entries = shown.needed.flatMap((need) => {
+      const entry = this.config?.connects?.find((c) => c.name === need.server);
+      return entry ? [{ need, entry }] : [];
+    });
+    if (!shown.live) {
+      return html`
+        <div class="inline-connect" data-question=${shown.question}>
+          ${entries.map(({ entry }) => html`<p class="connect-past">${t('connect_was_needed', { name: entry.display })}</p>`)}
+        </div>`;
+    }
+    return html`
+      <div class="inline-connect" data-question=${shown.question}>
+        ${entries.map(({ need, entry }) => {
+          const name = entry.display;
+          if (entry.connected && !this.unconfirmed.has(entry.name)) return html`<p class="connect-done" data-server=${entry.name} tabindex="-1">${icon('check')}<span>${entry.account ? t('connect_inline_done_as', { name, account: entry.account }) : t('connect_inline_done', { name })}</span></p>`;
+          const why = `connect-why-${shown.question}-${entry.name}`;
+          const suggested = need.reason === 'suggested';
+          const control = this.widget && connectsOnFullPage(entry)
+            ? html`<a class="btn connect-full" data-server=${entry.name} href=${this.fullPage} aria-describedby=${suggested ? why : nothing}>${t('connect_full_page', { name })}</a>`
+            : html`<button type="button" class="btn connect-inline" data-server=${entry.name} aria-describedby=${suggested ? why : nothing}
+                     @click=${(event: Event) => this.emit('oa-connect', { server: entry.name, opener: event.currentTarget })}>${t('connect_open', { name })}</button>`;
+          return html`<p class="connect-row">${control}${suggested ? html`<span class="connect-why" id=${why}>${t('connect_suggested')}</span>` : nothing}</p>`;
+        })}
+      </div>`;
   }
 
   private tool(tool: ToolView) {

@@ -99,6 +99,8 @@ export interface Connectable {
   connected: boolean;
   /** A check confirmed the token; false for one kept unchecked. */
   verified?: boolean;
+  /** A connection the user made that is no longer usable: connect again. */
+  broken?: boolean;
 }
 
 export interface Summary {
@@ -150,8 +152,14 @@ export interface ReadWarning {
   skipped?: number;
 }
 
+/** A server the user needs to connect for a question: its sign-in broke, or the assistant suggested it. */
+export interface ConnectNeed {
+  server: string;
+  reason: 'broken' | 'suggested';
+}
+
 export type Message =
-  | { id: string; role: 'user'; content: string }
+  | { id: string; role: 'user'; content: string; metadata?: { connectNeeded?: ConnectNeed[] } }
   | { id: string; role: 'assistant'; content?: string; toolCalls?: ToolCall[]; metadata?: { incomplete?: 'stopped' | 'failed' | 'interrupted' | 'length'; charts?: ChartRecord[]; readWarning?: ReadWarning; refusal?: string; model?: { entry: string; moved_from?: string; moved_why?: 'unavailable' | 'access' } } }
   | { id: string; role: 'tool'; toolCallId: string; content: string };
 
@@ -246,9 +254,12 @@ export interface AgEvent {
   metadata?: { label?: string };
   messages?: Message[];
   message?: string;
-  /** A custom event's name and value: `answer_model` carries `{ messageId, model }` for an answer that moved. */
+  /**
+   * A custom event's name and value: `answer_model` carries `{ messageId, model }` for an answer that moved;
+   * `connect_needed` carries `{ questionId, needed }`, the question's whole record, empty when it has none left.
+   */
   name?: string;
-  value?: { messageId?: string; model?: { entry: string; moved_from?: string; moved_why?: 'unavailable' | 'access' } };
+  value?: { messageId?: string; model?: { entry: string; moved_from?: string; moved_why?: 'unavailable' | 'access' }; questionId?: string; needed?: ConnectNeed[] };
   outcome?: { type: 'success' | 'cancelled' | 'interrupt'; interrupts?: Interrupt[] };
   /** `cutShort` when the turn's answer stopped at the model's length limit. */
   result?: { answers?: { interruptId: string; state: string; outcome?: string }[]; cutShort?: boolean };
@@ -331,7 +342,7 @@ export const api = {
   /** The user's account for a tool server. The server never sends the token back, only whether one is held. */
   connect: {
     status: (name: string) =>
-      request<{ available: boolean; connected: boolean; verified?: boolean; url?: string; display: string; account?: string; pending?: boolean }>('GET', `api/connect/${encodeURIComponent(name)}`),
+      request<{ available: boolean; connected: boolean; verified?: boolean; url?: string; display: string; account?: string; pending?: boolean; broken?: boolean }>('GET', `api/connect/${encodeURIComponent(name)}`),
     /** Starts a sign-in: the provider's address to open, and how it comes back. */
     start: (name: string) => request<{ url: string; callback: 'portal' | 'paste' }>('POST', `api/connect/${encodeURIComponent(name)}/start`),
     /**
