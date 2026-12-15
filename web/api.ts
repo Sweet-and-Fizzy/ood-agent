@@ -1,6 +1,6 @@
 // The server's API. Runs stream AG-UI events as server-sent events, parsed here.
-import type { SubmitCheck } from '../shared/conversation.js';
-export type { SubmitCheck };
+import type { CardFacts, DiffLine, EarlierWrite, FileFacts, JobFacts, SubmitCheck } from '../shared/conversation.js';
+export type { CardFacts, DiffLine, EarlierWrite, FileFacts, JobFacts, SubmitCheck };
 
 /**
  * The app's own address, such as /pun/sys/ood-agent/. Paths are resolved
@@ -190,6 +190,10 @@ export interface Interrupt {
     unchecked?: boolean;
     /** For a job submission, what Slurm said of it when the card was proposed. */
     check?: SubmitCheck;
+    /** What was found out without the model when the card was made, with when. */
+    facts?: CardFacts;
+    /** Earlier changes to the same file in this conversation, newest first. */
+    earlierWrites?: EarlierWrite[];
   };
 }
 

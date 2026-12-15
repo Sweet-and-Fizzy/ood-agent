@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { returnedPosition } from '../server/agent/reads.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { EventType, type BaseEvent } from '@ag-ui/core';
@@ -1636,4 +1637,358 @@ test('tools.reads makes a read-only tool whose name has a write verb run without
   } finally {
     await vouched.close();
   }
+});
+
+// Card facts: ood-api's file_info is not released yet, so the fake serves it behind FAKE_TOOLS_FACTS.
+const writeFile = (path: string, content: string, extra: Record<string, unknown> = {}) => ({ name: 'write_file', arguments: JSON.stringify({ path, content, ...extra }) });
+const withFiles = (h: { toolEnv: NodeJS.ProcessEnv }, files: Record<string, unknown>) => {
+  h.toolEnv.FAKE_TOOLS_FACTS = '1';
+  h.toolEnv.FAKE_TOOLS_FILES = JSON.stringify(files);
+};
+const factCalls = (calls: string[]) => calls.filter((line) => /^received (file_info|read_file)/.test(line));
+const submitJob = { name: 'submit_job', arguments: JSON.stringify({ cluster_id: 'hpc', script_content: '#!/bin/bash\n#SBATCH -p gpu\nsrun hostname', partition: 'gpu' }) };
+
+test('a write_file card carries file facts and the model sees no fact call', async () => {
+  const run = async (writes: string[]) => {
+    const h = await harness({ tools: { writes } });
+    withFiles(h, { '/home/a.txt': 'a\nb\nc\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'a\nB\nc\n')] });
+    const [card] = interrupts(await h.say('edit it'));
+    const turn = h.store.read(h.conversation()).turn;
+    const sent = JSON.stringify(h.model.received);
+    const calls = h.calls();
+    await h.close();
+    return { card, steps: turn.steps, sent, calls };
+  };
+  const plain = await run(['file_info']);
+  const withFacts = await run([]);
+  assert.equal(plain.card!.metadata.facts, undefined);
+  const facts = withFacts.card!.metadata.facts;
+  assert.equal(facts.file.kind, 'overwrite');
+  assert.equal(facts.file.diff.added, 1);
+  assert.ok(!Number.isNaN(Date.parse(facts.gatheredAt)));
+  assert.deepEqual(factCalls(withFacts.calls).map((l) => l.split(' ')[1]), ['file_info', 'read_file']);
+  assert.equal(withFacts.steps, plain.steps);
+  assert.deepEqual(withFacts.card!.metadata.after, plain.card!.metadata.after);
+  const sentMessages = JSON.parse(withFacts.sent) as { messages: { role: string; content: unknown }[] }[];
+  assert.ok(sentMessages.every((r) => r.messages.every((m) => !(m.role === 'tool' && /file of \d+ bytes|a\nb\nc/.test(String(m.content))))), 'no fact result reached the model');
+});
+
+test('a slow file_info beside submit_job keeps the Slurm check', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'x' });
+    h.toolEnv.FAKE_TOOLS_INFO_DELAY = '30000';
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'y'), submitJob] });
+    const cards = interrupts(await h.say('do both'));
+    const submit = cards.find((c) => c.metadata.tool === 'submit_job')!;
+    const write = cards.find((c) => c.metadata.tool === 'write_file')!;
+    assert.equal(submit.metadata.check.status, 'accept');
+    assert.equal(write.metadata.facts, undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test('stop during gathering ends the run as stopped', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'x' });
+    h.toolEnv.FAKE_TOOLS_INFO_DELAY = '30000';
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'y')] });
+    const stop = new AbortController();
+    const pending = h.say('edit', {}, stop.signal);
+    for (let i = 0; i < 250 && !h.calls().some((l) => l.startsWith('received file_info')); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(h.calls().some((l) => l.startsWith('received file_info')), 'file_info was called');
+    stop.abort();
+    const events = await pending;
+    assert.deepEqual(finished(events).outcome, { type: 'cancelled' });
+    assert.deepEqual(h.store.read(h.conversation()).calls, [], 'no card was made');
+  } finally {
+    await h.close();
+  }
+});
+
+test('no gathering when the turn is nearly out of time', async () => {
+  const h = await harness({ limits: { write_seconds: 1, turn_seconds: 4 } });
+  try {
+    withFiles(h, { '/home/a.txt': 'x' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'y')] });
+    const [card] = interrupts(await h.say('edit'));
+    assert.equal(card!.metadata.facts, undefined);
+    assert.deepEqual(factCalls(h.calls()), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('tools.writes listing read_file means no fact reads', async () => {
+  const h = await harness({ tools: { writes: ['read_file'] } });
+  try {
+    withFiles(h, { '/home/a.txt': 'x' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'y')] });
+    const [card] = interrupts(await h.say('edit'));
+    assert.equal(card!.metadata.facts, undefined);
+    assert.deepEqual(factCalls(h.calls()), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('an extra server\'s write_file gets no facts', async () => {
+  const h = await harness({}, undefined, { servers: { xdmod: { display: 'XDMoD', writeFile: true } } });
+  try {
+    withFiles(h, { '/home/a.txt': 'x' });
+    h.model.push({ toolCalls: [{ name: 'xdmod__write_file', arguments: JSON.stringify({ path: '/home/a.txt', content: 'y' }) }] });
+    const [card] = interrupts(await h.say('edit'));
+    assert.equal(card!.metadata.tool, 'xdmod__write_file');
+    assert.equal(card!.metadata.facts, undefined);
+    assert.deepEqual(factCalls(h.calls()), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('a read that failed after file_info keeps the sizes with mismatch, and gets no second try for a later write', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': { content: 'a\n', readError: true } });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'b\n'), writeFile('/home/a.txt', 'c\n')] });
+    const cards = interrupts(await h.say('edit twice'));
+    assert.equal(cards.length, 2);
+    const [first, second] = cards.map((c) => c.metadata.facts.file);
+    assert.deepEqual([first.kind, first.before.size, first.after.size, first.mismatch, first.diff], ['overwrite', 2, 2, true, undefined]);
+    assert.deepEqual(second, { kind: 'overwrite', after: { size: 2 }, laterChange: true });
+    assert.deepEqual(factCalls(h.calls()).map((l) => l.split(' ')[1]), ['file_info', 'read_file']);
+  } finally {
+    await h.close();
+  }
+});
+
+test('after a fact call fails, no more facts are gathered in that reply', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': { content: 'a\n', readCrash: true }, '/home/b.txt': 'b\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'x\n'), writeFile('/home/b.txt', 'y\n')] });
+    const cards = interrupts(await h.say('edit both'));
+    assert.equal(cards[0]!.metadata.facts.file.mismatch, true);
+    assert.equal(cards[1]!.metadata.facts, undefined);
+    assert.ok(!h.calls().some((l) => l.includes('/home/b.txt')), 'the second path was not asked about');
+  } finally {
+    await h.close();
+  }
+});
+
+test('two writes to one path: the second has laterChange and no diff', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'a\nb\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'a\nB\n'), writeFile('/home/a.txt', 'a\nC\n')] });
+    const cards = interrupts(await h.say('edit twice'));
+    assert.equal(cards.length, 2);
+    assert.ok(cards[0]!.metadata.facts.file.diff);
+    assert.equal(cards[0]!.metadata.facts.file.laterChange, undefined);
+    assert.equal(cards[1]!.metadata.facts.file.laterChange, true);
+    assert.equal(cards[1]!.metadata.facts.file.diff, undefined);
+    assert.deepEqual(cards[1]!.metadata.facts.file, { kind: 'overwrite', after: { size: 4 }, laterChange: true });
+    assert.equal(h.calls().filter((l) => l.startsWith('received file_info')).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+test('a card raised again keeps its facts and time', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'a\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'b\n')] });
+    const [card] = interrupts(await h.say('edit'));
+    const [reloaded] = h.runner.waiting(h.store.read(h.conversation()));
+    assert.deepEqual(reloaded!.metadata!.facts, card!.metadata.facts);
+    assert.equal(h.store.read(h.conversation()).calls[0]!.facts?.gatheredAt, card!.metadata.facts.gatheredAt);
+  } finally {
+    await h.close();
+  }
+});
+
+test('an approved write\'s stored record has no diff lines afterwards', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'a\nb\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'a\nB\n')] });
+    const [card] = interrupts(await h.say('edit'));
+    assert.equal(h.store.read(h.conversation()).calls[0]!.facts?.file?.diff?.lines.length ? true : false, true);
+    h.model.push({ text: 'Done.' });
+    await h.answer([{ interruptId: card!.id, approve: true }]);
+    const record = h.store.read(h.conversation()).calls[0]!;
+    assert.equal(record.state, 'done');
+    assert.deepEqual([record.facts?.file?.diff?.lines, record.facts?.file?.diff?.added, record.facts?.file?.diff?.removed], [[], 1, 1]);
+    assert.ok(!JSON.stringify(record).includes('"text":"B"'));
+  } finally {
+    await h.close();
+  }
+});
+
+const withJobs = (h: { toolEnv: NodeJS.ProcessEnv }, jobs: Record<string, unknown>) => {
+  h.toolEnv.FAKE_TOOLS_FACTS = '1';
+  h.toolEnv.FAKE_TOOLS_JOBS = JSON.stringify(jobs);
+};
+const jobCalls = (calls: string[]) => calls.filter((line) => line.startsWith('received get_job'));
+
+test('a cancel_job card carries job facts', async () => {
+  const h = await harness();
+  try {
+    withJobs(h, { '7': { state: 'queued', native_state: 'PENDING', cpus: 4, array: true } });
+    h.model.push({ toolCalls: [cancel('7', { cluster_id: 'hpc' })] });
+    const [card] = interrupts(await h.say('cancel 7'));
+    const facts = card!.metadata.facts;
+    assert.deepEqual(facts.job, { jobId: '7', state: 'queued', nativeState: 'PENDING', cpus: 4, array: true });
+    assert.ok(!Number.isNaN(Date.parse(facts.gatheredAt)));
+    assert.deepEqual(jobCalls(h.calls()), ['received get_job {"job_id":"7","cluster_id":"hpc","brief":true}']);
+    assert.equal(h.store.read(h.conversation()).calls[0]!.facts?.job?.state, 'queued');
+  } finally {
+    await h.close();
+  }
+});
+
+test('no job facts when get_job is listed as a change, unknown, or gives nothing usable', async () => {
+  const listed = await harness({ tools: { writes: ['get_job'] } });
+  try {
+    withJobs(listed, { '7': { state: 'running' } });
+    listed.model.push({ toolCalls: [cancel('7')] });
+    const [card] = interrupts(await listed.say('cancel'));
+    assert.equal(card!.metadata.facts, undefined);
+    assert.deepEqual(jobCalls(listed.calls()), []);
+  } finally {
+    await listed.close();
+  }
+  const missing = await harness();
+  try {
+    withJobs(missing, {});
+    missing.model.push({ toolCalls: [cancel('9')] });
+    const [card] = interrupts(await missing.say('cancel'));
+    assert.equal(card!.metadata.facts, undefined);
+  } finally {
+    await missing.close();
+  }
+});
+
+test('no get_job call is made when its schema has no brief', async () => {
+  const h = await harness();
+  try {
+    withJobs(h, { '7': { state: 'running' } });
+    h.toolEnv.FAKE_TOOLS_JOB_NO_BRIEF = '1';
+    h.model.push({ toolCalls: [cancel('7')] });
+    const [card] = interrupts(await h.say('cancel'));
+    assert.equal(card!.metadata.facts, undefined);
+    assert.deepEqual(jobCalls(h.calls()), []);
+  } finally {
+    await h.close();
+  }
+});
+
+test('job facts and file facts are gathered in one reply', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'a\n' });
+    h.toolEnv.FAKE_TOOLS_JOBS = JSON.stringify({ '7': { state: 'running', elapsed_seconds: 60, nodes: 1 } });
+    h.model.push({ toolCalls: [cancel('7'), writeFile('/home/a.txt', 'b\n')] });
+    const cards = interrupts(await h.say('both'));
+    assert.equal(cards.find((c) => c.metadata.tool === 'cancel_job')!.metadata.facts.job.elapsedSeconds, 60);
+    assert.equal(cards.find((c) => c.metadata.tool === 'write_file')!.metadata.facts.file.kind, 'overwrite');
+  } finally {
+    await h.close();
+  }
+});
+
+test('job facts come without file_info when it is listed as a change', async () => {
+  const h = await harness({ tools: { writes: ['file_info'] } });
+  try {
+    withJobs(h, { '7': { state: 'running' } });
+    h.model.push({ toolCalls: [cancel('7')] });
+    const [card] = interrupts(await h.say('cancel'));
+    assert.equal(card!.metadata.facts.job.state, 'running');
+  } finally {
+    await h.close();
+  }
+});
+
+test('a second write to the same file names the first', async () => {
+  const h = await harness();
+  try {
+    withFiles(h, { '/home/a.txt': 'a\n' });
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'b\n')] });
+    const [first] = interrupts(await h.say('edit'));
+    assert.equal(first!.metadata.earlierWrites, undefined);
+    h.model.push({ text: 'Done.' });
+    await h.answer([{ interruptId: first!.id, approve: true }]);
+    h.model.push({ toolCalls: [writeFile('/home/a.txt', 'c\n')] });
+    const [second] = interrupts(await h.say('again'));
+    assert.deepEqual(second!.metadata.earlierWrites.map((w: { tool: string; mayHaveRun: boolean }) => [w.tool, w.mayHaveRun]), [['write_file', false]]);
+    assert.ok(!Number.isNaN(Date.parse(second!.metadata.earlierWrites[0].at)));
+  } finally {
+    await h.close();
+  }
+});
+
+test('~/a.txt and the home path count as one file in a reply', async () => {
+  const h = await harness();
+  try {
+    const home = homedir();
+    withFiles(h, { '~/a.txt': 'a\n' });
+    h.model.push({ toolCalls: [writeFile('~/a.txt', 'b\n'), writeFile(`${home}/a.txt`, 'c\n')] });
+    const cards = interrupts(await h.say('edit twice'));
+    assert.equal(cards[1]!.metadata.facts.file.laterChange, true);
+    assert.equal(h.calls().filter((l) => l.startsWith('received file_info')).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
+const countsLines = (lines: string[]): string[] => lines.join('').split('\n').filter((l) => l.startsWith('ood-agent: counts '));
+
+test('an approval answered at resume is counted once across a card-approve-resume turn', async () => {
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  const h = await harness();
+  try {
+    h.model.push({ toolCalls: [cancel('7')] });
+    const [card] = interrupts(await h.say('cancel job 7'));
+    h.model.push({ text: 'Job 7 is cancelled.' });
+    await h.answer([{ interruptId: card!.id, approve: true }]);
+    await h.runner.settled();
+  } finally {
+    process.stderr.write = write;
+  }
+  const counted = countsLines(lines).map((l) => JSON.parse(l.slice('ood-agent: counts '.length)) as { cards: Record<string, Record<string, number>> });
+  assert.equal(counted.length, 2);
+  assert.deepEqual(counted[0]!.cards, { shown: { cancel_job: 1 } });
+  assert.deepEqual(counted[1]!.cards, { approved: { cancel_job: 1 } });
+  await h.close();
+});
+
+test('a run that is stopped still logs its line', async () => {
+  const lines: string[] = [];
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = ((chunk: string | Uint8Array) => (lines.push(String(chunk)), true)) as typeof process.stderr.write;
+  const h = await harness();
+  try {
+    h.model.push({ toolCalls: [cancel('7')] });
+    const [card] = interrupts(await h.say('cancel job 7'));
+    h.model.push({ text: 'thinking', hang: true });
+    const stop = new AbortController();
+    const pending = h.run({ resume: [{ interruptId: card!.id, status: 'resolved', payload: { approve: false } }] }, stop.signal);
+    while (h.model.received.length < 2) await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 50));
+    stop.abort();
+    assert.deepEqual(finished(await pending).outcome, { type: 'cancelled' });
+    await h.runner.settled();
+  } finally {
+    process.stderr.write = write;
+  }
+  const counted = countsLines(lines);
+  assert.equal(counted.length, 2);
+  assert.match(counted[1]!, /"declined":\{"cancel_job":1\}/);
+  await h.close();
 });

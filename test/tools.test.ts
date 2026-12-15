@@ -47,6 +47,11 @@ test('a tool named for a change is a change even when it says it is read-only', 
   }
 });
 
+test('tools.reads lifts the verb test but never a missing read-only hint', () => {
+  assert.equal(isWrite({ name: 'globus_transfer_list', annotations: { readOnlyHint: true, openWorldHint: false } }, [], {}, ['globus_transfer_list']), false);
+  assert.equal(isWrite({ name: 'globus_transfer_list', annotations: {} }, [], {}, ['globus_transfer_list']), true);
+});
+
 test('the read tools of ood-api and xdmod-mcp stay reads', () => {
   const read = { readOnlyHint: true, openWorldHint: false };
   const ood = ['list_clusters', 'get_cluster', 'list_accounts', 'get_cluster_info', 'list_queues', 'check_my_jobs',

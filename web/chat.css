@@ -1370,6 +1370,46 @@ ood-agent-composer {
   margin-top: 0.125rem;
 }
 
+.approval-diff {
+  margin: var(--s-2) 0;
+  font-size: var(--t-sm);
+}
+
+.approval-diff summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+
+.approval-diff p {
+  margin: var(--s-1) 0 0;
+}
+
+/* The + and - are text, so a line is told apart without its colour. */
+.approval-diff pre {
+  margin: var(--s-1) 0 0;
+  padding: var(--s-2);
+  max-height: 20rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--t-xs);
+}
+
+.approval-diff .add {
+  color: var(--ok-fg);
+}
+
+.approval-diff .del {
+  color: var(--danger-fg);
+}
+
+.approval-diff .gap {
+  color: var(--muted);
+  font-style: italic;
+}
+
 .approval-context {
   font-size: var(--t-sm);
 }

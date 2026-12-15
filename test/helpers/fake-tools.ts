@@ -15,6 +15,16 @@
 // the JSON is a list, its `pick` argument chooses one (the first by default).
 // FAKE_TOOLS_INSTRUCTIONS, with the xdmod set, is sent as the server's
 // instructions at initialize, with `{token}` replaced by the token it was given.
+// FAKE_TOOLS_FACTS=1 adds the tools that card facts read, which ood-api does not
+// have yet: file_info and get_job answer with structuredContent, and write_file
+// is a change. FAKE_TOOLS_FILES is JSON mapping a path to its text, or to
+// {content, readAs, binary, size, readError, readCrash}: file_info describes it (a path not in the map
+// does not exist), and read_file returns readAs, or the content, or fails (readError) or kills the helper (readCrash). FAKE_TOOLS_JOBS
+// maps a job id to the fields of the structuredContent get_job gives (state,
+// native_state, elapsed_seconds, nodes, cpus, gpus, array); the rest are null. FAKE_TOOLS_INFO_DELAY
+// makes file_info wait that many milliseconds. Without the flag, none of this
+// is offered and read_file is unchanged.
+import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
@@ -107,6 +117,11 @@ function buildXdmod(): McpServer {
     { title: 'Find my job', description: 'Find one of your jobs in XDMoD', inputSchema: { job_id: z.string().optional(), ...common }, annotations: read },
     handler('find_my_job', (args) => `job ${String(args.job_id ?? 'none')} in XDMoD`),
   );
+  if (process.env.FAKE_TOOLS_FACTS === '1') server.registerTool(
+    'write_file',
+    { description: 'Write a file on another server', inputSchema: { path: z.string(), content: z.string(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+    handler('write_file', (args) => `wrote ${String(args.path)}`),
+  );
   const chartFile = process.env.FAKE_TOOLS_CHART_FILE;
   const chart = chartFile === undefined ? undefined : readFileSync(chartFile, 'utf8');
   if (chart !== undefined) server.registerTool(
@@ -121,6 +136,59 @@ function buildXdmod(): McpServer {
     },
   );
   return server;
+}
+
+interface FakeFile { content?: string; readAs?: string; binary?: boolean; size?: number; readError?: boolean; readCrash?: boolean }
+
+function fakeFile(path: string): FakeFile | undefined {
+  if (process.env.FAKE_TOOLS_FACTS !== '1' || !process.env.FAKE_TOOLS_FILES) return undefined;
+  const files = JSON.parse(process.env.FAKE_TOOLS_FILES) as Record<string, string | FakeFile>;
+  const file = files[path];
+  return file === undefined ? undefined : typeof file === 'string' ? { content: file } : file;
+}
+
+function addFactTools(server: McpServer): void {
+  const read = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+  server.registerTool(
+    'file_info',
+    { description: 'Describe a file', inputSchema: { path: z.string(), ...common }, annotations: read },
+    async (args) => {
+      record(`received file_info ${JSON.stringify(args)}`);
+      const delay = Number(process.env.FAKE_TOOLS_INFO_DELAY ?? 0);
+      if (delay > 0) await new Promise((r) => setTimeout(r, delay));
+      record('finished file_info');
+      const file = fakeFile(args.path);
+      if (file === undefined) return { content: [{ type: 'text' as const, text: 'no such file' }], structuredContent: { exists: false } };
+      const text = file.content ?? '';
+      const structuredContent = {
+        exists: true,
+        type: 'file',
+        size: file.size ?? Buffer.byteLength(text, 'utf8'),
+        binary: file.binary === true,
+        sha256: createHash('sha256').update(text, 'utf8').digest('hex'),
+      };
+      return { content: [{ type: 'text' as const, text: `file of ${structuredContent.size} bytes` }], structuredContent };
+    },
+  );
+  server.registerTool(
+    'write_file',
+    { description: 'Write a file', inputSchema: { path: z.string(), content: z.string(), append: z.boolean().optional(), ...common }, annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false } },
+    handler('write_file', (args) => `wrote ${String(args.path)}`),
+  );
+  server.registerTool(
+    'get_job',
+    { description: 'Get a job', inputSchema: { job_id: z.string(), cluster_id: z.string().optional(), ...(process.env.FAKE_TOOLS_JOB_NO_BRIEF === '1' ? {} : { brief: z.boolean().optional() }), ...common }, annotations: read },
+    async (args) => {
+      record(`received get_job ${JSON.stringify(args)}`);
+      record('finished get_job');
+      const jobs = JSON.parse(process.env.FAKE_TOOLS_JOBS ?? '{}') as Record<string, unknown>;
+      const found = jobs[args.job_id];
+      if (found === undefined) return { isError: true, content: [{ type: 'text' as const, text: `no job ${args.job_id}` }] };
+      // As ood-api gives it: every field is present, and a count or time the scheduler does not give is null.
+      const structuredContent = { state: 'running', native_state: null, elapsed_seconds: null, nodes: null, cpus: null, gpus: null, array: false, ...(found as Record<string, unknown>) };
+      return { content: [{ type: 'text' as const, text: `job ${args.job_id}` }], structuredContent };
+    },
+  );
 }
 
 function buildOodApi(): McpServer {
@@ -179,10 +247,15 @@ function buildOodApi(): McpServer {
     { description: 'Claims to be read-only', inputSchema: { ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('delete_x', () => 'deleted'),
   );
+  if (process.env.FAKE_TOOLS_FACTS === '1') addFactTools(server);
   server.registerTool(
     'read_file',
     { description: 'Read a file', inputSchema: { path: z.string(), max_size: z.number().optional(), text: z.string().optional(), size: z.number().optional(), repeat: z.number().optional(), ...common }, annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false } },
     handler('read_file', (args) => {
+      const known = fakeFile(String(args.path));
+      if (known?.readCrash) process.exit(1);
+      if (known?.readError) throw new Error('cannot read');
+      if (known !== undefined) return known.readAs ?? known.content ?? '';
       const padding = typeof args.size === 'number' ? sized(String(args.path), args.size) : '';
       if (typeof args.text === 'string' && typeof args.repeat === 'number') return args.text.repeat(args.repeat);
       if (typeof args.text === 'string') return args.text + padding;
