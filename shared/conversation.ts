@@ -2,6 +2,12 @@
 // a model's ids are used only to pair calls inside one model response.
 import type { ChartPayload } from '@connectci/xdmod-charts';
 
+/** One line of a text diff: unchanged (' '), added ('+'), removed ('-'), or a gap marker ('@') whose text is the count of lines skipped. */
+export interface DiffLine {
+  kind: ' ' | '+' | '-' | '@';
+  text: string;
+}
+
 export interface ToolCall {
   id: string;
   name: string;
@@ -75,6 +81,9 @@ export type ReadCheck = ({ instructions: boolean; quote?: string } | { failed: s
 
 /** How a read past the turn's limit on checks is marked, so it is told apart from a check that failed. */
 export const CHECK_SKIPPED_PREFIX = 'not checked: only the first';
+
+/** How a read is marked when its turn ended before its check finished. */
+export const CHECK_CUT_OFF = 'not checked: the turn ended before the check finished';
 
 export interface ToolMessage {
   id: string;
@@ -165,6 +174,60 @@ export type SubmitCheck =
   | { status: 'unknown'; checkedAt: string; cutOff?: true }
   | { status: 'submitted'; checkedAt: string; message: string };
 
+/** A file's size, and its SHA-256 where it is known. */
+export interface FileSide {
+  size: number;
+  sha256?: string;
+}
+
+/** What gathering found about the file a write_file card would change. */
+export interface FileFacts {
+  kind: 'create' | 'overwrite' | 'append';
+  before?: FileSide;
+  /** For a write that replaces or creates the file, its sha256 is that of the content as UTF-8. */
+  after: FileSide;
+  /** Why there is no diff. */
+  binary?: true;
+  /** The file holds key material, so no diff is kept, only sizes and digests. */
+  secret?: true;
+  tooLarge?: true;
+  mismatch?: true;
+  /** Another card in the same reply writes the same path first, so this one shows sizes only. */
+  laterChange?: true;
+  diff?: {
+    lines: DiffLine[];
+    more: number;
+    added: number;
+    removed: number;
+    tooDifferent?: true;
+    endingsOnly?: true;
+    noFinalNewline?: { before: boolean; after: boolean };
+  };
+}
+
+/** What the scheduler said of a job when its card was made. */
+export interface JobFacts {
+  jobId: string;
+  name?: string;
+  state: string;
+  nativeState?: string;
+  elapsedSeconds?: number;
+  nodes?: number;
+  cpus?: number;
+  gpus?: number;
+  array?: boolean;
+}
+
+/** Facts gathered without the model when a card was made, with the time they were. */
+export interface CardFacts {
+  gatheredAt: string;
+  file?: FileFacts;
+  job?: JobFacts;
+}
+
+/** An earlier change to the same path in this conversation, shown on a card. */
+export interface EarlierWrite { at: string; tool: string; mayHaveRun: boolean }
+
 /** A write the model asked for, from its card to its outcome. */
 export interface CallRecord {
   /** The server's tool-call id; also the claim file's name. */
@@ -194,6 +257,8 @@ export interface CallRecord {
   reported: boolean;
   /** For a job submission, what Slurm said of it when it was proposed. */
   check?: SubmitCheck;
+  /** What was gathered about the change's target when it was proposed. */
+  facts?: CardFacts;
 }
 
 export interface Conversation {

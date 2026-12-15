@@ -147,6 +147,38 @@ test('a run streams AG-UI events; its card shows on the conversation and is answ
   await h.close();
 });
 
+test('reading a conversation ends an expired card and drops its diff lines, unless a run is active', async () => {
+  let clock = Date.now();
+  const h = await harness({}, () => clock);
+  const { url, origin, server } = await serve(h);
+  try {
+    h.toolEnv.FAKE_TOOLS_FACTS = '1';
+    h.toolEnv.FAKE_TOOLS_FILES = JSON.stringify({ '/home/a.txt': 'a\nb\n' });
+    const thread = h.conversation();
+    h.model.push({ toolCalls: [{ name: 'write_file', arguments: JSON.stringify({ path: '/home/a.txt', content: 'a\nB\n' }) }] });
+    await runStream(url, origin, thread, message('edit it'));
+    assert.ok((h.store.read(thread).calls[0]!.facts?.file?.diff?.lines.length ?? 0) > 0, 'the card holds diff lines');
+    clock += 31 * 60_000;
+
+    // A run holds the conversation, so a read leaves the card as it is.
+    const release = await h.store.runLock(thread);
+    assert.ok(release);
+    await fetch(`${url}/api/threads/${thread}`);
+    assert.equal(h.store.read(thread).calls[0]!.state, 'pending');
+    release();
+
+    const view = (await (await fetch(`${url}/api/threads/${thread}`)).json()) as { approvals: unknown[] };
+    assert.deepEqual(view.approvals, []);
+    const record = h.store.read(thread).calls[0]!;
+    assert.equal(record.state, 'expired');
+    assert.deepEqual([record.facts?.file?.diff?.lines, record.facts?.file?.diff?.added], [[], 1]);
+    assert.ok(!JSON.stringify(record).includes('"text":"B"'));
+  } finally {
+    server.close();
+    await h.close();
+  }
+});
+
 test('while a run is active a second run and a delete get 409, and cancel stops it', async () => {
   const h = await harness();
   const { url, origin, server } = await serve(h);
@@ -1073,4 +1105,18 @@ test('the page is told only of the models the user may use, and of those that an
   assert.deepEqual(general.thread.models, { s: 'Secure model', gone: 'gone' }, 'the conversation names its answerer, and the id for an entry the catalog lost');
   const restricted = await run(['hipaa-x']);
   assert.deepEqual(restricted.config.models, { s: 'Secure model' });
+});
+
+test('a thread is still read when settling its expired cards fails', async () => {
+  const h = await harness();
+  const { url, server } = await serve(h);
+  const thread = h.conversation();
+  h.runner.settleExpired = async () => {
+    throw new Error('the lock could not be taken');
+  };
+  const response = await fetch(`${url}/api/threads/${thread}`);
+  assert.equal(response.status, 200);
+  assert.equal(((await response.json()) as { id: string }).id, thread);
+  server.close();
+  await h.close();
 });

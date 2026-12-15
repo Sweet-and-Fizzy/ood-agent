@@ -3,6 +3,7 @@
 // result, and for a change, what became of it.
 import { WAITING } from './history.js';
 import type { AnswerModel, CallRecord, Conversation } from '../../shared/conversation.js';
+import { shownContent } from '../../shared/secrets.js';
 import { plainName } from '../tools/names.js';
 
 /** A code fence longer than any run of backticks in the text, so the text cannot close it. */
@@ -24,11 +25,21 @@ const OUTCOMES: Record<CallRecord['state'], string> = {
   stopped: 'stopped',
 };
 
-function pretty(args: string): string {
+/** A call's arguments for the export. A write_file's content is masked, or named as key material, as the card shows it. */
+function pretty(tool: string, args: string): string {
   try {
-    return JSON.stringify(JSON.parse(args), null, 2);
+    const parsed = JSON.parse(args) as unknown;
+    if (tool === 'write_file' && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const given = parsed as Record<string, unknown>;
+      if (typeof given.content === 'string') {
+        const shown = shownContent(given.path, given.content);
+        return JSON.stringify({ ...given, content: 'text' in shown ? shown.text : `Key material, ${shown.keyBytes} B` }, null, 2);
+      }
+    }
+    return JSON.stringify(parsed, null, 2);
   } catch {
-    return args;
+    // A write's arguments that are not JSON may hold anything, so they are not shown.
+    return tool === 'write_file' ? '(arguments not shown)' : args;
   }
 }
 
@@ -88,7 +99,7 @@ export function exportMarkdown(conversation: Conversation, assistantName: string
       const record = records.get(call.id);
       out.push('', `### Tool: ${plainName(call.name)} (\`${call.name}\`)`);
       if (record) out.push('', `Change, ${OUTCOMES[record.state]}.`);
-      out.push('', 'Arguments:', '', fenced(pretty(call.arguments), 'json'));
+      out.push('', 'Arguments:', '', fenced(pretty(call.name, call.arguments), 'json'));
       // A change's own message says it is waiting until it runs; the outcome is what to show for one that never returned text.
       const stored = results.get(call.id);
       const result = stored !== undefined && !(record && stored === WAITING) ? stored : (record?.outcome ?? stored);

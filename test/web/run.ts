@@ -888,6 +888,248 @@ async function fullPage(browser: Browser, h: Harness, url: string): Promise<void
     await page.locator('.new').click();
   });
 
+  await section('card facts', async () => {
+    await page.locator('.new').click();
+    h.toolEnv.FAKE_TOOLS_FACTS = '1';
+    h.toolEnv.FAKE_TOOLS_FILES = JSON.stringify({ '/home/a.txt': 'a\nb\nc\n', '/home/big.txt': 'x'.repeat(4000), '/home/bin.dat': { content: 'bin', binary: true }, '/home/app.env': 'HOST=a\nAPI_TOKEN=old-secret-value\n', '/home/.ssh/id_ed25519': 'old key text\n' });
+    h.toolEnv.FAKE_TOOLS_JOBS = JSON.stringify({
+      '501': { name: 'train', state: 'running', native_state: 'RUNNING', elapsed_seconds: 352800, gpus: 8, array: true },
+      '502': { name: 'setup', state: 'queued', native_state: 'CONFIGURING' },
+      '503': { name: 'waiter', state: 'queued', native_state: 'PENDING' },
+      '504': { name: 'parked', state: 'queued_held', native_state: 'PENDING' },
+      '505': { name: 'paused', state: 'suspended', native_state: 'SUSPENDED', elapsed_seconds: 600 },
+    });
+    const write = (path: string, content: string) => ({ name: 'write_file', arguments: JSON.stringify({ path, content }) });
+    const cancel = (id: string) => ({ name: 'cancel_job', arguments: JSON.stringify({ job_id: id }) });
+    const cardFor = async (call: { name: string; arguments: string }, text: string) => {
+      h.model.push({ toolCalls: [call] });
+      await ask(page, text);
+      const card = page.locator('.approval').last();
+      await card.waitFor();
+      await idle(page);
+      return card;
+    };
+    const dismiss = async (card: ReturnType<typeof page.locator>) => {
+      h.model.push({ text: 'Left it.' });
+      await card.locator('[data-answer="reject"]').click();
+      await page.locator('.msg-assistant', { hasText: 'Left it.' }).last().waitFor();
+      await idle(page);
+    };
+    const said = async (loc: ReturnType<typeof page.locator>) => ((await loc.textContent()) ?? '').trim().replace(/\s+/g, ' ');
+
+    let card = await cardFor(write('/home/a.txt', 'a\nB\nc\n'), 'overwrite a');
+    check('facts: an overwrite shows one added and one removed line', (await card.locator('.approval-diff pre .add').count()) === 1 && (await card.locator('.approval-diff pre .del').count()) === 1);
+    check('facts: diff prefixes stay as text', (await said(card.locator('.approval-diff pre .add'))).startsWith('Added: +') && (await said(card.locator('.approval-diff pre .del'))).startsWith('Removed: -'));
+    check('facts: the diff says what changed in words', /Changes: 1 added, 1 removed/.test(await said(card.locator('.approval-diff summary'))));
+    const fileLine = await said(card.locator('[data-fact="file"]'));
+    check('facts: the size line has "As of"', fileLine.startsWith('Replaces the file: 6 B to 6 B. As of '), fileLine);
+    check('facts: facts come before the argument list', await card.evaluate((c) => Boolean(c.querySelector('[data-fact="file"]')!.compareDocumentPosition(c.querySelector('.fields')!) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    await axe(page, 'card with file facts, light');
+    check('facts: a removed line says "Removed" in words, an added one "Added"', /Removed:/.test((await card.locator('.approval-diff pre .del').textContent()) ?? '') && /Added:/.test((await card.locator('.approval-diff pre .add').textContent()) ?? ''));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(250);
+    await axe(page, 'card with file facts, OS dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, theme: { background: '#102030', text: '#f0f0f0', accent: '#ffcc00' } };
+    });
+    await page.waitForTimeout(250);
+    await axe(page, 'card with file facts, dark');
+    await page.evaluate(() => {
+      const chat = document.querySelector('ood-agent-chat') as unknown as { config: Record<string, unknown> };
+      chat.config = { ...chat.config, theme: undefined };
+    });
+    await page.waitForTimeout(250);
+    await dismiss(card);
+
+    card = await cardFor(write('/home/big.txt', 'x'), 'shrink it');
+    check('facts: a shrinking overwrite says so', (await card.locator('[data-warning="shrinks"]').count()) === 1 && /less than half the size/.test(await said(card.locator('[data-warning="shrinks"]'))));
+    await dismiss(card);
+
+    card = await cardFor(write('/home/new.txt', 'hello'), 'create it');
+    check('facts: a create says Creates a new file', (await said(card.locator('[data-fact="file"]'))).startsWith('Creates a new file, 5 B. As of '));
+    await dismiss(card);
+
+    card = await cardFor(write('/home/a.txt', 'a\nx‮y\nc\n'), 'odd line');
+    const added = card.locator('.approval-diff pre .add');
+    check('facts: a diff line with a right-to-left override is shown revealed', (await added.locator('.ctl').textContent()) === 'U+202E');
+    await dismiss(card);
+
+    card = await cardFor(write('/home/app.env', 'HOST=a\nAPI_TOKEN=new-secret-value\n'), 'overwrite env');
+    const masked = await said(card.locator('.approval-diff pre'));
+    check('facts: a secret value shows as bullets, with its key', masked.includes('API_TOKEN=\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022') && !masked.includes('secret-value'), masked);
+    check('facts: the masked line is in both the removed and the added text', (await card.locator('.approval-diff pre .del').filter({ hasText: '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' }).count()) === 1 && (await card.locator('.approval-diff pre .add').filter({ hasText: '\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022' }).count()) === 1);
+    check('facts: the diff and the facts line hold no secret value', !(await card.locator('.approval-diff').textContent())?.includes('secret-value') && !(await card.locator('[data-fact="file"]').textContent())?.includes('secret-value'));
+    await axe(page, 'card with a masked line');
+    await dismiss(card);
+
+    card = await cardFor(write('/home/.ssh/id_ed25519', 'new key text\n'), 'overwrite key');
+    const keyLine = await said(card.locator('[data-fact="file"]'));
+    check('facts: a key file says its changes are not shown', keyLine.includes('This file holds key material, so its changes are not shown.'), keyLine);
+    check('facts: a key file shows the digests and no diff', /SHA-256 [0-9a-f]{12} to [0-9a-f]{12}\./.test(keyLine) && (await card.locator('.approval-diff').count()) === 0, keyLine);
+    await axe(page, 'card with key material');
+    await dismiss(card);
+
+    card = await cardFor(write('/home/args.env', 'HOST=a\nAPI_KEY=arg-secret-value\n'), 'env arguments');
+    const argField = await said(card.locator('.fields'));
+    check('args: a write_file content field shows bullets for an API_KEY line, key kept', argField.includes('API_KEY=\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022') && argField.includes('HOST=a') && !argField.includes('arg-secret-value'), argField);
+    const toolText = async () => ((await page.locator('.tool[data-call]').allTextContents()).join(' '));
+    check('args: the tool row never holds the secret value, collapsed', !(await toolText()).includes('arg-secret-value') && (await toolText()).includes('API_KEY=\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'), (await toolText()).slice(0, 200));
+    await page.locator('.tool[data-call]').last().locator('summary').click();
+    check('args: the expanded tool row never holds the secret value', !(await toolText()).includes('arg-secret-value'));
+    await page.locator('.tool[data-call]').last().locator('.open-pane').click();
+    await page.locator('.pane-body').waitFor();
+    check('args: the pane never holds the secret value, and masks the line', !((await page.locator('.pane-body').textContent()) ?? '').includes('arg-secret-value') && ((await page.locator('.pane-body').textContent()) ?? '').includes('API_KEY=\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022'));
+    check('args: nowhere in the page holds the secret value', !(await page.content()).includes('arg-secret-value'));
+    await page.locator('.tool[data-call]').last().locator('.open-pane').click();
+    await axe(page, 'card with masked content argument');
+    h.model.push({ text: 'Written.' });
+    await card.locator('[data-answer="approve"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Written.' }).last().waitFor();
+    await idle(page);
+    check('args: approving still sends the unmasked content', readFileSync(h.log, 'utf8').split('\n').some((l) => l.startsWith('received write_file ') && l.includes('API_KEY=arg-secret-value')));
+    check('args: after approval the tool row and pane still hold no secret value', !(await page.content()).includes('arg-secret-value'));
+
+    card = await cardFor(write('/home/server.pem', 'key-text-that-must-not-show\n'), 'key arguments');
+    const keyArgs = await said(card.locator('.fields'));
+    check('args: a key-material write shows "Key material" in place of the content', /Key material, \d+ B/.test(keyArgs) && !keyArgs.includes('key-text-that-must-not-show'), keyArgs);
+    check('args: a key-material write holds the key text nowhere in the page', !(await page.content()).includes('key-text-that-must-not-show'));
+    await axe(page, 'card with key material argument');
+    await dismiss(card);
+
+    card = await cardFor(write('/home/bin.dat', 'new'), 'binary');
+    check('facts: a binary file shows its hashes, not a diff', /Binary file; SHA-256 [0-9a-f]{12} to [0-9a-f]{12}\./.test(await said(card.locator('[data-fact="file"]'))) && (await card.locator('.approval-diff').count()) === 0);
+    await dismiss(card);
+
+    card = await cardFor(cancel('501'), 'cancel 501');
+    const running = await said(card.locator('[data-warning="running"]'));
+    check('facts: a running cancel says how long and on what', /^train has been running 4 d 2 h on 8 GPUs, as of .+\. Its work so far is lost unless it saves checkpoints\./.test(running) && /array job; this cancels every task/.test(running + ' ' + await said(card)), running);
+    await axe(page, 'card with job facts, running');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(250);
+    await axe(page, 'card with job facts, running, OS dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(250);
+    await dismiss(card);
+
+    card = await cardFor(cancel('502'), 'cancel 502');
+    const configuring = await said(card);
+    check('facts: a CONFIGURING job is not said to be waiting in the queue', !/waiting in the queue/.test(configuring) && /setup was queued at /.test(configuring), configuring);
+    await dismiss(card);
+
+    card = await cardFor(cancel('503'), 'cancel 503');
+    check('facts: a PENDING job is said to be waiting in the queue', (await said(card.locator('[data-fact="pending"]'))).startsWith('waiter was waiting in the queue at '));
+    await axe(page, 'card with job facts, pending');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(250);
+    await axe(page, 'card with job facts, pending, OS dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(250);
+    await dismiss(card);
+
+    card = await cardFor(cancel('504'), 'cancel 504');
+    const held = await said(card);
+    check('facts: a held job is said to be held, and not to be waiting in the queue', /parked was held at /.test(held) && !/waiting in the queue|queued_held/.test(held), held);
+    await dismiss(card);
+
+    card = await cardFor(cancel('505'), 'cancel 505');
+    check('facts: a suspended job gets the work-is-lost warning', /Its work so far is lost/.test(await said(card.locator('[data-warning="running"]'))));
+    await dismiss(card);
+
+    // An earlier change to the same file, made and confirmed in this conversation.
+    card = await cardFor(write('/home/earlier.txt', 'one'), 'first write');
+    h.model.push({ text: 'Done.' });
+    await card.locator('[data-answer="approve"]').click();
+    await page.locator('.msg-assistant', { hasText: 'Done.' }).last().waitFor();
+    await idle(page);
+    card = await cardFor(write('/home/earlier.txt', 'two'), 'second write');
+    const earlier = await said(card.locator('[data-warning="written-earlier"]'));
+    check('facts: a file changed earlier in the conversation says so, with the time', /^The assistant changed this file earlier in this conversation \(.+\)\.$/.test(earlier), earlier);
+    await dismiss(card);
+
+    // Variants the gatherer produces for other files, put on the page as a card would carry them.
+    const inject = async (facts: Record<string, unknown>, earlierWrites?: unknown) => {
+      await page.evaluate(([f, e]) => {
+        const chat = document.querySelector('ood-agent-chat') as unknown as { approvals: unknown[] };
+        chat.approvals = [{ id: 'injected', reason: 'tool', toolCallId: 'injected-call', metadata: { tool: 'write_file', title: 'Write a file', arguments: { path: '/home/x.txt' }, destructive: true, facts: { gatheredAt: new Date().toISOString(), file: f }, earlierWrites: e } }];
+      }, [facts, earlierWrites] as const);
+      const injected = page.locator('.approval[data-interrupt="injected"]');
+      await injected.waitFor();
+      return injected;
+    };
+    const after = { size: 10, sha256: 'b'.repeat(64) };
+    const before = { size: 12, sha256: 'a'.repeat(64) };
+    const base = { kind: 'overwrite', before, after };
+    const gone = async () => {
+      await page.evaluate(() => {
+        (document.querySelector('ood-agent-chat') as unknown as { approvals: unknown[] }).approvals = [];
+      });
+    };
+
+    card = await inject({ ...base, diff: { lines: [{ kind: ' ', text: 'keep' }, { kind: '-', text: 'old' }, { kind: '+', text: 'new' }, { kind: '@', text: '31' }], more: 7, added: 8, removed: 1, noFinalNewline: { before: true, after: false } } }, [{ at: new Date().toISOString(), tool: 'write_file', mayHaveRun: true }, { at: new Date().toISOString(), tool: 'write_file', mayHaveRun: false }, { at: new Date().toISOString(), tool: 'write_file', mayHaveRun: false }]);
+    const pre = await said(card.locator('.approval-diff pre'));
+    check('facts: a gap line is said in words', pre.includes('… 31 unchanged lines …'), pre);
+    check('facts: the "more" line is said in words', pre.includes('and 7 more lines'), pre);
+    check('facts: no end-of-file note when lines are left out', !pre.includes('No newline at end of file'), pre);
+    const maybe = await said(card.locator('[data-warning="written-earlier"]'));
+    check('facts: a change that may have gone through says may have, and counts the others', /^The assistant may have changed this file earlier in this conversation \(.+\), and 2 more times\.$/.test(maybe), maybe);
+    await axe(page, 'card with a gap and more lines');
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.waitForTimeout(250);
+    await axe(page, 'card with a gap and more lines, OS dark');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.waitForTimeout(250);
+    await gone();
+
+    card = await inject({ ...base, diff: { lines: [{ kind: ' ', text: 'keep' }, { kind: '+', text: 'new' }, { kind: '@', text: '1' }], more: 0, added: 1, removed: 0 } });
+    const oneGap = await said(card.locator('.approval-diff pre'));
+    check('facts: one unchanged line is said in the singular', oneGap.includes('\u2026 1 unchanged line \u2026') && !oneGap.includes('1 unchanged lines'), oneGap);
+    await gone();
+    card = await inject({ ...base, diff: { lines: [{ kind: '-', text: 'b' }, { kind: '+', text: 'b' }], more: 0, added: 1, removed: 1, noFinalNewline: { before: true, after: false } } });
+    const ends = await said(card.locator('.approval-diff pre'));
+    check('facts: the end-of-file note shows when the last line is the end of the file', ends.includes('No newline at end of file') && ends.indexOf('-b') < ends.indexOf('No newline'), ends);
+    await gone();
+
+    card = await inject({ ...base, diff: { lines: [], more: 0, added: 0, removed: 0, endingsOnly: true } });
+    check('facts: only line endings change', (await said(card.locator('.approval-diff'))).includes('Only the line endings change.') && (await card.locator('.approval-diff pre').count()) === 0);
+    await gone();
+    card = await inject({ ...base, diff: { lines: [], more: 0, added: 40, removed: 38, tooDifferent: true } });
+    check('facts: too different to show', (await said(card.locator('.approval-diff'))).includes('Too different to show line by line.'));
+    await gone();
+    card = await inject({ ...base, tooLarge: true });
+    check('facts: too large', (await said(card.locator('[data-fact="file"]'))).includes('Too large to show the changes.') && (await card.locator('.approval-diff').count()) === 0);
+    await gone();
+    card = await inject({ ...base, mismatch: true });
+    check('facts: unreliable read', (await said(card.locator('[data-fact="file"]'))).includes('The file could not be read reliably, so the changes are not shown.'));
+    await gone();
+    card = await inject({ ...base, laterChange: true });
+    check('facts: a later change', (await said(card.locator('[data-fact="file"]'))).includes('Another change to this file comes first, so the changes are not shown.'));
+    await gone();
+    card = await inject({ kind: 'overwrite', after: { size: 10 }, laterChange: true });
+    const later = await said(card.locator('[data-fact="file"]'));
+    check('facts: a later change shows only its own size, and never says it creates a file', later.startsWith('Replaces the file with 10 B.') && !/Creates a new file|Replaces the file: /.test(later) && later.includes('Replaces the file with') && (await card.locator('[data-warning="shrinks"]').count()) === 0, later);
+    await gone();
+    card = await inject({ kind: 'overwrite', before: { size: 12 }, after, binary: true });
+    check('facts: a binary file with no old digest names the new one', /Binary file; the new content's SHA-256 is b{12}\./.test(await said(card.locator('[data-fact="file"]'))));
+    await gone();
+    card = await inject({ kind: 'create', after, secret: true });
+    check('facts: a new key file names the new digest', /This file holds key material, so its changes are not shown\. The new content's SHA-256 is b{12}\./.test(await said(card.locator('[data-fact="file"]'))));
+    await gone();
+    card = await inject({ ...base, diff: { lines: [{ kind: '+', text: 'new' }], more: 1, added: 2, removed: 0 } });
+    check('facts: one more line is said in the singular', (await said(card.locator('.approval-diff pre'))).includes('and 1 more line') && !(await said(card.locator('.approval-diff pre'))).includes('1 more lines'));
+    await gone();
+
+    delete h.toolEnv.FAKE_TOOLS_FACTS;
+    delete h.toolEnv.FAKE_TOOLS_FILES;
+    delete h.toolEnv.FAKE_TOOLS_JOBS;
+    card = await cardFor(cancel('21'), 'cancel 21 plain');
+    check('facts: a card without facts renders as before', (await card.locator('[data-fact],.approval-diff,[data-warning="running"],[data-warning="shrinks"],[data-warning="written-earlier"]').count()) === 0);
+    await dismiss(card);
+    await page.locator('.new').click();
+  });
+
   await section('stale card', async () => {
     h.model.push({ toolCalls: [{ name: 'cancel_job', arguments: '{"job_id":"21"}' }] });
     await ask(page, 'cancel 21');
