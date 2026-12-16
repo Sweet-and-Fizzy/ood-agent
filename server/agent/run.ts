@@ -2669,9 +2669,9 @@ export class Runner {
               this.finish(c, r, 'unknown', 'This change may have gone through: the tool helper failed while it ran.');
             }
           } else if (outcome.result.isError) {
-            this.finish(c, r, 'failed', "The change failed. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
+            this.finish(c, r, 'failed', "The approved call failed. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
           } else {
-            this.finish(c, r, 'done', "The change was made. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
+            this.finish(c, r, 'done', "The approved call ran. The tool's reply is in its result.", true, cut(outcome.result.text, bytes));
           }
         });
         return;

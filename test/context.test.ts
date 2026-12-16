@@ -308,7 +308,7 @@ test('earlier-turn reads are marked as possibly out of date, errors and a change
   assert.ok(tool.get('/err.txt')!.startsWith(`${OUT_OF_DATE}\nError: this is a file`), 'a file that starts with "Error:" is a read');
   assert.equal(tool.get('/fail'), `${OUT_OF_DATE}\nError: read_file failed`, 'a tool\'s error result is a read');
   assert.equal(tool.get('job 7'), `${OUT_OF_DATE}\ncancelled 7`, 'the text the change returned is treated as a read');
-  const note = sent.find((m) => m.role === 'user' && String(m.content).includes('The change was made'));
+  const note = sent.find((m) => m.role === 'user' && String(m.content).includes('The approved call ran'));
   assert.ok(note && !String(note.content).includes(OUT_OF_DATE), 'the host\'s note is not marked');
   await h.close();
 });
@@ -444,7 +444,7 @@ test('after an approval in a long conversation, the threshold still applies and 
   assert.equal(tool.get('/r/2'), placeholder('path=/r/2 size=6000', '6 KB'));
   assert.equal(tool.get('/r/3'), sized('/r/3', 6000), 'this turn\'s read is whole and unmarked');
   assert.ok(sent.some((m) => m.role === 'tool' && String(m.content).includes('cancelled 7')), 'the returned text is there');
-  assert.ok(sent.some((m) => m.role === 'user' && String(m.content).includes('The change was made')), 'the outcome is there');
+  assert.ok(sent.some((m) => m.role === 'user' && String(m.content).includes('The approved call ran')), 'the outcome is there');
   await h.close();
 });
 
