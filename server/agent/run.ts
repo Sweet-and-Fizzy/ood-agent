@@ -648,9 +648,8 @@ export class RunTools {
       const server = this.servers[index]!;
       if (result.status === 'rejected') {
         // Not connected yet, or a token the server refused, is the user's to fix, on the page, not a fault to log.
-        if (result.reason instanceof NotConnected) {
-          if (result.reason.suggest) this.waitingForConnect.add(server);
-        } else if (this.refusal(server, result.reason) === undefined) process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
+        if (result.reason instanceof NotConnected) this.waitingForConnect.add(server);
+        else if (this.refusal(server, result.reason) === undefined) process.stderr.write(`ood-agent: tool server ${server === '' ? 'ood-api' : server} could not start (${(result.reason as Error).message})\n`);
         this.discard(server);
         return;
       }

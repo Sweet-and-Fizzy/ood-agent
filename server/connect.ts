@@ -259,8 +259,8 @@ export function startServerFor(
       const credential = connections.credential(name);
       const token = credential?.tokens[chosen(oauth, credential)];
       const held = credential && usable(oauth, credential) ? token : undefined;
-      // A user whose token the server refused had connected, so Connect is suggested again whatever required says.
-      if (!held || (held.expiresAt !== undefined && held.expiresAt <= Date.now())) throw new NotConnected(server.display, server.connect.required || token?.rejectedAt !== undefined);
+      // Such a server answers nothing without the user's token, so having no usable one always needs Connect, whatever required says.
+      if (!held || (held.expiresAt !== undefined && held.expiresAt <= Date.now())) throw new NotConnected(server.display);
       return ToolChild.connect(server.url, timeoutMs, held.secret, server.display);
     }
     let token = server.connect ? connections.get(name) : undefined;
@@ -283,7 +283,7 @@ export function startServerFor(
         if (inFile === undefined) token = undefined;
       }
     }
-    if (server.connect?.required && token === undefined) throw new NotConnected(server.display, true);
+    if (server.connect?.required && token === undefined) throw new NotConnected(server.display);
     const childEnv = serverEnv(server, agentEnv, env);
     let pass: TokenPass | undefined;
     if (passAs && 'env' in passAs) pass = { env: passAs.env };
@@ -298,11 +298,11 @@ export function startServerFor(
 
 /**
  * A server that needs the user's credential, asked to start before they
- * connected. `suggest`: the model should suggest Connect, as for a server
- * whose connect is required.
+ * connected or once their token stopped working: the model tells the user to
+ * connect it.
  */
 export class NotConnected extends Error {
-  constructor(display: string, readonly suggest: boolean) {
+  constructor(display: string) {
     super(`${display} needs the user's account, which is not connected`);
   }
 }

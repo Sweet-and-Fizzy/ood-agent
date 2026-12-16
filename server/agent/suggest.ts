@@ -20,7 +20,7 @@ export function suggestTool(servers: Suggestable[]): { name: string; description
   return {
     name: SUGGEST_CONNECT,
     description:
-      'Shows the user a button under your answer to connect their account for one of these servers, which they have not connected. ' +
+      'Shows the user a button under your answer to connect their account for one of these servers, whose account is not connected or whose connection no longer works. ' +
       "Call it only when the user's request needs that server. Explain in one sentence why it is needed.\n" +
       lines.join('\n'),
     parameters: {

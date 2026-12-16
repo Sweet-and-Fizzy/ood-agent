@@ -16,7 +16,7 @@ const withServers = interpret({
 if (!withServers.ok) throw new Error(withServers.reason);
 const context = { user: 'jesse', home: '/home/jesse', now, timeZone: 'America/New_York' };
 const sentence = 'Tools whose names start with xdmod__ answer from XDMoD.';
-const notConnected = /The user has not connected their XDMoD account, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to connect XDMoD in Settings on the assistant's full page\./;
+const notConnected = /The user's XDMoD account is not connected, or its connection no longer works, so XDMoD can answer only what needs no account\. For questions about their own XDMoD data, tell them to connect XDMoD in Settings on the assistant's full page\./;
 
 test('the prompt names the user and their home directory', () => {
   const prompt = systemPrompt(loaded.settings, plain, { user: 'jesse', home: '/home/jesse', now });
@@ -72,11 +72,11 @@ test('the not-connected sentence appears only when the connect server is availab
   const off = systemPrompt(withServers.settings, { available: true, servers: [{ ...servers[0]!, connected: false }] }, context);
   assert.match(off, notConnected);
   const on = systemPrompt(withServers.settings, { available: true, servers: [{ ...servers[0]!, connected: true }] }, context);
-  assert.doesNotMatch(on, /has not connected/);
+  assert.doesNotMatch(on, /connection no longer works/);
   assert.ok(on.includes(sentence));
   const none = systemPrompt(withServers.settings, { available: true, servers }, context);
-  assert.doesNotMatch(none, /has not connected/);
-  assert.doesNotMatch(systemPrompt(loaded.settings, plain, context), /has not connected/);
+  assert.doesNotMatch(none, /connection no longer works/);
+  assert.doesNotMatch(systemPrompt(loaded.settings, plain, context), /connection no longer works/);
 });
 
 test('the chart line is present only when a server offered in the run has charts', () => {

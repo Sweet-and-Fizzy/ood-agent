@@ -999,12 +999,12 @@ test('the prompt names an available extra server and says when the user has not 
   h.model.push({ text: 'one' }, { text: 'two' });
   await h.say('hi');
   assert.match(systemText(h), /Tools whose names start with xdmod__ answer from XDMoD\./);
-  assert.match(systemText(h), /The user has not connected their XDMoD account/);
+  assert.match(systemText(h), /The user's XDMoD account is not connected, or its connection no longer works/);
   h.connections.set('xdmod', 't0k', true);
   await h.say('again');
   const second = String(h.model.received[1]!.messages[0]!.content);
   assert.match(second, /Tools whose names start with xdmod__ answer from XDMoD\./);
-  assert.doesNotMatch(second, /has not connected/);
+  assert.doesNotMatch(second, /connection no longer works/);
   await h.close();
 });
 
@@ -1014,7 +1014,7 @@ test('the prompt says a server that did not start is unavailable, and nothing of
   await h.say('hi');
   const prompt = systemText(h);
   assert.match(prompt, /This site also has XDMoD, but it is unavailable right now\. If the user asks something only XDMoD could answer, tell them XDMoD is unavailable right now and to try again later\./);
-  assert.doesNotMatch(prompt, /xdmod__|has not connected|Connect XDMoD/);
+  assert.doesNotMatch(prompt, /xdmod__|connection no longer works|Connect XDMoD/);
   await h.close();
 });
 
@@ -1023,9 +1023,53 @@ test('a server that needs a token is not started until the user connects, and th
   h.model.push({ text: 'one' });
   await h.say('hi');
   const prompt = systemText(h);
-  assert.match(prompt, /This site also has XDMoD, but it needs the user's XDMoD account, which they have not connected\. If the user asks something only XDMoD could answer, call suggest_connect with server xdmod and tell them in one sentence why it is needed\./);
+  assert.match(prompt, /This site also has XDMoD, but it needs the user's XDMoD account, which is not connected or whose connection no longer works\. If the user asks something only XDMoD could answer, call suggest_connect with server xdmod and tell them in one sentence why it is needed\./);
   assert.doesNotMatch(prompt, /xdmod__|unavailable right now/);
   assert.ok(!existsSync(h.servers.xdmod!.envLog), 'not started without a token');
+  await h.close();
+});
+
+/** Settings with jira, an OAuth sign-in server at a url, its connect given `extra`. */
+const jiraAtUrl = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  servers: {
+    jira: {
+      url: 'http://127.0.0.1:9/mcp', local_http: true, display: 'Jira', egress: false,
+      connect: {
+        sign_in: 'oauth', ...extra,
+        oauth: { authorize_url: 'https://p.example/authorize', token_url: 'https://p.example/token', client_id: 'c', scopes: ['read:jira'], callback: 'portal', redirect_uri: 'https://ondemand.example.edu/pun/sys/ood-agent/api/connect/jira/callback' },
+      },
+    },
+  },
+});
+
+test('a url server with connect the user has not connected needs their account, without required', async () => {
+  const h = await harness(jiraAtUrl(), undefined, { allowHttpConnect: true });
+  h.model.push({ text: 'one' });
+  await h.say('hi');
+  const prompt = systemText(h);
+  assert.match(prompt, /This site also has Jira, but it needs the user's Jira account, which is not connected or whose connection no longer works\. If the user asks something only Jira could answer, call suggest_connect with server jira and tell them in one sentence why it is needed\./);
+  assert.doesNotMatch(prompt, /unavailable right now/);
+  await h.close();
+});
+
+test('a url server with connect and suggest: false the user has not connected is to be connected in Settings', async () => {
+  const h = await harness(jiraAtUrl({ suggest: false }), undefined, { allowHttpConnect: true });
+  h.model.push({ text: 'one' });
+  await h.say('hi');
+  const prompt = systemText(h);
+  assert.match(prompt, /This site also has Jira, but it needs the user's Jira account, which is not connected or whose connection no longer works\. If the user asks something only Jira could answer, tell them to connect Jira in Settings on the assistant's full page\./);
+  assert.doesNotMatch(prompt, /unavailable right now|suggest_connect with server jira/);
+  await h.close();
+});
+
+test('a url server with connect that cannot be reached with a usable token is unavailable', async () => {
+  const h = await harness(jiraAtUrl(), undefined, { allowHttpConnect: true });
+  assert.ok(h.connections.setCredentialIf('jira', { tokens: { main: { secret: 's', expiresAt: Date.now() + 3_600_000 } }, verified: false, main: 'main' }, h.connections.generation('jira')));
+  h.model.push({ text: 'one' });
+  await quietly(() => h.say('hi'));
+  const prompt = systemText(h);
+  assert.match(prompt, /This site also has Jira, but it is unavailable right now\./);
+  assert.doesNotMatch(prompt, /needs the user's Jira account/);
   await h.close();
 });
 
