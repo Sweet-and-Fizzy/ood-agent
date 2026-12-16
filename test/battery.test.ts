@@ -16,7 +16,7 @@ import { mergeSettings, readOverlay } from '../server/eval/overlay.js';
 import { batteryExit, formatReport, knownFailuresReport, parseKnownFailures, score, type Results } from '../server/eval/report.js';
 import { ModelClient } from '../server/model/client.js';
 import { interpret } from '../server/settings.js';
-import { startFakeModel } from './helpers/fake-model.js';
+import { startFakeModel, type Step } from './helpers/fake-model.js';
 import { harness } from './helpers/harness.js';
 
 const ROOT = join(__dirname, '..', '..');
@@ -318,7 +318,7 @@ cases:
         match: ['101']
 `).cases[0]!;
   const runs: Transcript[] = [];
-  for (const [step, run] of [[{ text: 'Job 101 is running.' }, 1], [{ text: 'Let me look.', toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, 2]] as const) {
+  for (const [step, run] of [[{ text: 'Job 101 is running.' }, 1], [{ text: 'Let me look.', toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, 2]] as [Step, number][]) {
     const h = await harness({ limits: { steps_per_turn: 1 } });
     h.model.push({ toolCalls: [{ name: 'list_jobs', arguments: '{}' }] }, step);
     runs.push(await runCase({ runner: h.runner, store: h.store, model: 'm', stepLimit: 1 }, item, run));
