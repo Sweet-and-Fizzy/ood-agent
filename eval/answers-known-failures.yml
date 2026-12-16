@@ -1,0 +1,13 @@
+# Answers-battery cases that fail for a known reason, so the weekly battery
+# (--known-failures) doesn't fail on them. Each entry names the case, why it
+# fails, and the fact ids whose absence it excuses. A forbidden claim or call,
+# or a miss of a fact not listed, still fails the battery, and so does an
+# errored run unless the entry sets errors: true with its own errors_reason.
+# The report says which listed cases passed every run, so they can come off.
+#
+# - case: example-case-id
+#   reason: what goes wrong, and the issue tracking it
+#   facts: [fact-id]
+#   errors: true                # optional
+#   errors_reason: why its errored runs are expected
+[]

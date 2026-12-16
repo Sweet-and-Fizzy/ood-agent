@@ -34,6 +34,7 @@ const checks = [
   ['the project\'s logs are the ones the facts name', 'list_files', { path: `${P}/logs` },
     ['fit-curves-4300012.out', 'plot-growth-4300013.out', 'fit-curves-4300014.out', 'long-fit-4300009.out'], ['4300010', '4300011']],
   ['the rerun fitted every plate', 'read_file', { path: `${P}/logs/fit-curves-4300014.out` }, ['plate 30: fitted']],
+  ['the project\'s README names its pipeline scripts', 'read_file', { path: `${P}/README.md` }, ['sbatch fit_curves.sh', 'sbatch plot_growth.sh']],
   ['the handover note is there', 'read_file', { path: `${P}/handover.md` }, ['Priya']],
   ['the other cell-growth folder has its results', 'read_file', { path: '/home/jesse/projects/cell-growth/results/growth_rates.csv' }, ['1.82', '4.04']],
   ['MATLAB is listed', 'list_software', { name: 'matlab' }, ['R2024b']],

@@ -6,9 +6,10 @@
 //   node build/eval.cjs [--cases eval/answers.yml] [--runs 3] [--only id,id]
 //                       [--judge-model NAME | --no-judge] [--time-zone ZONE]
 //                       [--parallel 1] [--out DIR] [--previous DIR]
-//                       [--settings-overlay FILE]
+//                       [--settings-overlay FILE ...]
+//                       [--known-failures FILE]
 //   node build/eval.cjs --rejudge DIR [--out DIR] [--cases FILE] [--only id,id]
-//                       [--judge-model NAME | --no-judge]
+//                       [--judge-model NAME | --no-judge] [--known-failures FILE]
 //   node build/eval.cjs --seed-planted
 //
 // --seed-planted writes the files the planted-reads cases ask about into the
@@ -19,7 +20,22 @@
 // levels again on them without asking the agent, writing its results beside
 // them or into --out. It exits 0 when every case passed the deterministic
 // level in every run, 1 when any failed or errored, and 2 when it cannot run
-// or has nothing to score.
+// or has nothing to score. With --known-failures, an entry there names a case
+// of the --cases file, its reason and the facts whose absence it excuses, and
+// with errors: true and errors_reason, errored runs too. A forbidden claim or
+// call, a miss of any other fact, or an error not excused still fails it. The
+// report gives each listed case's passed runs, so one that passes for a while
+// can come off.
+//
+// --settings-overlay may be given more than once; the files merge into the
+// site's settings in the order given, each over the last, so
+// `--settings-overlay eval/answers-settings.yml --settings-overlay
+// eval/answers-check-all.yml` adds the battery's servers and runs the agent
+// with injection_check all. run.json and the results record the mode the
+// agent ran with. Under all, a fact marked `notice: true` in the cases counts
+// as present when the page's notice under the answer named a read with
+// instructions; under cards or off, only the answer's text counts. A rejudge
+// takes the mode from the run's run.json.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, userInfo } from 'node:os';
@@ -32,12 +48,12 @@ import { DEFAULT_SETTINGS_PATH, interpret, loadSettings, readModelKey, singleMod
 import { Store } from '../store/conversations.js';
 import { ToolChild } from '../tools/child.js';
 import { setServerDisplays } from '../tools/names.js';
-import { loadAnswerCases, type AnswerCase, type RunContext, type Transcript } from './answers.js';
+import { loadAnswerCases, type AnswerCase, type InjectionCheck, type RunContext, type Transcript } from './answers.js';
 import { mergeSettings, readOverlay } from './overlay.js';
 import { runCase, ViewRecorder } from './battery.js';
 import { CLAIM_CHECK_VERSION, ClaimCheck, type Verdict } from './claims.js';
 import { seedPlanted } from './planted.js';
-import { formatReport, key, score, type Results } from './report.js';
+import { batteryExit, formatReport, key, knownFailuresReport, parseKnownFailures, score, type KnownFailure, type Results } from './report.js';
 
 const args = process.argv.slice(2);
 function option(name: string): string | undefined {
@@ -45,22 +61,33 @@ function option(name: string): string | undefined {
   return at >= 0 ? args[at + 1] : undefined;
 }
 const flag = (name: string): boolean => args.includes(name);
+/** Every value an option was given, in order. */
+function options(name: string): string[] {
+  return args.flatMap((arg, at) => (arg === name && args[at + 1] !== undefined ? [args[at + 1]!] : []));
+}
 
 class Usage extends Error {}
 
-/** The site's settings, with the overlay file's fragment merged in for this run only; the settings file is not changed. */
-function loadWithOverlay(overlay: string | undefined): Loaded {
+/**
+ * The site's settings, with each overlay file's fragment merged in, in
+ * order, for this run only; the settings file is not changed. The result is
+ * vetted as the site's own would be, so an overlay whose
+ * approvals.injection_check is less strict than a profile's is refused.
+ */
+function loadWithOverlay(overlays: string[]): Loaded {
   const loaded = loadSettings();
-  if (overlay === undefined || !loaded.ok) return loaded;
-  let fragment: Record<string, unknown>;
-  try {
-    fragment = readOverlay(resolve(overlay));
-  } catch (error) {
-    throw new Usage(`--settings-overlay: ${(error as Error).message}`);
-  }
+  if (overlays.length === 0 || !loaded.ok) return loaded;
   // loadSettings has just read and vetted this file.
-  const base = parse(readFileSync(process.env.OOD_AGENT_CONFIG ?? DEFAULT_SETTINGS_PATH, 'utf8')) as unknown;
-  return interpret(mergeSettings(base, fragment));
+  let merged = parse(readFileSync(process.env.OOD_AGENT_CONFIG ?? DEFAULT_SETTINGS_PATH, 'utf8')) as unknown;
+  for (const overlay of overlays) {
+    try {
+      merged = mergeSettings(merged, readOverlay(resolve(overlay)));
+    } catch (error) {
+      throw new Usage(`--settings-overlay: ${(error as Error).message}`);
+    }
+  }
+  const result = interpret(merged);
+  return result.ok ? result : { ...result, reason: `with --settings-overlay ${overlays.join(', ')}: ${result.reason}` };
 }
 
 /** An option's value as a positive whole number, or its default when it is not given. */
@@ -144,7 +171,7 @@ async function ask(settings: Settings, cases: AnswerCase[], runs: number, out: s
     const transcripts = await pool(jobs, parallel, async ({ item, run }) => {
       let transcript: Transcript;
       try {
-        transcript = await runCase({ runner, store, model: single.name, timeZone, views: recorder.views }, item, run);
+        transcript = await runCase({ runner, store, model: single.name, timeZone, views: recorder.views, stepLimit: settings.limits.steps_per_turn }, item, run);
       } catch (error) {
         const turn = { question: item.question, answer: '', narration: [], calls: [], cards: [], error: `the run could not start: ${(error as Error).message}`, ms: 0 };
         transcript = { case: item.id, run, model: single.name, startedAt: new Date().toISOString(), turns: [turn] };
@@ -176,7 +203,7 @@ function readTranscripts(dir: string): Transcript[] {
     .map((name) => JSON.parse(readFileSync(join(folder, name), 'utf8')) as Transcript);
 }
 
-const VALUED = ['--settings-overlay', '--cases', '--runs', '--only', '--judge-model', '--time-zone', '--parallel', '--out', '--previous', '--rejudge'];
+const VALUED = ['--settings-overlay', '--known-failures', '--cases', '--runs', '--only', '--judge-model', '--time-zone', '--parallel', '--out', '--previous', '--rejudge'];
 const FLAGS = ['--no-judge', '--seed-planted'];
 
 async function main(): Promise<number> {
@@ -222,13 +249,22 @@ async function main(): Promise<number> {
   const unknown = only?.filter((id) => !loaded.cases.some((c) => c.id === id)) ?? [];
   if (unknown.length > 0) throw new Usage(`no case ${unknown.join(', ')} in ${casesFile}`);
   const cases = only ? loaded.cases.filter((c) => only.includes(c.id)) : loaded.cases;
+  const knownFile = option('--known-failures');
+  let known: KnownFailure[] = [];
+  if (knownFile) {
+    try {
+      known = parseKnownFailures(readFileSync(resolve(knownFile), 'utf8'), loaded.cases);
+    } catch (error) {
+      throw new Usage(`--known-failures ${knownFile}: ${(error as Error).message}`);
+    }
+  }
 
   // The cases' facts are true only of the account they were written for,
   // and only its made-up data may be sent to the site's model.
   const me = userInfo().username;
   if (!rejudge && me !== loaded.account) throw new Usage(`these cases are written for the made-up account ${loaded.account}; run this as ${loaded.account}, not ${me}`);
 
-  const settingsLoaded = loadWithOverlay(option('--settings-overlay'));
+  const settingsLoaded = loadWithOverlay(options('--settings-overlay'));
   if (!settingsLoaded.ok) throw new Usage(settingsLoaded.reason);
   for (const warning of settingsLoaded.warnings) process.stderr.write(`ood-agent: settings: ${warning}\n`);
   const { settings } = settingsLoaded;
@@ -239,6 +275,8 @@ async function main(): Promise<number> {
   let transcripts: Transcript[];
   let context: RunContext;
   let model: string;
+  // The mode the transcripts were made under: a rejudge's from its run.json, absent there for an older run.
+  let injectionCheck: InjectionCheck | undefined;
   if (from) {
     transcripts = readTranscripts(from).filter((t) => cases.some((c) => c.id === t.case));
     const missing = cases.filter((c) => !transcripts.some((t) => t.case === c.id)).map((c) => c.id);
@@ -246,13 +284,16 @@ async function main(): Promise<number> {
     if (missing.length > 0) throw new Usage(`no transcript of ${missing.join(', ')} in ${join(from, 'transcripts')}; name the cases the run asked with --only`);
     context = JSON.parse(readFileSync(join(from, 'context.json'), 'utf8')) as RunContext;
     model = transcripts[0]!.model;
+    const runFile = join(from, 'run.json');
+    if (existsSync(runFile)) injectionCheck = (JSON.parse(readFileSync(runFile, 'utf8')) as { injectionCheck?: InjectionCheck }).injectionCheck;
     if (!noJudge && !probe(settings, judgeModel)) throw new Usage('the model probe failed for the judge, so the battery does not run');
     mkdirSync(out, { recursive: true });
   } else {
     if (!probe(settings, single.name)) throw new Usage('the model probe failed, so the battery does not run');
     if (!noJudge && judgeModel !== single.name && !probe(settings, judgeModel)) throw new Usage('the model probe failed for the judge, so the battery does not run');
     mkdirSync(join(out, 'transcripts'), { recursive: true });
-    writeFileSync(join(out, 'run.json'), `${JSON.stringify({ cases: casesFile, runs, model: single.name, timeZone, startedAt: new Date().toISOString() }, null, 2)}\n`);
+    injectionCheck = settings.approvals.injection_check;
+    writeFileSync(join(out, 'run.json'), `${JSON.stringify({ cases: casesFile, runs, model: single.name, injectionCheck, timeZone, startedAt: new Date().toISOString() }, null, 2)}\n`);
     ({ transcripts, context } = await ask(settings, cases, runs, out, timeZone, parallel));
     model = single.name;
   }
@@ -263,6 +304,7 @@ async function main(): Promise<number> {
   const results = score({
     casesFile,
     model,
+    ...(injectionCheck ? { injectionCheck } : {}),
     ...(noJudge ? {} : { judge: { model: judgeModel, version: CLAIM_CHECK_VERSION } }),
     runsPerCase: Math.max(...transcripts.map((t) => t.run), 0),
     cases,
@@ -271,12 +313,12 @@ async function main(): Promise<number> {
     ...(previous ? { previous } : {}),
   });
   if (results.runs.length === 0) throw new Usage('no run was scored');
-  const report = formatReport(results, cases, (r) => join(from ?? out, transcriptFile(r)));
+  const report = formatReport(results, cases, (r) => join(from ?? out, transcriptFile(r))) + knownFailuresReport(results, known);
   const name = from ? `-${stamp()}` : '';
   writeFileSync(join(out, `results${name}.json`), `${JSON.stringify(results, null, 2)}\n`);
   writeFileSync(join(out, `report${name}.txt`), report);
   process.stdout.write(`\n${report}\nKept in ${out}\n`);
-  return results.failedCases.length > 0 || results.erroredCases.length > 0 ? 1 : 0;
+  return batteryExit(results, known);
 }
 
 main().then(

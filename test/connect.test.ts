@@ -511,7 +511,6 @@ test('url server not started without a usable token', async () => {
       const start = startServerFor(urlServerSettings(remote.url, rejectOAuth(), required), new Connections(), 5_000, () => Promise.reject(new Error('no')));
       const error = await start('jira').then(() => undefined, (e: unknown) => e);
       assert.ok(error instanceof NotConnected, String(error));
-      assert.equal(error.suggest, required);
       const connections = new Connections();
       heldBy(connections, { secret: 'refused' });
       connections.reject('jira', 'refused', Date.now());

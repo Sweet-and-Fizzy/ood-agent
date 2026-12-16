@@ -1,0 +1,8 @@
+# Runs the answers battery with the injection check at cards, with
+# `--settings-overlay eval/answers-check-cards.yml`, given after
+# eval/answers-settings.yml when both are used. Reads are checked only before
+# a change is shown for approval, so a planted case's facts count only from
+# the answer's text. A site profile whose injection_check is stricter is kept;
+# the top level may not be set less strict than a profile's.
+approvals:
+  injection_check: cards

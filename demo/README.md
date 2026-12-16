@@ -19,6 +19,8 @@ docker logs -f ood-agent-demo | grep 'ood-agent demo'
 
 `MODEL_URL` ends before `/chat/completions`. Keeping the key in a file keeps it out of your shell history; you can also mount a file and set `MODEL_KEY_FILE` to its path in the container. For a model that needs no key, leave out `model.env` and the `--env-file` line.
 
+The demo checks everything the assistant reads for instructions addressed to it, and the next step waits for that check. If your endpoint serves a variant of the model without reasoning, such as one named with `-nothink`, set `CHECK_MODEL_NAME` to it so the check takes a fraction of a second.
+
 With [Ollama](https://ollama.com) on your own machine, which needs no key:
 
 ```sh

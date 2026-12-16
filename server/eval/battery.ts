@@ -25,6 +25,8 @@ export interface BatteryOptions {
   now?: () => number;
   /** Each tool result as the model was last sent it, by call id, from the runner's ViewRecorder. */
   views?: ReadonlyMap<string, string>;
+  /** The settings' `limits.steps_per_turn`; a turn that used that many steps is marked `stepLimit`. */
+  stepLimit?: number;
 }
 
 /**
@@ -128,6 +130,8 @@ async function ask(options: BatteryOptions, thread: string, question: string): P
     cards,
     ...(error ? { error } : {}),
     ...(readWarning ? { readWarning } : {}),
+    ...(options.stepLimit !== undefined && conversation.turn.steps >= options.stepLimit ? { stepLimit: true as const } : {}),
+    ...(conversation.turn.checkWaitMs !== undefined ? { checkWaitMs: conversation.turn.checkWaitMs } : {}),
     ms: now() - started,
   };
 }

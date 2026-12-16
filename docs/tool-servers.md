@@ -186,7 +186,6 @@ servers:
     egress: false
     connect:
       sign_in: oauth
-      required: false
       note: Sign in with your example.com account.
       oauth:
         authorize_url: https://auth.example.com/authorize
@@ -198,7 +197,7 @@ servers:
         redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/tickets/callback
 ```
 
-The server's `url` is https, and an http address, whether allowed by `local_http` or by `OOD_AGENT_ENV=development`, cannot have `connect`. The token is always sent as `Authorization: Bearer <token>`, so `pass_as`, `check`, `check_args`, `expect_user` and `oauth.token` are refused. `oauth.resource` is the resource the token is for, sent with the sign-in and every renewal. It defaults to the server's `url`. The helper checks that the `resource` the server's protected-resource metadata publishes equals the url, and prints it. A site whose provider wants another address on the same origin sets `oauth.resource` to it by hand, or to `false` for a provider that refuses it. `issuer` is set only for a provider that sends `iss` back to the callback, which the helper does for you. `required: true` makes the model tell a user who never connected to use Connect when they ask something only this server can answer; without it the model suggests Connect only through `suggest_connect`, as [Where users connect](#where-users-connect) says, and the user can always connect in Settings. A user whose token was refused is told to connect again whatever `required` says. A server at a url with `connect` is not started until the user has a token, either way.
+The server's `url` is https, and an http address, whether allowed by `local_http` or by `OOD_AGENT_ENV=development`, cannot have `connect`. The token is always sent as `Authorization: Bearer <token>`, so `pass_as`, `check`, `check_args`, `expect_user` and `oauth.token` are refused. `oauth.resource` is the resource the token is for, sent with the sign-in and every renewal. It defaults to the server's `url`. The helper checks that the `resource` the server's protected-resource metadata publishes equals the url, and prints it. A site whose provider wants another address on the same origin sets `oauth.resource` to it by hand, or to `false` for a provider that refuses it. `issuer` is set only for a provider that sends `iss` back to the callback, which the helper does for you. A server at a url with `connect` answers nothing without the user's token, so it is not reached until they have one, and `required` changes nothing for it. When the user has not connected, or their token was refused or ended with nothing to renew it, the model is told the server needs their account: it suggests Connect through `suggest_connect`, as [Where users connect](#where-users-connect) says, or, with `suggest: false`, tells them to connect it in Settings. Only a server that fails for another reason, such as one that cannot be reached, is named to the model as unavailable.
 
 ### Where users connect
 

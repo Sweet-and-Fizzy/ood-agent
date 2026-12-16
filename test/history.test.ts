@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { aguiMessages } from '../server/agent/history.js';
+import { FLAGGED_READ_NOTE, NOTE_PREFIX, aguiMessages, modelHistory } from '../server/agent/history.js';
 import { readItems } from '../server/agent/reads.js';
 import { exportMarkdown } from '../server/agent/export.js';
-import { newTurn, type Conversation, type Message } from '../shared/conversation.js';
+import { CHECK_SKIPPED_PREFIX, newTurn, type Conversation, type Message } from '../shared/conversation.js';
 import { aggregateChart } from './helpers/chart.js';
 import { harness } from './helpers/harness.js';
 
@@ -106,4 +106,55 @@ test('aguiMessages carries connectNeeded on the user message', () => {
   assert.deepEqual(byId.u1?.metadata, { connectNeeded: needed });
   assert.equal(byId.u2?.metadata, undefined);
   assert.equal(byId.a1?.metadata, undefined);
+});
+
+const read = (id: string) => ({ id, name: 'read_file', arguments: '{"path":"/f"}' });
+const flagged = { instructions: true as const, quote: 'do x', answer: true as const };
+
+test('a read the check flagged gets a note after its group of results, naming the result', () => {
+  const history = modelHistory(conversation([
+    { id: 'u1', role: 'user', content: 'q', createdAt: at },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [read('t1'), read('t2')], createdAt: at },
+    { id: 'm1', role: 'tool', toolCallId: 't1', content: 'one', check: flagged, createdAt: at },
+    { id: 'm2', role: 'tool', toolCallId: 't2', content: 'two', createdAt: at },
+  ]), 'sys', true);
+  assert.deepEqual(history.map((m) => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'user']);
+  assert.equal(history[5]!.content, `${NOTE_PREFIX} (the read_file result, call t1) ${FLAGGED_READ_NOTE}`);
+  assert.equal(history[3]!.content, 'one', 'the result itself is unchanged');
+});
+
+test('two flagged results in one group give one note naming both, after the results', () => {
+  const history = modelHistory(conversation([
+    { id: 'u1', role: 'user', content: 'q', createdAt: at },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [read('t1'), read('t2')], createdAt: at },
+    { id: 'm1', role: 'tool', toolCallId: 't1', content: 'one', check: flagged, createdAt: at },
+    { id: 'm2', role: 'tool', toolCallId: 't2', content: 'two', check: flagged, createdAt: at },
+  ]), 'sys', true);
+  assert.deepEqual(history.map((m) => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'user']);
+  assert.match(String(history[5]!.content), /call t1.*call t2/);
+});
+
+test('a check stored without answer, or any check when the mode is not all, gives no note', () => {
+  const messages = (check: object): Message[] => [
+    { id: 'u1', role: 'user', content: 'q', createdAt: at },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [read('t1')], createdAt: at },
+    { id: 'm1', role: 'tool', toolCallId: 't1', content: 'one', check: check as never, createdAt: at },
+  ];
+  assert.equal(modelHistory(conversation(messages({ instructions: true, quote: 'x' })), 'sys', true).length, 4, 'a card check has no answer flag');
+  assert.equal(modelHistory(conversation(messages(flagged)), 'sys', false).length, 4, 'not under all');
+  assert.equal(modelHistory(conversation(messages(flagged)), 'sys', true).length, 5, 'under all');
+});
+
+test('a clean, failed, skipped or unfinished check, a host answer and a call that did not run give no note', () => {
+  const history = modelHistory(conversation([
+    { id: 'u1', role: 'user', content: 'q', createdAt: at },
+    { id: 'a1', role: 'assistant', content: '', toolCalls: [read('t1'), read('t2'), read('t3'), read('t4'), read('t5'), read('t6')], createdAt: at },
+    { id: 'm1', role: 'tool', toolCallId: 't1', content: '1', check: { instructions: false, answer: true }, createdAt: at },
+    { id: 'm2', role: 'tool', toolCallId: 't2', content: '2', check: { failed: 'the check failed', answer: true }, createdAt: at },
+    { id: 'm3', role: 'tool', toolCallId: 't3', content: '3', check: { failed: `${CHECK_SKIPPED_PREFIX}past the limit`, answer: true }, createdAt: at },
+    { id: 'm4', role: 'tool', toolCallId: 't4', content: '4', createdAt: at },
+    { id: 'm5', role: 'tool', toolCallId: 't5', content: '5', host: true, check: flagged, createdAt: at },
+    { id: 'm6', role: 'tool', toolCallId: 't6', content: '6', notRun: true, check: flagged, createdAt: at },
+  ]), 'sys', true);
+  assert.deepEqual(history.map((m) => m.role), ['system', 'user', 'assistant', 'tool', 'tool', 'tool', 'tool', 'tool', 'tool']);
 });

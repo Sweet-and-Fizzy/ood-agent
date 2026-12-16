@@ -335,6 +335,8 @@ export interface Turn {
   seen?: string[];
   /** The sign-in servers connected when the turn began, so one broken during it gets its Connect button. */
   connectedAtStart?: string[];
+  /** Milliseconds the turn's runs waited on read checks before model requests, with injection_check all. */
+  checkWaitMs?: number;
 }
 
 export function newTurn(): Turn {
