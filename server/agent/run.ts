@@ -45,7 +45,7 @@ import { READ_FILE_LIMIT, boundRead, isDestructive, isWrite, listedAsWrite } fro
 import { displayName, plainName, setToolTitle, toolTitle } from '../tools/names.js';
 import { ContextView, TOO_LONG, resultInfo, marked } from './context.js';
 import type { Emitter } from './emitter.js';
-import { WAITING, aguiMessages, modelHistory } from './history.js';
+import { NOTE_PREFIX, WAITING, aguiMessages, modelHistory } from './history.js';
 import { keyMaterialPath } from '../../shared/secrets.js';
 import { dropDiff, earlierWrites, fileFactsFrom, fileInfoFrom, jobFactsFrom, samePath, type FileInfo } from './facts.js';
 import { countsLine, runCounts } from './counters.js';
@@ -110,6 +110,59 @@ class Stopped extends Error {}
 export const OUT_OF_ROOM = 'I ran out of room for this answer before I could write it. Ask again, perhaps for less at once.';
 
 export const CUT_OFF = 'This answer was cut off because the assistant stopped before it finished. Ask again to continue.';
+
+export const STEP_LIMIT = 'I stopped here because this turn reached its step limit. Ask me to continue if you want me to carry on.';
+
+/** What the model is told in the one request it gets, with no tools, once a turn reaches its step limit. */
+export const STEP_LIMIT_NOTE = 'This turn reached its step limit, so no tools are offered now. Answer the user from what has already been read, and say briefly what you could not check.';
+
+/**
+ * A line of tool-call markup that an endpoint's parser left in the text
+ * instead of reading it as a call: one that starts, after at most three
+ * spaces, with <tool_call>, or with <function= or <parameter= and a name.
+ */
+const CALL_LINE = /^ {0,3}(?:<tool_call>|<(?:function|parameter)=[\w.-]+)/mu;
+/** Fenced code blocks and inline code spans, where markup is quoted rather than leaked. */
+const CODE = /^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[^\S\n]*$|(?![\s\S]))|`+[^`\n]*`+/gmu;
+
+/**
+ * Whether a whole reply is malformed: outside code, a line of its text is
+ * tool-call markup; or it has no tool call and its text is empty, as when
+ * the model wrote only reasoning, is only punctuation, or carries on a
+ * sentence from an ellipsis, as a reply begun mid-sentence does. A reply cut
+ * off at the length limit is not, since it is handled as cut short.
+ */
+export function malformedReply(reply: { text: string; toolCalls: unknown[]; cutOff: boolean }): boolean {
+  if (reply.cutOff) return false;
+  if (CALL_LINE.test(reply.text.replace(CODE, ' '))) return true;
+  if (reply.toolCalls.length > 0) return false;
+  const text = reply.text.trim();
+  return text === '' || /^(\.\.\.|…)\s*\p{Ll}/u.test(text) || /^[\p{P}\s]+$/u.test(text);
+}
+
+/**
+ * A reply that is a tool call written as text: after a call marker some
+ * templates use, or as a whole a JSON object naming a tool with its
+ * arguments, bare or in one json fence. The final request at the step limit
+ * offers no tools, so an endpoint may leave its own parser out and the call
+ * arrives as the answer. A sentence that merely holds such an object is not.
+ */
+export function leakedToolCall(text: string): boolean {
+  const t = text.trim();
+  if (t.startsWith('[TOOL_CALLS]') || t.startsWith('<|python_tag|>')) return true;
+  const fenced = /^```json[^\S\n]*\n([\s\S]*?)\n?```$/i.exec(t);
+  try {
+    const value: unknown = JSON.parse(fenced ? fenced[1]! : t);
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+    const call = value as Record<string, unknown>;
+    const isObject = (v: unknown): boolean => typeof v === 'object' && v !== null && !Array.isArray(v);
+    return typeof call.name === 'string' && (isObject(call.parameters) || isObject(call.arguments));
+  } catch {
+    return false;
+  }
+}
+
+export const MALFORMED = 'the model sent a malformed reply twice, with tool-call markup in its text, no text, or no whole sentence';
 
 /** The reason a turn is stopped with when the app itself is stopping. */
 export const SHUTDOWN = 'ood-agent is stopping';
@@ -1408,6 +1461,31 @@ export class Runner {
         })
         .finally(() => checksRunning--);
     };
+    // Before each model request, with all, the turn waits a while for its checks, so the model is told of a flagged read.
+    let checkWaitMs = 0;
+    const waitForChecks = async (): Promise<void> => {
+      const cap = Math.min(this.settings.approvals.injection_wait_seconds * 1000, Math.max(0, remaining()));
+      if (!checkAll || checksRunning === 0 || cap <= 0) return;
+      const began = Date.now();
+      const step = `check:${randomId(6)}`;
+      emitter.stepStarted(step, 'Checking what was read');
+      try {
+        await new Promise<void>((resolve) => {
+          const done = (): void => {
+            clearTimeout(timer);
+            signal.removeEventListener('abort', done);
+            resolve();
+          };
+          const timer = setTimeout(done, cap);
+          // A stop ends the wait at once.
+          signal.addEventListener('abort', done, { once: true });
+          void checking.then(done);
+        });
+      } finally {
+        emitter.stepFinished(step);
+      }
+      checkWaitMs += Date.now() - began;
+    };
     /**
      * Ends the checks with the run. With all, any read of the turn still
      * without a result, such as one answered just before a stop, is marked as
@@ -1545,10 +1623,85 @@ export class Runner {
         }
         stopIfAsked();
       };
+      /**
+       * Keeps what a request that was answered tells: the prompt's size, and
+       * what the model saw. A result set aside now, and not seen earlier in
+       * the turn, is one a card need not check.
+       */
+      const observed = async (promptTokens: number | undefined, setAside: Set<string>): Promise<void> => {
+        context.observe(promptTokens);
+        this.remember(turn.ratioKey, context.correction);
+        const seen = new Set(conversation.turn.seen ?? []);
+        const shown = conversation.messages.filter((m) => m.role === 'tool' && !setAside.has(m.toolCallId)).map((m) => (m as ToolMessage).toolCallId);
+        const changed =
+          shown.some((id) => !seen.has(id)) || conversation.messages.some((m) => m.role === 'tool' && (m.setAside === true) !== setAside.has(m.toolCallId));
+        if (changed) {
+          await save((c) => {
+            for (const m of c.messages) {
+              if (m.role !== 'tool') continue;
+              if (setAside.has(m.toolCallId)) m.setAside = true;
+              else delete m.setAside;
+            }
+            c.turn.seen = [...new Set([...(c.turn.seen ?? []), ...shown])];
+          });
+        }
+      };
+      /**
+       * At the step limit the model gets one more request, with no tools, so
+       * it answers from what it has read. False, with nothing kept, when that
+       * request fails, is cut off, calls a tool anyway (or writes the call as text)
+       * or says nothing whole;
+       * the turn then ends with the step-limit notice.
+       */
+      const finalAnswer = async (): Promise<boolean> => {
+        const view = context.build([...modelHistory(conversation, prompt, checkAll), { role: 'user', content: `${NOTE_PREFIX} ${STEP_LIMIT_NOTE}` }], resultInfo(conversation), []);
+        if (!view.ok) return false;
+        const messageId = randomId();
+        let streamed = '';
+        let reply: Awaited<ReturnType<ModelClient['reply']>> | undefined;
+        try {
+          reply = await turn.client.reply(view.messages, [], signal, (piece) => {
+            streamed += piece;
+            emitter.text(piece, messageId);
+          });
+        } catch (error) {
+          // A stop ends the turn as it would on any step, keeping what was shown.
+          if (signal.aborted) {
+            if (streamed.trim() !== '') {
+              const incomplete = signal.reason === SHUTDOWN ? 'interrupted' : 'stopped';
+              const record = turn.record;
+              await save((c) => {
+                c.messages.push({ id: messageId, role: 'assistant', content: streamed, incomplete, ...(record ? { model: record } : {}), createdAt: iso(this.now()) });
+                c.turn.steps += 1;
+              }).catch(() => {});
+            }
+            throw error;
+          }
+          process.stderr.write(`ood-agent: the answer at the step limit failed (${(error as Error).message})\n`);
+        }
+        if (!reply || reply.cutOff || reply.toolCalls.length > 0 || malformedReply(reply) || leakedToolCall(reply.text)) {
+          // What was streamed is dropped from the page with the conversation sent again.
+          emitter.endText();
+          if (streamed !== '') emitter.snapshot(aguiMessages(conversation));
+          return false;
+        }
+        await observed(reply.promptTokens, view.setAside);
+        emitter.endText();
+        const record = turn.record;
+        const text = reply.text;
+        await save((c) => {
+          c.messages.push({ id: messageId, role: 'assistant', content: text, ...(record ? { model: record } : {}), createdAt: iso(this.now()) });
+          c.turn.steps += 1;
+        });
+        if (record?.moved_from) emitter.answerModel(messageId, record);
+        return true;
+      };
       for (;;) {
         stopIfAsked();
+        await waitForChecks();
+        stopIfAsked();
         if (conversation.turn.steps >= limits.steps_per_turn) {
-          await this.say(emitter, 'I stopped here because this turn reached its step limit. Ask me to continue if you want me to carry on.', save);
+          if (remaining() <= 0 || !(await finalAnswer())) await this.say(emitter, STEP_LIMIT, save);
           break;
         }
         if (remaining() <= 0) {
@@ -1556,7 +1709,7 @@ export class Runner {
           break;
         }
 
-        const messageId = randomId();
+        let messageId = randomId();
         // suggest_connect is offered even when no tool server is up, since connecting may be what brings one up.
         // A server's tool of that exact name is left out beside it, so no two tools share a name.
         const serverTools = tools.available ? tools.tools.filter((t) => !host || t.name !== SUGGEST_CONNECT) : [];
@@ -1564,11 +1717,12 @@ export class Runner {
           ...serverTools.map((t) => ({ name: t.name, ...(t.description ? { description: t.description } : {}), parameters: t.inputSchema as Record<string, unknown> })),
           ...(host ? [host] : []),
         ];
-        const build = () => context.build(modelHistory(conversation, prompt), resultInfo(conversation), modelTools);
+        const build = () => context.build(modelHistory(conversation, prompt, checkAll), resultInfo(conversation), modelTools);
         let view = build();
         let streamed = '';
         let reply: Awaited<ReturnType<ModelClient['reply']>> | undefined;
         let refusal: ModelError | undefined;
+        let malformed = false;
         while (view.ok && !reply) {
           try {
             reply = await turn.client.reply(view.messages, modelTools, signal, (piece) => {
@@ -1616,6 +1770,19 @@ export class Runner {
             }
             throw error;
           }
+          // A malformed reply is asked for again once, and the turn fails if
+          // the second is malformed too. Neither is kept, and the page is
+          // sent the conversation again so it drops what was streamed.
+          if (malformedReply(reply)) {
+            process.stderr.write(`ood-agent: the model sent a malformed reply${malformed ? ' again; the turn ends' : ', so it is asked again'}\n`);
+            emitter.endText();
+            emitter.snapshot(aguiMessages(conversation));
+            if (malformed) throw new ModelError('failed', MALFORMED);
+            malformed = true;
+            reply = undefined;
+            streamed = '';
+            messageId = randomId();
+          }
         }
         if (!view.ok || !reply) {
           const tooSmall = !view.ok && view.cause === 'prompt';
@@ -1628,25 +1795,7 @@ export class Runner {
           await this.say(emitter, view.ok ? TOO_LONG : tooSmall && movedInTurn ? FALLBACK_TOO_SMALL : view.reason, save);
           break;
         }
-        context.observe(reply.promptTokens);
-        this.remember(turn.ratioKey, context.correction);
-        // What the model saw in this request is remembered: a result set aside
-        // now, and not seen earlier in the turn, is one a card need not check.
-        const setAside = view.setAside;
-        const seen = new Set(conversation.turn.seen ?? []);
-        const shown = conversation.messages.filter((m) => m.role === 'tool' && !setAside.has(m.toolCallId)).map((m) => (m as ToolMessage).toolCallId);
-        const changed =
-          shown.some((id) => !seen.has(id)) || conversation.messages.some((m) => m.role === 'tool' && (m.setAside === true) !== setAside.has(m.toolCallId));
-        if (changed) {
-          await save((c) => {
-            for (const m of c.messages) {
-              if (m.role !== 'tool') continue;
-              if (setAside.has(m.toolCallId)) m.setAside = true;
-              else delete m.setAside;
-            }
-            c.turn.seen = [...new Set([...(c.turn.seen ?? []), ...shown])];
-          });
-        }
+        await observed(reply.promptTokens, view.setAside);
         // A model may call suggest_connect from earlier in the conversation when it is no longer offered,
         // unless the site turned it off or a tool server has a tool of that name.
         const isHost = (name: string): boolean =>
@@ -1792,6 +1941,7 @@ export class Runner {
       await this.store
         .change(id, (c) => {
           c.turn.elapsedMs += elapsed;
+          if (checkAll) c.turn.checkWaitMs = (c.turn.checkWaitMs ?? 0) + checkWaitMs;
           if (input.regenerate) restoreIfUnanswered(c);
         })
         .catch(() => {});

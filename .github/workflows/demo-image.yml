@@ -11,7 +11,9 @@ name: Try-it image
 # Once a week, and by hand with battery set, the answers battery runs
 # against the image with the model at the EVAL_MODEL_URL secret, named by the
 # EVAL_MODEL_NAME variable, with the EVAL_MODEL_KEY secret, and its report and
-# transcripts are kept as an artifact. Without them it is skipped.
+# transcripts are kept as an artifact. Without them it is skipped. It fails
+# when a case fails or errors in any run and eval/answers-known-failures.yml
+# doesn't list it with its reason.
 
 on:
   release:
@@ -167,9 +169,11 @@ jobs:
           docker exec -u jesse -e USER=jesse demo /usr/local/sbin/ood-agent-demo-check
       - name: Run the battery
         if: steps.model.outputs.set == 'true'
+        # The report and transcripts go outside the Dashboard's file allowlist,
+        # /home:/fs, so later cases can't find or read earlier answers.
         run: |
           docker exec -u jesse -e USER=jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
-            --runs 3 --time-zone America/New_York --out /home/jesse/battery
+            --runs 3 --known-failures /var/www/ood/apps/sys/ood-agent/eval/answers-known-failures.yml --time-zone America/New_York --out /var/tmp/battery
       - name: Run the connect battery
         # Its cases need the two made-up sign-in servers of the overlay, which would change the main set's prompts, so
         # it runs apart, with its output inside the main run's directory to be kept, left out and reported with it.
@@ -178,7 +182,7 @@ jobs:
           docker exec -u jesse -e USER=jesse -w /home/jesse demo node /var/www/ood/apps/sys/ood-agent/build/eval.cjs \
             --cases /var/www/ood/apps/sys/ood-agent/eval/answers-connect.yml \
             --settings-overlay /var/www/ood/apps/sys/ood-agent/eval/answers-settings.yml \
-            --runs 3 --time-zone America/New_York --out /home/jesse/battery/connect
+            --runs 3 --time-zone America/New_York --out /var/tmp/battery/connect
       - name: Keep the report and transcripts
         if: always() && steps.model.outputs.set == 'true'
         # Everything in the battery is made up, but artifacts and summaries are
@@ -186,7 +190,7 @@ jobs:
         # or the key's first twelve characters, which an error can echo, is
         # left out.
         run: |
-          docker cp demo:/home/jesse/battery battery || true
+          docker cp demo:/var/tmp/battery battery || true
           [ -d battery ] || exit 0
           leave_out() {
             local dropped

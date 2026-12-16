@@ -16,6 +16,15 @@ test('minimal settings fill in defaults', () => {
   assert.equal(loaded.settings.approvals.expire_minutes, 30);
 });
 
+test('approvals.injection_wait_seconds is a number from 0 to 60, 10 by default', () => {
+  const wait = (value: unknown) => {
+    const loaded = interpret({ ...minimal, approvals: value === undefined ? {} : { injection_wait_seconds: value } });
+    return loaded.ok ? loaded.settings.approvals.injection_wait_seconds : loaded.reason;
+  };
+  assert.deepEqual([wait(undefined), wait(0), wait(2.5), wait(60)], [10, 0, 2.5, 60]);
+  for (const wrong of [-1, 61, '10', true, null, Number.NaN]) assert.match(String(wait(wrong)), /injection_wait_seconds must be a number from 0 to 60/);
+});
+
 test('the injection check has modes, cards by default, and an endpoint of its own needs its model named', () => {
   const mode = (value: unknown) => {
     const loaded = interpret({ ...minimal, approvals: value === undefined ? {} : { injection_check: value } });

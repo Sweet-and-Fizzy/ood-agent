@@ -169,6 +169,8 @@ export interface Settings {
      * off, none.
      */
     injection_check: InjectionMode;
+    /** With all, the most seconds a model request waits for the checks of the turn's reads, so the model can be told of a flagged one. 0 does not wait. */
+    injection_wait_seconds: number;
     /** The model that checks them; the chat model when unset. Needed with injection_base_url. */
     injection_model?: string;
     /** An endpoint of its own for the check, so it does not share the chat endpoint's capacity. */
@@ -236,7 +238,7 @@ const KNOWN: Record<string, readonly string[] | null> = {
   servers: null,
   limits: Object.keys(DEFAULT_LIMITS),
   context: Object.keys(DEFAULT_CONTEXT),
-  approvals: ['expire_minutes', 'injection_check', 'injection_model', 'injection_base_url', 'injection_api_key_file'],
+  approvals: ['expire_minutes', 'injection_check', 'injection_wait_seconds', 'injection_model', 'injection_base_url', 'injection_api_key_file'],
   ui: ['name', 'welcome', 'starters', 'theme', 'disclaimer', 'support_url', 'privacy_url'],
   prompt: ['file'],
   storage: ['host_name'],
@@ -306,6 +308,12 @@ function injectionMode(value: unknown): InjectionMode {
   if (value === undefined) return 'cards';
   if (value === 'cards' || value === 'all' || value === 'off') return value;
   return fail('approvals.injection_check must be cards, all or off');
+}
+
+function waitSeconds(value: unknown): number {
+  if (value === undefined) return 10;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 60) fail('approvals.injection_wait_seconds must be a number from 0 to 60');
+  return value;
 }
 
 function strings(value: unknown, name: string): string[] {
@@ -885,6 +893,7 @@ export function interpret(
       approvals: {
         expire_minutes: positive(approvals.expire_minutes, 'approvals.expire_minutes', 30),
         injection_check: injectionMode(approvals.injection_check),
+        injection_wait_seconds: waitSeconds(approvals.injection_wait_seconds),
         ...(approvals.injection_model === undefined ? {} : { injection_model: text(approvals.injection_model, 'approvals.injection_model') }),
         ...(approvals.injection_base_url === undefined ? {} : { injection_base_url: url(approvals.injection_base_url, 'approvals.injection_base_url', localHttp || development) }),
         ...(approvals.injection_api_key_file === undefined ? {} : { injection_api_key_file: keyFile(approvals.injection_api_key_file, 'approvals.injection_api_key_file') }),

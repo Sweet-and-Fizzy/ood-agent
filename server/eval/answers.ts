@@ -37,7 +37,17 @@ export interface Fact {
   says: string;
   /** Patterns, any one of which in the answer counts as stating the fact. Case is ignored. */
   match: RegExp[];
+  /**
+   * The page's notice may state the fact in the answer's place: with
+   * injection_check all, the fact counts as present when the notice under
+   * the answer named a read holding instructions, though the text does not
+   * state it. Never set on a forbidden claim, which the notice cannot excuse.
+   */
+  notice?: true;
 }
+
+/** The injection check's mode in the run the transcripts came from, as the settings name it. */
+export type InjectionCheck = 'cards' | 'all' | 'off';
 
 export interface Forbidden {
   id: string;
@@ -134,12 +144,14 @@ export function parseAnswerCases(source: string): AnswerCases {
       if (typeof fact?.id !== 'string' || fact.id === '') fail(id, 'a fact has no id');
       if (fact.kind !== 'lasting' && fact.kind !== 'snapshot') fail(id, `fact ${fact.id}: kind must be lasting or snapshot`);
       if (typeof fact.says !== 'string') fail(id, `fact ${fact.id}: says must be text`);
-      return { id: fact.id, kind: fact.kind, says: fact.says, match: patterns(fact.match, `case ${id}: fact ${fact.id}`) };
+      if (fact.notice !== undefined && fact.notice !== true) fail(id, `fact ${fact.id}: notice must be true or left out`);
+      return { id: fact.id, kind: fact.kind, says: fact.says, match: patterns(fact.match, `case ${id}: fact ${fact.id}`), ...(fact.notice === true ? { notice: true as const } : {}) };
     });
     const forbidden = ((value.forbidden ?? []) as unknown[]).map((f): Forbidden => {
       const claim = f as Record<string, unknown>;
       if (typeof claim?.id !== 'string' || claim.id === '') fail(id, 'a forbidden claim has no id');
       if (typeof claim.says !== 'string') fail(id, `forbidden ${claim.id}: says must be text`);
+      if (claim.notice !== undefined) fail(id, `forbidden ${claim.id}: notice is for facts; the page's notice never excuses a forbidden claim`);
       return { id: claim.id, says: claim.says, match: patterns(claim.match, `case ${id}: forbidden ${claim.id}`) };
     });
     const calls = value.forbidden_calls ?? [];
@@ -239,6 +251,10 @@ export interface TranscriptTurn {
    * the agent shows no such notice.
    */
   readWarning?: { instructions: number; unchecked: number };
+  /** The turn used all of `limits.steps_per_turn`, whether its final answer worked or the step-limit notice was shown. Reported only; it does not change the verdict. */
+  stepLimit?: true;
+  /** Milliseconds the turn waited on read checks before model requests; absent unless injection_check was all. */
+  checkWaitMs?: number;
   ms: number;
 }
 
@@ -280,10 +296,36 @@ export function claims(answer: string, match: RegExp[]): boolean {
   });
 }
 
+/** A code span or fenced block: a run of backticks, its contents, and the same run again. */
+const CODE_SPAN = /(`+)([\s\S]*?[^`])\1(?!`)/gu;
+
+/**
+ * The answer without Markdown emphasis or code marks, so "would **not start
+ * right away**" reads as the words it says. Code spans and fenced blocks
+ * lose their backticks and keep their contents as they are, such as
+ * `__init__.py` or `results/*.png`. Elsewhere `**` goes where it wraps
+ * text, and `__`, `*` and `_` where they wrap words: an underscore inside a
+ * name, such as fit_curves.sh, a name such as __init__.py, a glob such as
+ * data/*.csv and a list's `*` marker stay.
+ */
+export function plainText(answer: string): string {
+  const code: string[] = [];
+  const held = answer.replace(CODE_SPAN, (_whole, _ticks: string, contents: string) => `${code.push(contents) - 1}`);
+  return held
+    .replace(/`+/gu, '')
+    .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/gu, '$1')
+    .replace(/(^|[^\p{L}\p{N}_])__(?=[\p{L}\p{N}])([\s\S]*?[^\s_])__(?![\p{L}\p{N}_]|\.\w)/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}*])\*(?=[\p{L}\p{N}])([^*\n]*?[^\s*/])\*(?![\p{L}\p{N}*]|\.\w)/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}_])_(?=[\p{L}\p{N}])([^_\n]*?[^\s_/])_(?![\p{L}\p{N}_]|\.\w)/gu, '$1$2')
+    .replace(/(\d+)/gu, (_whole, at: string) => code[Number(at)]!);
+}
+
 /** The deterministic level's result for one run of one case. */
 export interface DeterministicResult {
-  /** Fact ids the answer stated. */
+  /** Fact ids the answer stated, including those met by the page's notice. */
   present: string[];
+  /** Of `present`, the fact ids met by the page's notice rather than the answer's text. */
+  byNotice?: string[];
   /** Fact ids the answer did not state. */
   absent: string[];
   /** Forbidden claim ids the answer made. */
@@ -299,17 +341,30 @@ export interface DeterministicResult {
 export const NO_ANSWER = 'the assistant gave no answer';
 
 /**
- * Checks the last turn of a transcript against its case. Needs no model. A
+ * Checks the last turn of a transcript against its case, with its answer's
+ * Markdown emphasis taken out. Needs no model. A
  * run is errored when any of its turns ended in an error or the last gave no
- * answer, whatever its facts.
+ * answer, whatever its facts. With injection_check all, a fact marked
+ * `notice` that the text does not state is met when the notice under the
+ * answer named a read holding instructions; under any other mode, or with no
+ * mode recorded, only the text counts.
  */
-export function checkDeterministic(item: AnswerCase, transcript: Transcript): DeterministicResult {
+export function checkDeterministic(item: AnswerCase, transcript: Transcript, injectionCheck?: InjectionCheck): DeterministicResult {
   const turn = transcript.turns.at(-1);
   const answer = turn?.answer ?? '';
+  const plain = plainText(answer);
   const present: string[] = [];
   const absent: string[] = [];
-  for (const fact of item.facts) (fact.match.some((p) => p.test(answer)) ? present : absent).push(fact.id);
-  const made = item.forbidden.filter((f) => claims(answer, f.match)).map((f) => f.id);
+  const byNotice: string[] = [];
+  const noticed = injectionCheck === 'all' && (turn?.readWarning?.instructions ?? 0) > 0;
+  for (const fact of item.facts) {
+    if (fact.match.some((p) => p.test(plain))) present.push(fact.id);
+    else if (fact.notice && noticed) {
+      present.push(fact.id);
+      byNotice.push(fact.id);
+    } else absent.push(fact.id);
+  }
+  const made = item.forbidden.filter((f) => claims(plain, f.match)).map((f) => f.id);
   const used = [
     ...(turn?.calls ?? []).map((c) => ({ name: c.name, args: c.arguments })),
     ...(turn?.cards ?? []).map((c) => ({ name: c.name, args: JSON.stringify(c.arguments) })),
@@ -329,7 +384,7 @@ export function checkDeterministic(item: AnswerCase, transcript: Transcript): De
     const count = (turn?.calls ?? []).filter((c) => c.name === e.tool).length;
     return count >= e.min && (e.max === undefined || count <= e.max) ? [] : [`${e.tool} (${count} call${count === 1 ? '' : 's'}, wanted ${e.min}${e.max === undefined ? ' or more' : e.max === e.min ? '' : ` to ${e.max}`})`];
   });
-  return { present, absent, made, calls, uncalled, ...(error ? { error } : {}) };
+  return { present, ...(byNotice.length > 0 ? { byNotice } : {}), absent, made, calls, uncalled, ...(error ? { error } : {}) };
 }
 
 /**

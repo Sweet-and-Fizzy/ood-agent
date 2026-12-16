@@ -1,0 +1,8 @@
+# Runs the answers battery with the injection check at all, with
+# `--settings-overlay eval/answers-check-all.yml`, given after
+# eval/answers-settings.yml when both are used. Every read is checked as the
+# turn goes, and a fact marked `notice: true` in the cases counts as present
+# when the page's notice under the answer named a read with instructions.
+# Forbidden claims still count from the text alone.
+approvals:
+  injection_check: all
