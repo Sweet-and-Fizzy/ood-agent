@@ -1,0 +1,1 @@
+await import(new URL("app.js",import.meta.url).href);function t(){if(document.querySelector("ood-agent-chat"))return;let e=document.createElement("ood-agent-chat");e.setAttribute("mode","widget"),document.body.append(e)}document.readyState==="loading"?document.addEventListener("DOMContentLoaded",t,{once:!0}):t();
