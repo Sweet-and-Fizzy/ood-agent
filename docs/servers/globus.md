@@ -1,6 +1,6 @@
 # Globus
 
-The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. This needs a globus-mcp release that reads the user's token from a file the assistant writes and says which of its tools only read. Both are changes we are proposing to globus-mcp and are not yet released, and `pass_as` below will follow the form the release takes.
+The official [globus-mcp](https://github.com/globus/globus-mcp) server offers Globus Transfer: searching for collections, listing a folder, submitting a transfer and reading a task's events. The assistant signs each user in to Globus and hands the server that user's Transfer token, so the server never logs in itself. globus-mcp 0.2.1 says which of its tools only read. Reading the user's token from a file the assistant writes is a change we have proposed to globus-mcp ([globus/globus-mcp#13](https://github.com/globus/globus-mcp/issues/13)) and is not yet released, so `pass_as` below will follow the form the release takes. Its next release also renames `globus_transfer_get_task_events` to `globus_transfer_list_task_events`; list the name the installed version uses in `tools.reads`.
 
 ```yaml
 servers:
@@ -45,7 +45,7 @@ tools:
 
 ## Installing
 
-Once that release is out, install globus-mcp on the portal host, in its own virtualenv at `/opt/globus-mcp`. It needs Python 3.13; [uv](https://docs.astral.sh/uv/) can provide one without changing the system's Python:
+Once the token file is released, install globus-mcp on the portal host, in its own virtualenv at `/opt/globus-mcp`. It needs Python 3.13; [uv](https://docs.astral.sh/uv/) can provide one without changing the system's Python:
 
 ```sh
 uv venv --python 3.13 /opt/globus-mcp
