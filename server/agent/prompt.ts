@@ -88,7 +88,7 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
     parts.push(`Tools whose names start with ${server.name}__ answer from ${server.display}.`);
     if (server.connected === false) {
       const name = server.display;
-      parts.push(`The user has not connected their ${name} account, so ${name} can answer only what needs no account. For questions about their own ${name} data, ${server.suggest ? connectBySuggestion(server.name) : connectInSettings(name)}`);
+      parts.push(`The user's ${name} account is not connected, or its connection no longer works, so ${name} can answer only what needs no account. For questions about their own ${name} data, ${server.suggest ? connectBySuggestion(server.name) : connectInSettings(name)}`);
     }
     // The server's text, between the markers a read's text gets, with a call id it cannot know, so a line of it claiming to end the block does not.
     if (server.instructions && server.connected !== false) {
@@ -101,7 +101,7 @@ export function systemPrompt(settings: Settings, tools: PromptTools, context: Pr
   }
   for (const { name, display, needsConnect, suggest } of tools.unavailable ?? []) {
     if (needsConnect) {
-      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which they have not connected. If the user asks something only ${display} could answer, ${suggest && name ? connectBySuggestion(name) : connectInSettings(display)}`);
+      parts.push(`This site also has ${display}, but it needs the user's ${display} account, which is not connected or whose connection no longer works. If the user asks something only ${display} could answer, ${suggest && name ? connectBySuggestion(name) : connectInSettings(display)}`);
       continue;
     }
     parts.push(`This site also has ${display}, but it is unavailable right now. If the user asks something only ${display} could answer, tell them ${display} is unavailable right now and to try again later.`);

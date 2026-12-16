@@ -27,7 +27,6 @@ servers:
     display: ServiceNow
     connect:
       sign_in: oauth
-      required: false
       oauth:
         authorize_url: https://example.service-now.com/oauth_auth.do
         token_url: https://example.service-now.com/oauth_token.do
