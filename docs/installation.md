@@ -6,7 +6,7 @@ Everything below is done on each portal host, as an account that can `sudo`.
 
 ## 1. Install ood-api for the assistant
 
-The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.1 or later; with v0.7.0 or later, a job's card also says whether Slurm would take it. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
+The assistant gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api) v0.6.1 or later; with v0.7.0 or later, a job's card also says whether Slurm would take it, and with v0.8.0 or later, a change's card shows what it would touch. Follow step 1 of ood-api's [installation guide](https://github.com/Sweet-and-Fizzy/ood-api/blob/main/docs/installation.md): clone a release into `/var/www/ood/apps/sys/ood-api` and run `bundle install`. Its later steps, bearer-token authentication in Apache and registering the app with NGINX, are for clients outside the portal and are not needed for the assistant.
 
 Then write ood-api's settings, `/etc/ood/config/apps/ood-api/config.yml`, owned by root:
 
@@ -24,7 +24,7 @@ With `local: true` and the other two off, the tools are reachable only through p
 Each release tag holds the built files, so nothing is built on the portal host:
 
 ```sh
-sudo git clone --branch v0.3.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
+sudo git clone --branch v0.4.0 https://github.com/Sweet-and-Fizzy/ood-agent.git /var/www/ood/apps/sys/ood-agent
 ```
 
 Each release also has an archive of the same files on its GitHub release page. A branch such as `main` holds no built files and will not run.
@@ -161,14 +161,14 @@ In the app's directory, fetch the tags and check out the new release, then resta
 
 ```sh
 cd /var/www/ood/apps/sys/ood-agent
-sudo git fetch --tags && sudo git checkout v0.3.0
+sudo git fetch --tags && sudo git checkout v0.4.0
 ```
 
 Read the [CHANGELOG](../CHANGELOG.md) first: a setting a release no longer understands turns the assistant off until it is fixed, unless it is in `ui`, `context` or `ood_api`, where it is ignored with a warning in the log. Check which ood-api release the new version needs, and upgrade ood-api first.
 
 From 0.2.0, one setting changes, and XDMoD's Connect can move to the newer form. XDMoD's settings may use `sign_in: token` with `check`, as [XDMoD](servers/xdmod.md) shows, which needs xdmod-mcp 0.2.0, whose `check-token` takes `--token-fd`; with xdmod-mcp 0.1.0, keep `kind: xdmod` and `check_args`, which still work. Plain http to this host on a port of 1024 or above, with `model.local_http` or a server's `local_http`, names `127.0.0.1` or `[::1]` rather than `localhost`, since `localhost` can also mean the other address, where another user could listen. A setting such as `base_url: http://localhost:11434/v1` turns the assistant off, and the log says what to change; write `http://127.0.0.1:11434/v1` instead, or `http://[::1]:11434/v1` for a model that listens only there.
 
-### From 0.3.0 to the next release
+### From 0.3.0 to 0.4.0
 
 A tool server's own MCP instructions now reach the model by default, so a server already configured, such as xdmod-mcp, Grafana's or Prometheus's, has them in the model's prompt after the upgrade; set `instructions: false` on it to keep the earlier behaviour. A site that moves to `models` sets `check` and `window_tokens` on each entry in place of `approvals.injection_model`, `injection_base_url`, `injection_api_key_file` and the `context` sizes, which turn the assistant off beside `models`.
 
