@@ -53,7 +53,7 @@ A server that cannot start or list its tools is left out of that turn, and the l
 
 ### What the model sees
 
-Each server's tool descriptions and input schemas go to the model as the server lists them, with its own instructions and the site's `prompt`. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. When the turn is over each server is closed, and one still running five seconds later is killed with its process group.
+Each server's tool descriptions and input schemas go to the model as the server lists them. A tool whose input schema the agent cannot check arguments against is left out, and the log says so. An extra server may offer at most 64 tools and 64 KB of descriptions and schemas in all, so its listing cannot fill the model's window; tools past either limit are left out and logged. A server that did not start is named to the model as unavailable right now, so a question only it could answer gets that answer rather than a guess. When the turn is over each server is closed, and one still running five seconds later is killed with its process group.
 
 ## Servers at a url
 
