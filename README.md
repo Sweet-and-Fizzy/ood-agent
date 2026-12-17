@@ -33,7 +33,7 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 
 https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
-**Moving data with Globus (1:19).** Finding a collection and looking inside it, which run straight away, then a copy between collections confirmed on a card, and the transfer's progress read back from Globus. The user signs in to Globus once, and Globus's MCP server works as them; see [Globus](docs/servers/globus.md).
+**Moving data with Globus (1:19).** Finding a collection and looking inside it, which run straight away, then a copy between collections confirmed on a card, and the transfer's progress read back from Globus. The user signs in to Globus once, and Globus's MCP server works as them. This needs a globus-mcp that reads its tokens from a file, which is not released yet; see [Globus](docs/servers/globus.md).
 
 https://github.com/user-attachments/assets/d77cf200-0b47-42e1-9aaa-9acc5c5fb854
 
