@@ -21,7 +21,7 @@ It is for anyone who uses the portal: a researcher who wants to know why last ni
 
 ## See it work
 
-Each video is about a minute and a half, recorded on the project's demo portal with made-up jobs and files.
+Each video is under two minutes, recorded on the project's demo portal with made-up jobs and files.
 
 **Fixing a failed job (1:30).** Shown above: from "How are my jobs doing?" to the reason a job failed, a fix confirmed on a card and the job resubmitted, why another job is waiting, and a project's launcher.
 
@@ -32,6 +32,14 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 **XDMoD in the assistant (1:34).** Site-wide usage without signing in, then, after connecting an XDMoD token, the user's own core-hours, a failed job's record and its performance data, with charts.
 
 https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
+
+**Moving data with Globus (1:19).** Finding a collection and looking inside it, which run straight away, then a copy between collections confirmed on a card, and the transfer's progress read back from Globus. The user signs in to Globus once, and Globus's MCP server works as them; see [Globus](docs/servers/globus.md).
+
+https://github.com/user-attachments/assets/d77cf200-0b47-42e1-9aaa-9acc5c5fb854
+
+**Help desk tickets with Jira Service Management (1:45).** Connecting Jira from the answer that needs it, an IT help request filed after it is confirmed on a card and then read back, and a ticket about a failed job filled in from the job's own record. ServiceNow, or any other MCP server, is set up the same way; see [Jira](docs/servers/jira.md) and [ServiceNow](docs/servers/servicenow.md).
+
+https://github.com/user-attachments/assets/2547b003-c34f-41e9-be04-4de9da928ccd
 
 ## Try it
 
