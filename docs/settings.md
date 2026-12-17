@@ -50,8 +50,8 @@ model:
 | `servers.<name>.connect.pass_as` | `fd` | How the server gets the token: `fd`, on descriptor 3 with `--token-fd 3` added to its arguments, or `{env: NAME}`, in that one environment variable, which can't be one the server always gets, one its `env` passes through, one starting `OOD_API_`, or one that tells a program what code, certificates or proxy to use, or, for a sign-in, `{file: NAME, format: globus}`, in a file whose path is in that variable, which needs `oauth.token` and the `openid` scope. See [Connect](tool-servers.md#connect) |
 | `servers.<name>.connect.check` | none | With `sign_in: token`, arguments that run the server's command to check a token, which gets it as the server will, with `--token-fd 3` added for `fd`. Unset, a token is kept unchecked and the page says so |
 | `servers.<name>.connect.expect_user` | `true` | With `sign_in: token`, whether the check is given `--expect-user` and the user's name |
-| `servers.<name>.connect.required` | `false` | `true` for a server that cannot run without a token: it is not started until the user connects, and the model tells a user who asks something only it could answer to connect it. A server at a url with `connect` is never started without a token, and `required` does not apply to it; `connect.suggest: false` makes the model point the user to Settings instead of suggesting Connect |
-| `servers.<name>.connect.suggest` | `true` | `false` keeps the assistant from suggesting that the user connect this server, with `suggest_connect`. Its row in Settings, and the button under an answer that used a broken connection, stay. See [Where users connect](tool-servers.md#where-users-connect) |
+| `servers.<name>.connect.required` | `false` | `true` for a server that cannot run without a token: it is not started until the user connects, and the model tells a user who asks something only it could answer to connect it. A server at a url with `connect` is never started without a token, and `required` does not apply to it; `connect.suggest: false` makes the model point the user to the full page's Settings pane instead of suggesting Connect |
+| `servers.<name>.connect.suggest` | `true` | `false` keeps the assistant from suggesting that the user connect this server, with `suggest_connect`. Its row in the Settings pane, and the button under an answer that used a broken connection, stay. See [Where users connect](tool-servers.md#where-users-connect) |
 | `servers.<name>.connect.description` | none | Up to 200 characters on what the server is for, such as `the user's IT help tickets`, given to the model so it knows when to suggest connecting it |
 | `servers.<name>.connect.note` | none | A sentence the Connect dialog shows, such as a limit on tokens per account |
 | `servers.<name>.connect.kind`, `check_args` | | The first release's names. `kind: token` or `kind: xdmod` means `sign_in: token`, and needs `check_args`, a check that reads the token on standard input. `kind: xdmod` also shows XDMoD's one-token note unless `note` is set, even to an empty one |
@@ -176,7 +176,7 @@ A profile can change presentation and narrow what the assistant offers, and noth
 |---|---|
 | `ui.*`, `prompt.file` | Replace the top level's |
 | `tools.off`, `tools.writes` | Added to the top level's lists |
-| `servers_off` | Tool servers to leave out, by name, and their Settings row with them |
+| `servers_off` | Tool servers to leave out, by name, and their row in the Settings pane with them |
 | `approvals.injection_check` | At least as strict as the top level's: `off`, then `cards`, then `all` |
 | `limits.*` | Each at most the top level's |
 
@@ -200,11 +200,17 @@ Conversations can be renamed, pinned, archived, and exported as a Markdown file 
 
 Conversations are kept in each user's home, under `~/<portal>/data/sys/ood-agent/<host>/`, where Open OnDemand's own apps keep their data, with `<portal>` being `OOD_PORTAL` from the per-user server's environment, or `ondemand`, separately for each portal host. A user who is sent to another portal host sees that host's conversations. If your portal hosts share a short name, or users do not stay on one host, set `storage.host_name` on each host.
 
+## What a card shows
+
+A card shows the change's arguments, such as the whole job script, and for a file write or a job cancel, what the change would touch. These facts are gathered from ood-api's own reads when the card is made, without the model, and the card says when. They need ood-api v0.8.0 or later: its `file_info` tool for a file, and `get_job` with `brief` for a job. With an earlier ood-api, or with those tools off or listed under `tools.writes`, the card is as it was before. Gathering takes at most five seconds and eight calls for one reply, and a card whose facts could not be had in that time is shown without them.
+
+A card that writes a file says whether it creates the file, adds to it or replaces it, with the size before and after. When it replaces a text file, it shows a diff of the changed lines, up to 200 of them, with values that look like secrets masked, such as a password, token or key, before the card is stored. When the old text could not be read reliably, or the file is over 1 MiB, the card shows sizes only. A binary file shows SHA-256 digests in place of a diff. A file that holds key material, such as `id_rsa`, `.pem`, `.key`, `.ppk`, `.netrc` or `.kube/config` files or text with a private key block, shows sizes and SHA-256 digests only, and its content is not shown. The card warns when the new content is less than half the size of the file it replaces. The content the assistant asked to write is masked the same way on the card, in the tool rows and side pane, and in an exported conversation, and a key-material file's content shows only as "Key material" and its size. Masking is by pattern, so a secret on an unlabelled line may still show.
+
+A card that cancels a job says how long the job has run and on how many nodes, CPUs and GPUs, or that it was waiting in the queue, and says so when it is an array job, all of whose tasks the cancel ends. A card for a change to a file or directory also notes the changes the assistant made, or may have made, to the same path earlier in the conversation, with any ood-api release.
+
 ## The tools' restrictions
 
 The tools' restrictions come from ood-api's settings and from the per-user server's environment, as they do for ood-api itself. ood-api turns its tools off when the environment holds an `OOD_API_` variable it does not know, so the per-user server's environment should not carry one.
-
-A card that overwrites a file shows a diff of the changed lines with values that look like secrets masked, such as a password, token or key, before the card is stored. The content the assistant asked to write is masked the same way on the card, in the tool rows and side pane, and in an exported conversation. A file that holds key material, such as `id_rsa`, `.pem`, `.key`, `.ppk`, `.netrc` or `.kube/config` files or text with a private key block, shows sizes and SHA-256 digests only, and its content is not shown. Masking is by pattern, so a secret on an unlabelled line may still show.
 
 ## The site's policies
 

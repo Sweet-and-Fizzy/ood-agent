@@ -172,6 +172,8 @@ From 0.2.0, one setting changes, and XDMoD's Connect can move to the newer form.
 
 A tool server's own MCP instructions now reach the model by default, so a server already configured, such as xdmod-mcp, Grafana's or Prometheus's, has them in the model's prompt after the upgrade; set `instructions: false` on it to keep the earlier behaviour. A site that moves to `models` sets `check` and `window_tokens` on each entry in place of `approvals.injection_model`, `injection_base_url`, `injection_api_key_file` and the `context` sizes, which turn the assistant off beside `models`.
 
+Upgrade ood-api to v0.8.0 first for a change's card to show what it would touch, as [What a card shows](settings.md#what-a-card-shows) says; with an earlier ood-api the cards are as they were. The Connect buttons that were in the full page's top bar are now in its Settings pane, behind a gear in the top bar, and a Connect button also appears under an answer that needs one, so update any guide for users that says to click Connect in the top bar. A turn that reaches `limits.steps_per_turn` now ends with an answer from what the model has already read, rather than only a note that it reached its step limit.
+
 ## Removing it
 
 Remove `/var/www/ood/apps/sys/ood-agent`, `/etc/ood/config/apps/ood-agent`, and, if you added it, `/var/www/ood/public/ood-agent.js` and its `custom_javascript_files` entry. If a server signs users in, also remove the client metadata document, such as `/var/www/ood/public/ood-agent-client.json`, and the client registered with each provider, such as the Globus app or the ServiceNow integration. Users' conversations stay in their homes under `~/ondemand/data/sys/ood-agent/` until they delete them.
