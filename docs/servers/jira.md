@@ -10,6 +10,7 @@ servers:
     egress: false
     connect:
       sign_in: oauth
+      description: the user's IT help tickets
       oauth:
         authorize_url: https://auth.atlassian.com/authorize
         token_url: https://auth.atlassian.com/oauth/token
@@ -82,6 +83,8 @@ servers:
     prompt: >-
       Requests for IT help go in the HELP service desk, as the "Get IT help" request type.
 ```
+
+`connect.description` says what Jira holds for the user. It goes to the model with `suggest_connect`, so the assistant can offer Connect under an answer to a question that needs Jira; see [Where users connect](../tool-servers.md#where-users-connect).
 
 ## Tickets are written by others
 

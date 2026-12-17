@@ -27,6 +27,7 @@ servers:
     display: ServiceNow
     connect:
       sign_in: oauth
+      description: the user's incidents and requests
       oauth:
         authorize_url: https://example.service-now.com/oauth_auth.do
         token_url: https://example.service-now.com/oauth_token.do
@@ -37,7 +38,7 @@ servers:
         redirect_uri: https://ondemand.example.edu/pun/sys/ood-agent/api/connect/servicenow/callback
 ```
 
-With a generated client ID, write the block by hand, as [The helper](../tool-servers.md#the-helper) says, from the instance's metadata at `https://<instance>/.well-known/oauth-authorization-server`, with the generated ID as `client_id`. The helper takes only a client metadata document's address as `--client-id`, and stops on an instance that does not advertise support for one, so it applies only where the instance takes a document's address. Set `scopes` to the auth scope you made, here called `ood_agent`. ServiceNow sends no `iss` to the callback, so leave `issuer` unset. Access tokens last 30 minutes, and with `refresh: true` the assistant renews them.
+With a generated client ID, write the block by hand, as [The helper](../tool-servers.md#the-helper) says, from the instance's metadata at `https://<instance>/.well-known/oauth-authorization-server`, with the generated ID as `client_id`. The helper takes only a client metadata document's address as `--client-id`, and stops on an instance that does not advertise support for one, so it applies only where the instance takes a document's address. Set `scopes` to the auth scope you made, here called `ood_agent`. ServiceNow sends no `iss` to the callback, so leave `issuer` unset. Access tokens last 30 minutes, and with `refresh: true` the assistant renews them. `description` says what the instance holds for the user, so the assistant can suggest connecting it from a question that needs it, as [Jira](jira.md#instructions-and-notes) explains.
 
 ServiceNow has a revocation endpoint, so Disconnect gives the user's tokens back to the instance as well as forgetting them. Leave `egress` unset until you have looked at the server's tools, since a ServiceNow server off the portal host shows a card on every call without `egress: false`; then set it as [Jira](jira.md#egress) explains, if the site trusts the instance with what the model may send it. Take the server's tool names from its listing for `tools.reads` and `tools.off`, since each instance's MCP server is defined by its admin.
 
