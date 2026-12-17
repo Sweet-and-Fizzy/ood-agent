@@ -59,22 +59,24 @@ The log says whether your model passed the assistant's checks, and when the made
 
 ```mermaid
 flowchart LR
-  browser["Browser"] --> agent
+  browser["Browser<br/>(full page or Dashboard panel)"] --> agent
   subgraph host["Portal host"]
     subgraph pun["The user's per-user server (PUN), as the user"]
       agent["ood-agent"]
       api["ood-api<br/>(bin/mcp-stdio)"]
-      xd["xdmod-mcp<br/>(optional)"]
+      local["Other tool servers run by command<br/>(xdmod-mcp, mcp-grafana, ...)"]
     end
   end
-  agent -- "chat requests" --> model["The site's model endpoint<br/>(vLLM, Ollama, a gateway)"]
-  agent -- tools --> api
-  agent -- tools --> xd
+  agent -- "tools" --> api
+  agent -- "tools" --> local
+  agent -- "tools, over HTTPS" ---> remote["Tool servers at a url<br/>(Jira, ServiceNow, a docs service)"]
+  agent -- "chat requests" --> model["The site's model endpoints<br/>(one, or several by Unix group)"]
+  browser -. "Connect: sign in" .-> idp["A service's sign-in provider"]
   api --> sched["Scheduler and files"]
-  xd --> xdmod["The site's XDMoD"]
+  local --> svc["The site's services<br/>(XDMoD, Grafana, Prometheus)"]
 ```
 
-ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, and gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer. Every tool runs as the user and can do only what the user could already do; ood-api's settings decide which tools exist at all.
+ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, or, when the site offers [several models](docs/settings.md#several-models), to the one the user's Unix groups give them. It gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer, and from any other [tool servers](docs/tool-servers.md) the site adds: servers it starts the same way, such as xdmod-mcp, and servers it reaches at a url, such as Jira. Every tool on the portal host runs as the user and can do only what the user could already do; ood-api's settings decide which of its tools exist at all. A server that works in another service as the user, such as XDMoD or Jira, gets the user's own token once they connect it, by pasting a token or by signing in at the service's provider, and the model never sees the token.
 
 ## Before you evaluate
 
