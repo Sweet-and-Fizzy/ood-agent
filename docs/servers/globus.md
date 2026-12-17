@@ -41,7 +41,7 @@ tools:
     - globus__globus_transfer_get_task_events
 ```
 
-`pass_as` hands the server the user's Transfer token in a file globus-mcp reads, which the assistant writes for each start of the server and deletes when it exits; see [Connect](../tool-servers.md#connect). `args` leaves out the Globus Compute tools, which need a login of their own and run code on a remote endpoint. `prompt` names the site's own collection and how paths on the cluster map to it, so "copy my results to the lab's storage" needs no collection ID from the user.
+`pass_as` hands the server the user's Transfer token in a file, the form proposed in globus-mcp#13, which the assistant writes for each start of the server and deletes when it exits; see [Connect](../tool-servers.md#connect). `args` leaves out the Globus Compute tools, which need a login of their own and run code on a remote endpoint. `prompt` names the site's own collection and how paths on the cluster map to it, so "copy my results to the lab's storage" needs no collection ID from the user.
 
 ## Installing
 

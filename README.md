@@ -14,6 +14,7 @@ It is for anyone who uses the portal: a researcher who wants to know why last ni
 - "When will my waiting job start?" It reads the scheduler's own reason and estimate.
 - "What software is available?", "How much storage do I have left?", "Open the launcher in my project."
 - With [XDMoD](docs/servers/xdmod.md), "How busy was each cluster last month?" and "How many core-hours did I use this month?", with charts.
+- With [Jira](docs/servers/jira.md) or another service each user signs in to, "Open a help request about my VPN", filed as the user once they confirm it on a card.
 
 ![The full-page chat explaining that a job failed because it ran out of memory](docs/images/full-page-answer.jpg)
 
@@ -33,7 +34,7 @@ https://github.com/user-attachments/assets/69ff5250-1e82-452e-a019-5efc452404a3
 
 https://github.com/user-attachments/assets/bb9747d8-5914-4747-a93f-c765f352eb1e
 
-**Moving data with Globus (1:19).** Finding a collection and looking inside it, which run straight away, then a copy between collections confirmed on a card, and the transfer's progress read back from Globus. The user signs in to Globus once, and Globus's MCP server works as them; see [Globus](docs/servers/globus.md).
+**Moving data with Globus (1:19).** Finding a collection and looking inside it, which run straight away, then a copy between collections confirmed on a card, and the transfer's progress read back from Globus. The user signs in to Globus once, and Globus's MCP server works as them. This needs a globus-mcp that reads its tokens from a file, which is not released yet; see [Globus](docs/servers/globus.md).
 
 https://github.com/user-attachments/assets/d77cf200-0b47-42e1-9aaa-9acc5c5fb854
 
@@ -59,22 +60,24 @@ The log says whether your model passed the assistant's checks, and when the made
 
 ```mermaid
 flowchart LR
-  browser["Browser"] --> agent
+  browser["Browser<br/>(full page or Dashboard panel)"] --> agent
   subgraph host["Portal host"]
     subgraph pun["The user's per-user server (PUN), as the user"]
       agent["ood-agent"]
       api["ood-api<br/>(bin/mcp-stdio)"]
-      xd["xdmod-mcp<br/>(optional)"]
+      local["Other tool servers run by command<br/>(xdmod-mcp, mcp-grafana, ...)"]
     end
   end
-  agent -- "chat requests" --> model["The site's model endpoint<br/>(vLLM, Ollama, a gateway)"]
-  agent -- tools --> api
-  agent -- tools --> xd
+  agent -- "tools" --> api
+  agent -- "tools" --> local
+  agent -- "tools, over HTTPS" ---> remote["Tool servers at a url<br/>(Jira, ServiceNow, a docs service)"]
+  agent -- "chat requests" --> model["The site's model endpoints<br/>(one, or several by Unix group)"]
+  browser -. "Connect: sign in" .-> idp["A service's sign-in provider"]
   api --> sched["Scheduler and files"]
-  xd --> xdmod["The site's XDMoD"]
+  local --> svc["The site's services<br/>(XDMoD, Grafana, Prometheus)"]
 ```
 
-ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, and gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer. Every tool runs as the user and can do only what the user could already do; ood-api's settings decide which tools exist at all.
+ood-agent is a system app that runs in each user's own per-user server, as that user, like the Dashboard. It sends the conversation to the model endpoint the site configures, or, when the site offers [several models](docs/settings.md#several-models), to the one the user's Unix groups give them. It gets its tools from [ood-api](https://github.com/Sweet-and-Fizzy/ood-api), which it starts on the portal host for each answer, and from any other [tool servers](docs/tool-servers.md) the site adds: servers it starts the same way, such as xdmod-mcp, and servers it reaches at a url, such as Jira. Every tool on the portal host runs as the user and can do only what the user could already do; ood-api's settings decide which of its tools exist at all. A server that works in another service as the user, such as XDMoD or Jira, gets the user's own token once they connect it, by pasting a token or by signing in at the service's provider, and the model never sees the token.
 
 ## Before you evaluate
 
@@ -84,7 +87,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 **Schedulers.** Job and file tools work on every scheduler Open OnDemand supports. Job history, efficiency findings, accounts, queues and cluster load come from Slurm; on other schedulers the assistant says it cannot see them. See ood-api's [scheduler support](https://github.com/Sweet-and-Fizzy/ood-api#before-you-evaluate).
 
-**What it can change.** What ood-api has switched on, and whatever the tool servers the site adds can do, such as a Globus transfer. A fresh ood-api install is read-only, job submission and file writes are separate switches, and no other server is added unless the site lists it. Every change is proposed on a card that shows exactly what will run, runs only after the user clicks Confirm, and runs at most once. A second check looks at what the assistant read for instructions planted in files or job output, and warns on the card.
+**What it can change.** What ood-api has switched on, and whatever the tool servers the site adds can do, such as a Globus transfer. A fresh ood-api install is read-only, job submission and file writes are separate switches, and no other server is added unless the site lists it. Every change is proposed on a card that shows exactly what will run, runs only after the user clicks Confirm, and runs at most once. For a file write or a job cancel, the card also shows what the change would touch, such as a diff of the file it replaces; see [What a card shows](docs/settings.md#what-a-card-shows). A second check looks at what the assistant read for instructions planted in files or job output, and warns on the card. With `approvals.injection_check: all`, the model is also told about such a read before its next step, and the answer says so.
 
 **Where data goes.** Questions, answers and the text of the tool results the model needs go to the model endpoint the site configures. If the site gives the injection check an endpoint of its own, the text the assistant read goes there too, and tool servers the site adds, such as xdmod-mcp, get the model's tool calls and query their own services, such as XDMoD. A server at a url gets each call's arguments over the network, which can include what the model read. Conversations are kept in each user's home directory, readable only by them. Nothing is sent to this project.
 
@@ -95,7 +98,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 ## Requirements
 
 - Open OnDemand 4.1 or later, whose packages bring the Node 22 the assistant runs on.
-- ood-api v0.6.1 or later, installed as a system app; v0.7.0 or later lets a job's card say whether Slurm would take it. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
+- ood-api v0.6.1 or later, installed as a system app; v0.7.0 or later lets a job's card say whether Slurm would take it, and v0.8.0 or later lets a change's card show what it would touch. Its `bin/mcp-stdio` helper is how the assistant reaches it. The assistant needs none of ood-api's bearer-token setup: with `local: true`, `mcp: false` and `rest: false`, ood-api serves no client outside the portal host.
 - A model endpoint that speaks OpenAI-style chat completions with streaming and tool calls, such as vLLM, Ollama or a campus gateway. The [model probe](docs/models.md#checking-a-model-before-turning-it-on) checks one before you turn the assistant on.
 - For XDMoD, optionally, [xdmod-mcp](https://github.com/Sweet-and-Fizzy/xdmod-mcp/releases) 0.2.0 or later, or 0.1.0 with the first release's Connect settings; see [XDMoD](docs/servers/xdmod.md).
 

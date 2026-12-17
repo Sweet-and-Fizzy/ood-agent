@@ -15,24 +15,28 @@ flowchart LR
       dash
       agent["ood-agent<br/>(Node, sys app)"]
       api["ood-api<br/>(Ruby, sys app,<br/>bin/mcp-stdio)"]
-      xd["xdmod-mcp<br/>(Python, optional)"]
+      local["Other tool servers run by command<br/>(xdmod-mcp, mcp-grafana, ...)"]
     end
+    pub["/var/www/ood/public<br/>(client metadata document)"]
   end
-  agent -- "chat requests" --> model["The site's model endpoint"]
   agent -- "MCP over stdio" --> api
-  agent -- "MCP over stdio" --> xd
+  agent -- "MCP over stdio" --> local
+  agent -- "MCP over HTTPS" ---> remote["Tool servers at a url<br/>(Jira, ServiceNow)"]
+  agent -- "chat requests" ---> model["The site's model endpoints"]
+  browser -. "Connect: sign in, then back<br/>to the PUN's callback" .-> idp["Sign-in provider"]
+  idp -. "fetches" .-> pub
   api -- "ood_core" --> sched["Scheduler"]
   api --> files["The user's files and<br/>the Dashboard's files"]
-  xd --> xdmod["The site's XDMoD"]
+  local --> svc["The site's services<br/>(XDMoD, Grafana, Prometheus)"]
 ```
 
 **ood-agent** is a Passenger system app at `/pun/sys/ood-agent/`, written in TypeScript with a Lit front end, running on the Node 22 that Open OnDemand 4.1 and later ship. It holds the conversation, talks to the site's OpenAI-compatible model endpoint, shows proposed changes on cards for the user to confirm, and keeps each user's conversations in their home directory.
 
 **ood-api** is a Ruby system app that offers the portal's job, file, cluster, session, project, software and quota information as tools. ood-agent starts its `bin/mcp-stdio` helper as the user for each answer and talks to it over MCP on standard input and output. The same tools can also be served over REST and HTTP MCP to clients outside the portal, behind the site's identity provider, but the assistant doesn't need that.
 
-**xdmod-mcp** is an optional Python MCP server for questions answered from the site's XDMoD.
+**Other tool servers** are optional, and only the ones the site lists in ood-agent's settings are used. A server run by command, such as xdmod-mcp for questions answered from the site's XDMoD, is started as the user for each answer and talks MCP on standard input and output, as ood-api does. A server at a url, such as Atlassian's for Jira, is reached over HTTPS, or over http on the portal host itself. A server that works in another service as the user gets that user's token once they connect it, by pasting a token or by signing in at the service's provider. A sign-in goes through the browser and comes back to ood-agent's callback in the PUN, or the user pastes the code the provider shows, and ood-agent then trades the code for the token with the provider. A provider that takes a client metadata document, as Atlassian does, fetches it from a public address on the portal, such as a file under `/var/www/ood/public`.
 
-Everything runs in the user's per-user NGINX server (PUN) as the user. Nothing runs as root, nothing new listens on the network, and a tool can do only what the user could already do. A tool server the site adds at a url is the one exception, since it runs wherever its service does and gets the arguments of each call.
+Everything runs in the user's per-user NGINX server (PUN) as the user. Nothing runs as root, nothing new listens on the network, and a tool can do only what the user could already do. A tool server the site adds at a url is the one exception, since it runs wherever its service does and gets the arguments of each call. The only requests from another site ood-agent answers are a provider's sign-in callback and the page that callback sends the browser to, which do nothing but finish a sign-in this user started.
 
 ## Why it's built this way
 
@@ -44,7 +48,7 @@ Everything runs in the user's per-user NGINX server (PUN) as the user. Nothing r
 
 **Read-only by default, and every change on a card.** A fresh ood-api install offers only reads. Job submission and file writes are separate switches the site turns on, and each change the model proposes is shown in full on a card and runs once, only after the user confirms it.
 
-**The site chooses the model.** ood-agent works with any OpenAI-compatible endpoint (vLLM, Ollama, a campus gateway), and a probe checks an endpoint before a site relies on it. Open OnDemand doesn't need to host or pay for a model.
+**The site chooses the model.** ood-agent works with any OpenAI-compatible endpoint (vLLM, Ollama, a campus gateway), and a probe checks an endpoint before a site relies on it. A site can also offer several models and choose each user's by Unix group, which ood-agent reads on the portal host with `/usr/bin/id -Gnz`. Open OnDemand doesn't need to host or pay for a model.
 
 ## Touchpoints
 
