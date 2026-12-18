@@ -81,7 +81,7 @@ ood-agent is a system app that runs in each user's own per-user server, as that 
 
 ## Before you evaluate
 
-**Maturity.** v0.4.0, an early release. It runs on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, answering through Qwen3.6 35B on a campus model gateway. Treat it as early software.
+**Maturity.** v0.4.0, an early release. It is tested on Open OnDemand 4.2.5 on Rocky Linux 9 with Slurm, with the models in [Models known to work](docs/models.md#models-known-to-work). Treat it as early software.
 
 **Accessibility.** Every pull request runs axe-core against WCAG 2.2 level AA on about two dozen screens of the full page and the Dashboard panel, in light and dark themes and at phone width. The browser tests also check the controls by keyboard, what the screen reader's live region announces while an answer is written, and reduced motion. Charts have a table view. Each question starts with a heading for screen readers, Alt+Shift+Up and Down (Command+Option on a Mac) move between questions from anywhere in the assistant, and Up in the empty message box brings back an earlier question. The main flow has been checked with VoiceOver in Chrome on macOS; it has not yet been tested with NVDA or JAWS, and there is no formal conformance report.
 
