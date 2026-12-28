@@ -17,14 +17,14 @@
     "test:web": "node scripts/build.mjs && node scripts/build.mjs --tests && node build/test/web/run.js"
   },
   "dependencies": {
-    "@ag-ui/core": "1.0.5",
+    "@ag-ui/core": "1.0.8",
     "@connectci/xdmod-charts": "^0.3.0",
-    "@modelcontextprotocol/client": "2.5.0",
+    "@modelcontextprotocol/client": "2.6.0",
     "@observablehq/plot": "0.6.19",
-    "dompurify": "3.5.1",
+    "dompurify": "3.5.2",
     "lit": "3.3.3",
-    "marked": "18.4.1",
-    "openai": "7.72.0",
+    "marked": "18.4.4",
+    "openai": "7.82.1",
     "yaml": "2.9.1",
     "zod": "4.6.7"
   },
