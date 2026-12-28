@@ -29,13 +29,13 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@ag-ui/client": "1.0.5",
-    "@modelcontextprotocol/server": "2.5.0",
+    "@ag-ui/client": "1.0.8",
+    "@modelcontextprotocol/server": "2.6.0",
     "@types/node": "22.20.8",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
-    "oxlint": "1.97.0",
-    "playwright": "1.66.0",
-    "typescript": "7.0.2"
+    "oxlint": "1.99.0",
+    "playwright": "1.66.1",
+    "typescript": "7.1.2"
   }
 }
