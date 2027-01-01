@@ -67,10 +67,10 @@ jobs:
           persist-credentials: false
 
       - name: Set up Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Build the image
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: demo/Dockerfile
@@ -143,11 +143,11 @@ jobs:
         if: steps.model.outputs.set == 'true'
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@v4
         if: steps.model.outputs.set == 'true'
       - name: Build the image
         if: steps.model.outputs.set == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: demo/Dockerfile
@@ -208,7 +208,7 @@ jobs:
           fi
           [ -f battery/report.txt ] && { echo "\`\`\`"; cat battery/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
           [ -f battery/connect/report.txt ] && { echo "Connect cases"; echo "\`\`\`"; cat battery/connect/report.txt; echo "\`\`\`"; } >> "$GITHUB_STEP_SUMMARY" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always() && steps.model.outputs.set == 'true'
         with:
           name: answers-battery
@@ -241,8 +241,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -251,7 +251,7 @@ jobs:
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ood-agent-demo" >> "$GITHUB_OUTPUT"
       - name: Build and push this architecture
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: .
           file: demo/Dockerfile
@@ -267,8 +267,8 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
